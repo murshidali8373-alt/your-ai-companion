@@ -45,8 +45,21 @@ export const quickTalk = createServerFn({ method: "POST" })
       .join("\n");
 
     try {
-      const candidates = data.preferredModel
-        ? [findModel(data.preferredModel)!].filter(Boolean)
+      const explicitModel = data.preferredModel?.trim();
+      const matched = explicitModel ? findModel(explicitModel) : undefined;
+      const candidates = explicitModel
+        ? [
+            matched ?? {
+              id: explicitModel,
+              provider: "gemini" as const,
+              api: "custom_adapter" as const,
+              vision: true,
+              contextTokens: 128_000,
+              cost: 2,
+              speed: 2,
+              providerModelId: explicitModel,
+            },
+          ]
         : undefined;
 
       const result = await generate({
@@ -60,6 +73,9 @@ export const quickTalk = createServerFn({ method: "POST" })
           costSensitive: true,
         },
         candidates,
+        allowProviderFallback: !explicitModel,
+        allowModelFailover: !explicitModel,
+        userProvider: candidates?.[0]?.provider,
       });
 
       return {

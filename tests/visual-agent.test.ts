@@ -277,7 +277,7 @@ describe("Intelligent Visual Computer Agent — Document OCR, Privacy & Screen A
     expect(bgCode).toContain("fill_from_document");
     expect(bgCode).toContain("aadhaarnumber:");
     expect(bgCode).toContain("pannumber:");
-    expect(bgCode).toContain("neeche\\s+(?:jao|le\\s+jao)");
+    expect(spCode).toContain("(?:neeche|niche|upar)\\s+(?:jao|le\\s+jao");
 
     // sidepanel.js safety & masking
     expect(spCode).toContain("maskSensitiveDocValue");

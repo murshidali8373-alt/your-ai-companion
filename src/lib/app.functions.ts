@@ -305,12 +305,27 @@ export const getModelHubStatus = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async () => {
     const { MODEL_CATALOG, PROVIDERS } = await import("./ai/model-hub");
+    const { discoverAllConfiguredProviderModels } = await import("./ai/provider-adapters.server");
     const { getProviderKey, isProviderConfigured } = await import("./ai/provider-keys.server");
+
+    let discovery: Record<
+      string,
+      import("./ai/provider-adapters.server").ProviderModelDiscoveryResult
+    > = {};
+    try {
+      discovery = await Promise.race([
+        discoverAllConfiguredProviderModels(),
+        new Promise<typeof discovery>((resolve) => setTimeout(() => resolve({}), 3500)),
+      ]);
+    } catch {
+      discovery = {};
+    }
 
     const providerIds = Object.keys(PROVIDERS) as Array<keyof typeof PROVIDERS>;
     const statuses = providerIds.map((id) => {
       const cfg = PROVIDERS[id];
       const hasServerKey = isProviderConfigured(id);
+      const disc = discovery[id];
       let status: "connected" | "available_free" | "needs_key" | "offline" = "needs_key";
       let message = cfg.rateLimitNote;
 
@@ -349,6 +364,8 @@ export const getModelHubStatus = createServerFn({ method: "GET" })
         config: cfg,
         status,
         message,
+        discoveredCount: disc?.ok ? disc.models.length : 0,
+        discoveryError: disc && !disc.ok && disc.configured ? disc.error : undefined,
       };
     });
 
@@ -356,6 +373,7 @@ export const getModelHubStatus = createServerFn({ method: "GET" })
       providers: statuses,
       totalModels: MODEL_CATALOG.length,
       models: MODEL_CATALOG,
+      discovery,
     };
   });
 

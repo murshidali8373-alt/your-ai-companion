@@ -40,3 +40,93 @@ export function redactIfSensitive(
 ): string {
   return isSensitiveField(field) ? REDACTED : value;
 }
+
+export const SAFE_SENSITIVE_HANDOFF_MSG =
+  "🔒 Security rule: Main chat mein kabhi OTP, password, PIN ya CVV nahi poochta. Ye field aap khud page par bharo.";
+
+const OUTPUT_SENSITIVE_CREDENTIAL_RE =
+  /(?:\botp\b|\bone[\s_-]?time\s+(?:password|passcode|code|pin)\b|\bpass(?:word|wd|code|phrase)\b|\bcvv2?\b|\bcvc2?\b|\b(?:upi|atm|bank(?:ing)?|mpin|tpin|login|security|verification|card|4[\s-]?digit|6[\s-]?digit)\s+pin\b|\bpin\s+(?:number|code|daal|bata|enter|type|share|send|provide|bhar)\b)/i;
+
+const OUTPUT_SOLICITATION_CUE_RE =
+  /(?:\b(?:enter|type|share|provide|give|send|tell|paste|write|input|fill|specify|confirm|verify\s+with|reply\s+with|bata(?:o|iye|na|do)?|bhar(?:o|iye|do)?|daal(?:o|iye|do)?|likh(?:o|iye|do)?|bhej(?:o|iye|do)?|de\s*do|dijiye|chahiye|maang)\b|\?)/i;
+
+const OUTPUT_REFUSAL_SAFE_CONTEXT_RE =
+  /\b(?:never\s+(?:ask|collect|store|type|fill|share)|do\s+not\s+(?:ask|share|enter|send|type|give)|don't\s+(?:ask|share|enter|send|type|give)|nahi\s+pooch|kabhi\s+(?:mat|nahi)|mat\s+(?:bata|share|daal|bhar)|ye\s+field\s+aap\s+khud|khud\s+(?:page\s+par\s+)?bhar|cannot\s+(?:ask|fill|type|collect)|refuse[sd]?|blocked|skip(?:ped)?)\b/i;
+
+/**
+ * Detects whether model output is asking/prompting the user to provide an OTP,
+ * password, banking/security PIN, or CVV in chat (while ignoring postal PIN codes
+ * and safety refusal/handoff messages).
+ */
+export function containsSensitiveOutputRequest(text: string): boolean {
+  const normalized = String(text || "")
+    .replace(/\b(?:postal|zip|area|delivery)\s*pin\s*code\b/gi, "pincode")
+    .replace(/\bpincode\b/gi, "postalcode")
+    .replace(/\bpin\s+code\b/gi, "postalcode");
+
+  if (!normalized.trim()) return false;
+
+  const sentences = normalized
+    .split(/[\n.!;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const sentence of sentences) {
+    if (OUTPUT_REFUSAL_SAFE_CONTEXT_RE.test(sentence)) continue;
+    if (
+      OUTPUT_SENSITIVE_CREDENTIAL_RE.test(sentence) &&
+      OUTPUT_SOLICITATION_CUE_RE.test(sentence)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export interface SanitizableReplyLike {
+  answer: string;
+  highlight?: string | null;
+  needs?: string | null;
+  needsClarification?: boolean;
+  clarificationQuestion?: string | null;
+  calloutTitle?: string | null;
+  calloutDescription?: string | null;
+  actionType?: string | null;
+  targetField?: string | null;
+  targetValue?: string | null;
+  fields?: Record<string, string> | null;
+}
+
+/**
+ * Strips any request for OTP/password/PIN/CVV or action payload targeting a sensitive field
+ * and replaces it with the safe manual handoff message.
+ */
+export function sanitizeSensitiveModelReply<T extends SanitizableReplyLike>(reply: T): T {
+  const textsToCheck = [
+    reply.answer || "",
+    reply.clarificationQuestion || "",
+    reply.calloutDescription || "",
+  ];
+  const asksSensitiveText = textsToCheck.some((t) => containsSensitiveOutputRequest(t));
+  const targetsSensitiveField =
+    (typeof reply.targetField === "string" && SENSITIVE_KEY_PATTERN.test(reply.targetField)) ||
+    Boolean(reply.fields && Object.keys(reply.fields).some((k) => SENSITIVE_KEY_PATTERN.test(k)));
+
+  if (!asksSensitiveText && !targetsSensitiveField) {
+    return reply;
+  }
+
+  return {
+    ...reply,
+    answer: SAFE_SENSITIVE_HANDOFF_MSG,
+    highlight: null,
+    needs: null,
+    needsClarification: false,
+    clarificationQuestion: null,
+    calloutTitle: null,
+    calloutDescription: null,
+    actionType: null,
+    targetField: null,
+    targetValue: null,
+    fields: null,
+  };
+}

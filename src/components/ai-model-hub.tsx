@@ -92,8 +92,56 @@ export function AiModelHub({
     },
   });
 
-  const models = useMemo(() => hubQuery.data?.models ?? [], [hubQuery.data?.models]);
+  const discovery = hubQuery.data?.discovery;
+  const models = useMemo(() => {
+    const baseModels = hubQuery.data?.models ?? [];
+    if (!discovery) return baseModels;
+    const seen = new Set(baseModels.map((m) => `${m.provider}:${m.providerModelId || m.id}`));
+    const liveExtras: ModelEntry[] = [];
+    for (const [provId, res] of Object.entries(discovery)) {
+      if (!res?.ok || !Array.isArray(res.models)) continue;
+      for (const dm of res.models) {
+        const key = `${provId}:${dm.id}`;
+        if (seen.has(key) || baseModels.some((m) => m.id === dm.id && m.provider === provId)) {
+          continue;
+        }
+        seen.add(key);
+        liveExtras.push({
+          id: dm.id,
+          name: dm.name || dm.id,
+          provider: provId as ProviderId,
+          providerModelId: dm.id,
+          tier: PROVIDERS[provId as ProviderId]?.freeTierAvailable ? "free" : "paid",
+          capabilities:
+            provId === "gemini"
+              ? ["vision", "reasoning", "code", "streaming"]
+              : ["reasoning", "streaming"],
+          contextWindow: 128_000,
+          speedRating: 4,
+          costRating: 1,
+          recommendedUse: `Live discovered from ${PROVIDERS[provId as ProviderId]?.name || provId} ListModels`,
+        });
+      }
+    }
+    return [...baseModels, ...liveExtras];
+  }, [hubQuery.data?.models, discovery]);
   const providers = useMemo(() => hubQuery.data?.providers ?? [], [hubQuery.data?.providers]);
+
+  const missingActiveModelError = useMemo(() => {
+    if (!activeModelId || activeModelId === "auto" || !discovery) return null;
+    const matched = models.find(
+      (m) => m.id === activeModelId || m.providerModelId === activeModelId,
+    );
+    const provId =
+      matched?.provider || (activeModelId.startsWith("gemini-") ? "gemini" : undefined);
+    if (!provId) return null;
+    const disc = discovery[provId];
+    if (!disc?.ok || !Array.isArray(disc.models) || disc.models.length === 0) return null;
+    const checkId = matched?.providerModelId || activeModelId;
+    const existsInLive = disc.models.some((dm) => dm.id === activeModelId || dm.id === checkId);
+    if (existsInLive) return null;
+    return `Selected model "${activeModelId}" was not found in ${PROVIDERS[provId]?.name || provId} live ListModels (${disc.models.length} models returned).`;
+  }, [activeModelId, discovery, models]);
 
   // Filtered models
   const filteredModels = useMemo(() => {
@@ -251,6 +299,15 @@ export function AiModelHub({
                 );
               })}
         </div>
+        {missingActiveModelError && (
+          <div
+            role="alert"
+            className="mt-3 flex items-start gap-2 rounded-xl border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>{missingActiveModelError}</span>
+          </div>
+        )}
       </div>
 
       {/* Search & Filter Toolbar */}

@@ -41,7 +41,7 @@ export interface ServiceConnector {
   isConfigured: () => boolean;
   getStatus: () => {
     operational: boolean;
-    authState: "connected" | "not_authorized" | "expired" | "browser_session";
+    authState: "connected" | "not_authorized" | "expired" | "browser_session" | "unknown";
     missingRequirements: string[];
     documentationNotice: string;
   };
@@ -333,12 +333,15 @@ export const KNOWN_SERVICE_CONNECTORS: Record<string, ServiceConnector> = {
         consequential: false,
       },
     ],
-    isConfigured: () => true,
+    isConfigured: () => false,
     getStatus: () => ({
-      operational: true,
-      authState: "browser_session",
-      missingRequirements: [],
-      documentationNotice: "Operating via active tab DOM snapshot and browser operator engine.",
+      operational: false,
+      authState: "unknown",
+      missingRequirements: [
+        "Active authenticated Meesho Supplier Chrome tab cannot be verified from server",
+      ],
+      documentationNotice:
+        "Status unknown — verify an active authenticated Meesho Supplier Chrome tab.",
     }),
   },
 };

@@ -32,7 +32,8 @@ export type ConnectorConnectionStatus =
   | "requires_oauth"
   | "missing_credentials"
   | "expired_or_invalid"
-  | "browser_session_only";
+  | "browser_session_only"
+  | "unknown";
 
 export interface ConnectorHealthResult {
   id: ConnectorId;
@@ -160,7 +161,8 @@ export const MODULAR_CONNECTORS: Record<ConnectorId, ConnectorDefinition> = {
     requiredScopes: [],
     envTokenKeys: [],
     requiresApprovalForWrites: true,
-    documentationNotice: "Operating via active browser extension tab session.",
+    documentationNotice:
+      "Health unknown — Meesho Supplier Portal requires verifying an active authenticated browser tab.",
   },
 };
 
@@ -186,10 +188,12 @@ export function getModularConnectorHealthSnapshot(
       id: def.id,
       name: def.name,
       category: def.category,
-      operational: true,
-      status: "browser_session_only",
+      operational: false,
+      status: "unknown",
       requiredScopes: [],
-      missingRequirements: [],
+      missingRequirements: [
+        "Active authenticated Meesho Supplier Chrome tab cannot be verified from server",
+      ],
       supportsLiveHealthTest: false,
       requiresApprovalForWrites: def.requiresApprovalForWrites,
       documentationNotice: def.documentationNotice,
@@ -249,10 +253,11 @@ export async function testModularConnectorConnection(params: {
     await recordConnectorAudit(params.userId || "guest", {
       connectorId: params.connectorId,
       action: "health_check",
-      status: "ok",
-      detail: "Browser session bridge active when seller tab is open.",
+      status: "blocked",
+      detail:
+        "Status unknown: active authenticated Meesho Supplier browser tab cannot be verified from server.",
     });
-    return { ...snapshot, liveChecked: false };
+    return { ...snapshot, operational: false, status: "unknown", liveChecked: false };
   }
 
   const token = resolveRuntimeToken(def, params.userToken);

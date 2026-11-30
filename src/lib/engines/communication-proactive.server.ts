@@ -14,7 +14,11 @@
  * - Honors user notification opt-out & mute controls
  */
 
-import { getGeminiKey } from "@/lib/ai/provider-keys.server";
+import { generate } from "@/lib/ai/orchestrator.server";
+import { isProviderConfigured } from "@/lib/ai/provider-keys.server";
+import { PROVIDERS } from "@/lib/ai/model-hub";
+import { MODELS } from "@/lib/ai/registry";
+import { resolveProviderRouting } from "@/lib/buddy-service.server";
 import { readScopedCollection, updateScopedCollection } from "@/lib/persistence/store.server";
 import { executeConnectorWriteWithGate, type ConnectorId } from "@/lib/integrations/connectors";
 import {
@@ -72,6 +76,11 @@ export async function analyzeCommunicationThread(params: {
   recipient?: string | undefined;
   subject?: string | undefined;
   tone?: "professional" | "concise" | "friendly" | undefined;
+  preferredProvider?: string | undefined;
+  preferredModel?: string | undefined;
+  userApiKey?: string | undefined;
+  customBaseUrl?: string | undefined;
+  autoRouting?: boolean | undefined;
 }): Promise<CommunicationAnalysisResult> {
   const joined = params.messages
     .map((m, i) => `[${i + 1}] ${m.sender}${m.timestamp ? ` (${m.timestamp})` : ""}: ${m.text}`)
@@ -125,33 +134,52 @@ export async function analyzeCommunicationThread(params: {
   ].join("\n");
   let usedAi = false;
 
-  const geminiKey = getGeminiKey();
-  if (geminiKey) {
-    try {
-      const { GoogleGenAI } = await import("@google/genai");
-      const ai = new GoogleGenAI({
-        apiKey: geminiKey,
-        httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-      });
-      const res = await ai.models.generateContent({
-        model: "gemini-3.1-flash-lite",
-        contents: `Summarize this thread concisely in 2 sentences and write a ${params.tone || "professional"} reply draft grounded strictly in the messages (do not invent numbers or facts):\n\n${joined.slice(0, 8000)}`,
-        config: {
-          systemInstruction:
-            'Return strict JSON: {"summary":"...","draftReply":"..."}. Never fabricate commitments or facts.',
-          responseMimeType: "application/json",
-        },
-      });
-      const parsed = JSON.parse((res.text || "{}").trim()) as {
-        summary?: string;
-        draftReply?: string;
-      };
-      if (parsed.summary) summary = parsed.summary;
-      if (parsed.draftReply) draftBody = parsed.draftReply;
-      usedAi = true;
-    } catch {
-      // Deterministic draft fallback already prepared
-    }
+  const hasExplicitSelection = Boolean(
+    (params.preferredProvider && params.preferredProvider !== "auto") ||
+    (params.preferredModel && params.preferredModel !== "auto"),
+  );
+  const anyServerProviderConfigured = Object.keys(PROVIDERS).some(
+    (pid) => pid !== "lovable-gateway" && isProviderConfigured(pid),
+  );
+
+  if (hasExplicitSelection || anyServerProviderConfigured || params.userApiKey?.trim()) {
+    const routingDecision = resolveProviderRouting({
+      preferredProvider: params.preferredProvider,
+      preferredModel: params.preferredModel,
+      userApiKey: params.userApiKey,
+      defaultCandidates: MODELS,
+      autoRouting: params.autoRouting,
+    });
+    const res = await generate({
+      system:
+        'Return strict JSON: {"summary":"...","draftReply":"..."}. Never fabricate commitments or facts.',
+      user: `Summarize this thread concisely in 2 sentences and write a ${params.tone || "professional"} reply draft grounded strictly in the messages (do not invent numbers or facts):\n\n${joined.slice(0, 8000)}`,
+      routing: {
+        intent: "summarize",
+        needsVision: false,
+        contextTokens: 2000,
+        latencySensitive: false,
+        costSensitive: true,
+      },
+      candidates: routingDecision.candidates,
+      userApiKey: params.userApiKey,
+      customBaseUrl: params.customBaseUrl,
+      userProvider: routingDecision.effectiveProvider,
+      allowProviderFallback: !routingDecision.strictSelection,
+      allowModelFailover: !(params.preferredModel && params.preferredModel !== "auto"),
+    });
+    const raw = res.text
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/```\s*$/, "")
+      .trim();
+    const parsed = JSON.parse(raw || "{}") as {
+      summary?: string;
+      draftReply?: string;
+    };
+    if (parsed.summary) summary = parsed.summary;
+    if (parsed.draftReply) draftBody = parsed.draftReply;
+    usedAi = true;
   }
 
   const draftId = `draft_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;

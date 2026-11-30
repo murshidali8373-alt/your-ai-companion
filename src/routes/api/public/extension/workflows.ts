@@ -194,8 +194,17 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
 
         if (body.action === "run_now") {
           const res = await executeWorkflowRun(userId, body.workflowId, undefined, "manual");
-          span.finish(res.ok ? "ok" : "error", `Run workflow ${body.workflowId}`);
-          return extensionJsonResponse(request, res, res.ok ? 200 : 400);
+          const status = res.status ?? res.run?.status ?? (res.ok ? "completed" : "failed");
+          span.finish(res.ok ? "ok" : "error", `Run workflow ${body.workflowId} (${status})`);
+          return extensionJsonResponse(
+            request,
+            {
+              ...res,
+              status,
+              reason: res.reason ?? res.run?.error,
+            },
+            res.ok ? 200 : status === "not_executed" ? 422 : 400,
+          );
         }
 
         // run_due (fail-closed unless WORKFLOW_CRON_SECRET / CRON_SECRET is configured and matches x-cron-secret)
@@ -242,8 +251,19 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
           );
         }
         const dueRes = await runDueWorkflows(body.nowIso);
-        span.finish("ok", `Executed due workflows (${dueRes.executedCount})`);
-        return extensionJsonResponse(request, { ok: true, ...dueRes });
+        const hasNotExecuted = dueRes.notExecutedCount > 0;
+        span.finish(
+          hasNotExecuted ? "error" : "ok",
+          `Due workflows checked (${dueRes.status}, executed=${dueRes.executedCount}, notExecuted=${dueRes.notExecutedCount})`,
+        );
+        return extensionJsonResponse(
+          request,
+          {
+            ok: !hasNotExecuted,
+            ...dueRes,
+          },
+          hasNotExecuted ? 422 : 200,
+        );
       },
 
       DELETE: async ({ request }) => {

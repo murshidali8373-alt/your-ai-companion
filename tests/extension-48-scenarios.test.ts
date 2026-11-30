@@ -431,7 +431,7 @@ describe("AI Buddy — Comprehensive 12-Category (48-Scenario) Intelligence, Hin
     it("10.2–10.4 handles server askGuest interpret_command fallback & Gemini structured action safely", async () => {
       const { askGuest } = await import("../src/lib/buddy-service.server");
 
-      // 10.2 Unconfigured Gemini server still returns ask_clarification instead of explaining page!
+      // 10.2 Unconfigured Gemini server reports honest error instead of faking local_grounded fallback
       const prevGemini = process.env.GEMINI_API_KEY;
       const prevGoogle = process.env.GOOGLE_API_KEY;
       delete process.env.GEMINI_API_KEY;
@@ -450,11 +450,10 @@ describe("AI Buddy — Comprehensive 12-Category (48-Scenario) Intelligence, Hin
             controls: [],
           },
         });
-        expect(resLocal.actionType).toBe("ask_clarification");
-        expect(resLocal.needsClarification).toBe(true);
-        expect(resLocal.clarificationQuestion).toContain("Kya");
-        // Must NOT default to a long webpage summary when user asked to fill/write
-        expect(resLocal.reply.answer).not.toContain("Here is a breakdown");
+        expect(resLocal.activeProvider).toBe("error");
+        expect(resLocal.aiFallbackUsed).toBe(false);
+        expect(resLocal.providerFailure?.provider).toBe("gemini");
+        expect(resLocal.reply.answer).toMatch(/Gemini|GEMINI_API_KEY/i);
       } finally {
         if (prevGemini !== undefined) process.env.GEMINI_API_KEY = prevGemini;
         if (prevGoogle !== undefined) process.env.GOOGLE_API_KEY = prevGoogle;

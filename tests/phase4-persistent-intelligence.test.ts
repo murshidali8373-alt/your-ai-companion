@@ -114,8 +114,8 @@ describe("Phase 4: Memory Governance, Connected Apps, Persistent Scheduler & Pro
     expect(gmailStatus.status).toBe("requires_oauth");
 
     const meeshoStatus = getModularConnectorHealthSnapshot("meesho_supplier");
-    expect(meeshoStatus.operational).toBe(true);
-    expect(meeshoStatus.status).toBe("browser_session_only");
+    expect(meeshoStatus.operational).toBe(false);
+    expect(meeshoStatus.status).toBe("unknown");
 
     // Unconfirmed external write MUST be blocked
     const blocked = await executeConnectorWriteWithGate({
@@ -188,15 +188,18 @@ describe("Phase 4: Memory Governance, Connected Apps, Persistent Scheduler & Pro
 
     const tick = await tickDueWorkflows("user_wf");
     expect(tick.triggeredCount).toBe(1);
+    expect(tick.executed[0]?.status).toBe("not_executed");
 
-    await runPersistedWorkflowNow({
+    const manualLog = await runPersistedWorkflowNow({
       userId: "user_wf",
       workflowId: "wf_due_tick",
       triggerSource: "manual",
     });
+    expect(manualLog.status).toBe("not_executed");
 
     const listed = await listPersistedWorkflows("user_wf");
     expect(listed.logs.length).toBeGreaterThanOrEqual(2);
+    expect(listed.logs.every((l) => l.status === "not_executed")).toBe(true);
     expect(listed.notifications.some((n) => n.category === "workflow_run")).toBe(true);
     expect(listed.environmentNotice).toMatch(/Cloud Run/i);
   });

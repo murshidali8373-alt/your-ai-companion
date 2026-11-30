@@ -55,7 +55,7 @@ export interface WorkflowExecutionRun {
   recipeId: string;
   executedAt: string;
   durationMs: number;
-  status: "completed" | "failed" | "cancelled" | "paused";
+  status: "completed" | "failed" | "cancelled" | "paused" | "not_executed";
   stepsCompleted: number;
   outputSummary?: string | undefined;
   error?: string | undefined;

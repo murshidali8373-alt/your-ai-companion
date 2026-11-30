@@ -147,12 +147,19 @@ const normalizeId = (val: unknown): string =>
  * Validates whether an element is a sensitive field that must be skipped for user security.
  */
 export function isSensitiveField(el: Element, nameOrId?: string): boolean {
+  const inputType = ((el as HTMLInputElement).type || "").toLowerCase();
+  if (inputType === "password" || inputType === "hidden") return true;
+  const auto = (el.getAttribute("autocomplete") || "").toLowerCase();
+  if (auto.includes("password") || auto.includes("cc-") || auto.includes("one-time-code")) {
+    return true;
+  }
   const combined = [
     (el as HTMLInputElement).type,
     (el as HTMLInputElement).name,
     el.id,
     el.getAttribute("aria-label"),
     el.getAttribute("placeholder"),
+    auto,
     nameOrId,
   ]
     .filter(Boolean)
@@ -347,6 +354,9 @@ async function applyValueWithTimedEvents(
     focusDelayMs: number;
   },
 ): Promise<string> {
+  if (isSensitiveField(el)) {
+    throw new Error("Security block: Ye field aap khud page par bharo.");
+  }
   // 1. Scroll into view smoothly
   try {
     el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
@@ -1106,7 +1116,7 @@ export async function restoreFieldFromUndoRecord(
     return { ok: false, restoredValue: "" };
   }
   const el = root.querySelector(record.selector) as HTMLElement | null;
-  if (!el) return { ok: false, restoredValue: "" };
+  if (!el || isSensitiveField(el)) return { ok: false, restoredValue: "" };
 
   const restored = await applyValueWithTimedEvents(
     el,

@@ -2363,8 +2363,7 @@
             aria-label="AI Provider Selection"
             style="padding: 6px; width: 100%"
           >
-            <option value="auto" selected>Auto (Smart Provider Routing)</option>
-            <option value="gemini">Google Gemini (Default)</option>
+            <option value="gemini" selected>Google Gemini (Default)</option>
             <option value="groq">GroqCloud</option>
             <option value="openrouter">OpenRouter</option>
             <option value="openai">OpenAI</option>
@@ -2372,7 +2371,23 @@
             <option value="huggingface">Hugging Face Inference</option>
             <option value="cloudflare">Cloudflare Workers AI</option>
             <option value="github">GitHub Models</option>
+            <option value="auto" disabled>Auto (Requires Auto-Routing toggle)</option>
           </select>
+          <label
+            for="autoRoutingToggle"
+            style="
+              display: flex;
+              align-items: center;
+              gap: 6px;
+              margin-top: 6px;
+              font-size: 10px;
+              color: var(--text);
+              cursor: pointer;
+            "
+          >
+            <input type="checkbox" id="autoRoutingToggle" />
+            <span>Enable Auto-Routing (allow automatic provider fallback)</span>
+          </label>
           <div
             id="providerSelectionNotice"
             style="
@@ -2386,7 +2401,7 @@
               border: 1px solid var(--border);
             "
           >
-            Google Gemini is active as the default connected AI engine.
+            Google Gemini is strictly selected by default. Auto-routing is OFF.
           </div>
         </div>
 
@@ -2408,9 +2423,8 @@
             aria-label="AI Model Selection"
             style="padding: 6px"
           >
-            <option value="auto">Auto Select (Brain Decides)</option>
+            <option value="gemini-3.8-flash" selected>Google Gemini 3.8 Flash (Multimodal &amp; Fast)</option>
             <option value="gemini-4-hydrogen">Google Gemini 4 Hydrogen (Multimodal Primary)</option>
-            <option value="gemini-3.8-flash">Google Gemini 3.8 Flash (Multimodal & Fast)</option>
             <option value="groq-llama-3.3-70b">Llama 3.3 70B (GroqCloud Fast)</option>
             <option value="openrouter-free-gemini-2.0-flash">
               Gemini 2.0 Flash (Free OpenRouter)
@@ -2419,6 +2433,24 @@
             <option value="openrouter-claude-3.5-sonnet">Claude 3.5 Sonnet (Deep Synthesis)</option>
             <option value="ollama-llama-3.2-3b">Ollama Local (100% Offline)</option>
           </select>
+          <div
+            id="modelDiscoveryStatus"
+            style="margin-top: 5px; font-size: 10px; color: var(--text-muted)"
+          ></div>
+          <div
+            id="modelDiscoveryError"
+            role="alert"
+            hidden
+            style="
+              margin-top: 5px;
+              font-size: 10px;
+              color: #fca5a5;
+              background: rgba(239, 68, 68, 0.12);
+              border: 1px solid rgba(239, 68, 68, 0.35);
+              border-radius: var(--radius-sm);
+              padding: 6px;
+            "
+          ></div>
         </div>
 
         <!-- Optional Side-by-Side Model Comparison Matrix -->

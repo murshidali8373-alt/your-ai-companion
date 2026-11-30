@@ -454,8 +454,10 @@ let currentRenderMode = "3d"; // "3d" (WebGL GLB) | "rigged" (2D vector fallback
 let buddy3dViewer = null;
 let webglFallbackActive = false;
 let lastEmotionChangedAt = 0;
-let selectedProvider = "auto";
+let selectedProvider = "gemini";
+let autoRoutingEnabled = false;
 let cachedProviderStatuses = {};
+let cachedModelDiscovery = {};
 const warnedMissingProviders = new Set();
 const recommendedModesShown = new Set();
 
@@ -2694,6 +2696,7 @@ async function render() {
     selectedCustomBuddyId: savedCustomId,
     avatarRenderMode: savedMode,
     selectedProvider: savedProvider,
+    autoRoutingEnabled: savedAutoRouting,
     isMuted: savedMuted,
     stageSize: savedStageSize,
     conversationBuffer: savedBuffer,
@@ -2704,6 +2707,7 @@ async function render() {
     "selectedCustomBuddyId",
     "avatarRenderMode",
     "selectedProvider",
+    "autoRoutingEnabled",
     "isMuted",
     "stageSize",
     "conversationBuffer",
@@ -2713,7 +2717,9 @@ async function render() {
   if (savedSlug) selectedBuddySlug = savedSlug;
   if (savedCustomId) selectedCustomBuddyId = savedCustomId;
   if (savedMode) currentRenderMode = savedMode;
-  selectedProvider = savedProvider || "auto";
+  autoRoutingEnabled = Boolean(savedAutoRouting);
+  selectedProvider =
+    savedProvider && (savedProvider !== "auto" || autoRoutingEnabled) ? savedProvider : "gemini";
   if (typeof savedMuted === "boolean") {
     isMuted = savedMuted;
     if ($("muteToggle")) $("muteToggle").checked = isMuted;
@@ -2721,8 +2727,9 @@ async function render() {
       $("settingsVoiceToggleBtn").textContent = isMuted ? "🔇 Muted" : "🔊 Unmuted";
     }
   }
+  if ($("autoRoutingToggle")) $("autoRoutingToggle").checked = autoRoutingEnabled;
   if ($("providerSelector")) $("providerSelector").value = selectedProvider;
-  if ($("modelSelector")) $("modelSelector").value = preferredModel || "auto";
+  if ($("modelSelector")) $("modelSelector").value = preferredModel || "gemini-3.8-flash";
   updateProviderNoticeUI(selectedProvider);
 
   if (!hasBootHydrated) {
@@ -2810,13 +2817,14 @@ async function render() {
   startRotatingPlaceholders();
   loadModelHubStatus();
   if ($("headerModelLabel")) {
-    if (preferredModel && preferredModel !== "auto") {
+    const resolvedModel = preferredModel || "gemini-3.8-flash";
+    if (resolvedModel && resolvedModel !== "auto") {
       const matchedOpt = Array.from($("modelSelector")?.options || []).find(
-        (o) => o.value === preferredModel,
+        (o) => o.value === resolvedModel,
       );
       $("headerModelLabel").textContent = matchedOpt
         ? matchedOpt.text.split(" (")[0]
-        : preferredModel;
+        : resolvedModel;
     } else {
       $("headerModelLabel").textContent = "Auto Model";
     }
@@ -3308,6 +3316,9 @@ function normalizeFillTarget(raw) {
   const positional = resolvePositionalFieldTarget(raw);
   if (positional) return positional;
   if (cleaned === "surname" || cleaned === "family name") return "lastname";
+  if (cleaned === "pin code" || cleaned === "pin_code" || cleaned === "postal code") {
+    return "pincode";
+  }
   return cleaned;
 }
 
@@ -3411,11 +3422,11 @@ function extractFillDetails(text) {
 
   // 1. Explicit key: value or key = value (supports comma, semicolon, newline, AND aur/and/phir/then separators)
   const keyValPreSplit = cleaned.replace(
-    /\s+(?:and|aur|phir|fir|then)\s+(?=(?:first[\s_]*name|last[\s_]*name|full[\s_]*name|father[\s_]*name|legal_name|trade_name|name|naam|fullname|email|phone|mobile(?:\s*(?:number|no))?|mobilenumber|city|state|country|pincode|pin(?:\s*code)?|zip(?:\s*code)?|gstin|pan(?:\s*number)?|aadhaar(?:\s*number)?|aadhar(?:\s*number)?|dob|gender|father_name|category|bio|notes?|address|pata|search|describe|description|prompt|message|msg|comment|company|subject|title|username|password)\s*[:=])/gi,
+    /\s+(?:and|aur|phir|fir|then)\s+(?=(?:first[\s_]*name|last[\s_]*name|full[\s_]*name|father[\s_]*name|legal_name|trade_name|name|naam|fullname|email|phone|mobile(?:\s*(?:number|no))?|mobilenumber|city|state|country|pincode|pin[\s_]*code|zip(?:\s*code)?|gstin|pan(?:\s*number)?|aadhaar(?:\s*number)?|aadhar(?:\s*number)?|dob|gender|father_name|category|bio|notes?|address|pata|search|describe|description|prompt|message|msg|comment|company|subject|title|username)\s*[:=])/gi,
     ", ",
   );
   const keyValRegex =
-    /\b(first[\s_]*name|last[\s_]*name|full[\s_]*name|father[\s_]*name|legal_name|trade_name|name|naam|fullname|surname|email|phone|mobile[\s_]*(?:number|no)|mobile|mobilenumber|city|state|country|pincode|pin[\s_]*code|pin|zip[\s_]*code|zip|gstin|pan[\s_]*number|pan|aadhaar[\s_]*number|aadhaar|aadhar[\s_]*number|aadhar|dob|gender|father_name|category|bio|notes?|address|pata|search|describe|description|prompt|message|msg|comment|company|subject|title|username|password)\s*[:=]\s*([^,;\n]+)/gi;
+    /\b(first[\s_]*name|last[\s_]*name|full[\s_]*name|father[\s_]*name|legal_name|trade_name|name|naam|fullname|surname|email|phone|mobile[\s_]*(?:number|no)|mobile|mobilenumber|city|state|country|pincode|pin[\s_]*code|zip[\s_]*code|zip|gstin|pan[\s_]*number|pan|aadhaar[\s_]*number|aadhaar|aadhar[\s_]*number|aadhar|dob|gender|father_name|category|bio|notes?|address|pata|search|describe|description|prompt|message|msg|comment|company|subject|title|username)\s*[:=]\s*([^,;\n]+)/gi;
   const kvNormMap = {
     naam: "name",
     fullname: "name",
@@ -3432,7 +3443,6 @@ function extractFillDetails(text) {
     "mobile no": "phone",
     mobile: "phone",
     pata: "address",
-    pin: "pincode",
     "pin code": "pincode",
     pin_code: "pincode",
     zip: "pincode",
@@ -3471,7 +3481,7 @@ function extractFillDetails(text) {
   // Split multi-field instructions cleanly (without mutating values inside clauses)
   const clauses = cleaned
     .split(
-      /\s*(?:,|;|\bphir\b|\bfir\b|\bthen\b|\band then\b|\buske baad\b|\b(?:and|aur)\b(?=\s+(?:fill|type|enter|write|set|likh|likho|daal|daalo|dalo|bhar|bharo|naam|name|full\s*name|first\s*name|last\s*name|surname|family\s*name|(?:1st|2nd|3rd|4th|first|second|third|fourth|last|final|next|pehl[aei]|pahl[aei]|doosr[aei]|dusr[aei]|teesr[aei]|tisr[aei]|aakhri|akhri|agla)\s*(?:field|box|input|textbox|wal[aei])|email|phone|mobile|address|pata|city|state|country|pincode|pin|zip|gstin|gst|pan|aadhaar|aadhar|dob|date\s*of\s*birth|father\s*name|gender|company|category|bio|message|msg|comment|subject|title|username)\b))\s*/i,
+      /\s*(?:,|;|\bphir\b|\bfir\b|\bthen\b|\band then\b|\buske baad\b|\b(?:and|aur)\b(?=\s+(?:fill|type|enter|write|set|likh|likho|daal|daalo|dalo|bhar|bharo|naam|name|full\s*name|first\s*name|last\s*name|surname|family\s*name|(?:1st|2nd|3rd|4th|first|second|third|fourth|last|final|next|pehl[aei]|pahl[aei]|doosr[aei]|dusr[aei]|teesr[aei]|tisr[aei]|aakhri|akhri|agla)\s*(?:field|box|input|textbox|wal[aei])|email|phone|mobile|address|pata|city|state|country|pincode|pin\s*code|zip|gstin|gst|pan|aadhaar|aadhar|dob|date\s*of\s*birth|father\s*name|gender|company|category|bio|message|msg|comment|subject|title|username)\b))\s*/i,
     )
     .map((c) =>
       c
@@ -3484,7 +3494,7 @@ function extractFillDetails(text) {
     .filter(Boolean);
 
   const KNOWN_FIELD_ALIASES =
-    "(?:full\\s*name|legal\\s*name|trade\\s*name|first\\s*name|last\\s*name|surname|family\\s*name|father\\s*name|user\\s*name|date\\s*of\\s*birth|dob|gender|category|bio|mobile\\s*(?:number|no)?|phone\\s*(?:number|no)?|pin\\s*code|zip\\s*code|email\\s*(?:id|address)?|aadhaar\\s*(?:number|no)?|aadhar\\s*(?:number|no)?|naam|name|mail|email|phone|mobile|address|pata|city|state|country|pincode|pin|zip|gstin|gst|pan|search|describe|description|prompt|message|msg|chat|comment|comments|note|notes|company|subject|title|username|password)";
+    "(?:full\\s*name|legal\\s*name|trade\\s*name|first\\s*name|last\\s*name|surname|family\\s*name|father\\s*name|user\\s*name|date\\s*of\\s*birth|dob|gender|category|bio|mobile\\s*(?:number|no)?|phone\\s*(?:number|no)?|pin\\s*code|zip\\s*code|email\\s*(?:id|address)?|aadhaar\\s*(?:number|no)?|aadhar\\s*(?:number|no)?|naam|name|mail|email|phone|mobile|address|pata|city|state|country|pincode|zip|gstin|gst|pan|search|describe|description|prompt|message|msg|chat|comment|comments|note|notes|company|subject|title|username)";
 
   const patternARegex = new RegExp(
     `^(.+?)\\s+(?:mein|me|main|per|par|pe|pr|in|into)\\s+["']?(.+?)["']?\\s*(?:${trailingVerbSuffix})?[.!?\\s]*$`,
@@ -3512,13 +3522,20 @@ function extractFillDetails(text) {
       .replace(/^["']|["']$/g, "")
       .trim();
 
+  const isSensitiveTargetKey = (t) =>
+    /(?:password|passwd|pwd|otp|one[\s_-]?time|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc|credit[\s_-]?card|card[\s_-]?number|secret|token)/i.test(
+      String(t || ""),
+    );
+
   for (const clause of clauses) {
     // Pattern B-ko: "<value> ko <field> mein daal do"
     let match = clause.match(patternBKoRegex);
     if (match) {
       const rawVal = cleanEdgeQuotes(match[1]);
       const rawTarget = match[2].trim();
+      if (isSensitiveTargetKey(rawTarget)) continue;
       const normT = normalizeFillTarget(rawTarget);
+      if (isSensitiveTargetKey(normT)) continue;
       if (rawVal && !isNonValuePlaceholder(rawVal)) {
         if (
           /^(?:is|ye|yeh|isko|isme|is\s*box|this|this\s*box|this\s*field|yahan|yaha|yha)$/i.test(
@@ -3541,7 +3558,9 @@ function extractFillDetails(text) {
     if (match) {
       const rawVal = cleanEdgeQuotes(match[1]);
       const rawTarget = match[2].trim();
+      if (isSensitiveTargetKey(rawTarget)) continue;
       const normTCheck = normalizeFillTarget(rawTarget);
+      if (isSensitiveTargetKey(normTCheck)) continue;
       const valLooksLikeField = knownFieldExactRe.test(normalizeFillTarget(rawVal));
       const targetLooksLikeField =
         /^(?:this|this\s*box|this\s*field|it|here|isko|isme|yahan|yaha|yha)$/i.test(rawTarget) ||
@@ -3577,8 +3596,10 @@ function extractFillDetails(text) {
         .trim()
         .replace(/^(?:fill|type|enter|write|put|set)\s+/i, "")
         .trim();
+      if (isSensitiveTargetKey(rawTarget)) continue;
       const rawVal = cleanEdgeQuotes(match[2]);
       const normT = normalizeFillTarget(rawTarget);
+      if (isSensitiveTargetKey(normT)) continue;
       const isPositionalOrKnown =
         Boolean(resolvePositionalFieldTarget(rawTarget)) ||
         knownFieldExactRe.test(normT) ||
@@ -3606,6 +3627,7 @@ function extractFillDetails(text) {
     if (match) {
       const rawVal = cleanEdgeQuotes(match[1]);
       const rawTarget = match[2].trim();
+      if (isSensitiveTargetKey(rawTarget)) continue;
       if (!isNonValuePlaceholder(rawVal)) {
         if (
           /^(?:this|this\s*box|this\s*field|it|here|isko|isme|yahan|yaha|yha)$/i.test(rawTarget)
@@ -3614,6 +3636,7 @@ function extractFillDetails(text) {
           continue;
         }
         const normT = normalizeFillTarget(rawTarget);
+        if (isSensitiveTargetKey(normT)) continue;
         if (normT && rawVal) {
           fields[normT] = rawVal;
           explicitPairs.push({ target: normT, value: rawVal, overwrite });
@@ -3651,7 +3674,6 @@ function extractFillDetails(text) {
         emailaddress: "email",
         pata: "address",
         pincode: "pincode",
-        pin: "pincode",
         zipcode: "pincode",
         zip: "pincode",
         aadhaar: "aadhaarnumber",
@@ -3660,6 +3682,7 @@ function extractFillDetails(text) {
         msg: "message",
       };
       const mappedKey = keyMap[rawT] || rawT;
+      if (isSensitiveTargetKey(mappedKey)) continue;
       let cleanVal = cleanEdgeQuotes(
         match[2].replace(new RegExp(`\\s+${trailingVerbSuffix}$`, "i"), ""),
       );
@@ -5375,16 +5398,48 @@ async function executeNaturalBrowserAction(intent, trimmed) {
     return true;
   }
 
+  const isSensitiveSnapshotField = (f) => {
+    if (!f || typeof f !== "object") return false;
+    if (f.sensitive === true) return true;
+    const t = String(f.type || f.inputType || "").toLowerCase();
+    if (t === "password" || t === "hidden") return true;
+    const auto = String(f.autocomplete || "").toLowerCase();
+    if (auto.includes("password") || auto.includes("cc-") || auto.includes("one-time-code")) {
+      return true;
+    }
+    const desc = [f.name, f.label, f.placeholder, f.id, auto].filter(Boolean).join(" ");
+    return /(?:password|passwd|pwd|otp|one[\s_-]?time|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc|credit[\s_-]?card|card[\s_-]?number|secret|token|aadhaar|aadhar|\bssn\b)/i.test(
+      desc,
+    );
+  };
+  const isSensitiveTargetLabel = (label) =>
+    /(?:password|passwd|pwd|otp|one[\s_-]?time|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc|credit[\s_-]?card|card[\s_-]?number|secret|token|aadhaar|aadhar|\bssn\b)/i.test(
+      String(label || ""),
+    );
+
   if (intent.type === "NEXT_FORM_FIELD") {
     appendHistory("user", trimmed);
     $("promptInput").value = "";
+    let skippedSensitiveFields = [];
+    if (activeFormSession?.remainingFields?.length) {
+      const safeRemaining = activeFormSession.remainingFields.filter((f) => {
+        if (isSensitiveSnapshotField(f) || isSensitiveTargetLabel(f.label || f.name)) {
+          skippedSensitiveFields.push(f);
+          return false;
+        }
+        return true;
+      });
+      activeFormSession.remainingFields = safeRemaining;
+    }
     let nextField = activeFormSession?.remainingFields?.[0] || null;
     if (!nextField) {
       const snapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" });
       const forms = snapRes?.snapshot?.forms || [];
-      const emptyFormFields = forms.filter(
+      const emptyRaw = forms.filter(
         (f) => f.visible !== false && !f.disabled && !String(f.value || "").trim(),
       );
+      skippedSensitiveFields = emptyRaw.filter((f) => isSensitiveSnapshotField(f));
+      const emptyFormFields = emptyRaw.filter((f) => !isSensitiveSnapshotField(f));
       if (emptyFormFields.length > 0) {
         const f = emptyFormFields[0];
         nextField = {
@@ -5410,12 +5465,17 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       }
     }
     if (!nextField) {
-      const doneMsg = isHindi
-        ? "✅ Is form ke sabhi visible fields pehle se bhare hue lag rahe hain! Agar kuch badalna ho ya submit karna ho to batayein."
-        : "✅ All visible fields in this form appear filled! Let me know if you want to edit anything or submit.";
-      setRigEmotion("happy", "Complete");
+      const doneMsg =
+        skippedSensitiveFields.length > 0
+          ? isHindi
+            ? `🔒 Sensitive fields (${skippedSensitiveFields.map((s) => s.label || s.name || s.placeholder || "password/OTP").join(", ")}) skip kiye gaye hain. Ye field aap khud page par bharo.`
+            : `🔒 Sensitive fields (${skippedSensitiveFields.map((s) => s.label || s.name || s.placeholder || "password/OTP").join(", ")}) were skipped. Ye field aap khud page par bharo.`
+          : isHindi
+            ? "✅ Is form ke sabhi visible fields pehle se bhare hue lag rahe hain! Agar kuch badalna ho ya submit karna ho to batayein."
+            : "✅ All visible fields in this form appear filled! Let me know if you want to edit anything or submit.";
+      setRigEmotion(skippedSensitiveFields.length > 0 ? "privacy" : "happy", skippedSensitiveFields.length > 0 ? "Privacy" : "Complete");
       appendHistory("buddy", doneMsg);
-      speakResponse(doneMsg, "happy");
+      speakResponse(doneMsg, skippedSensitiveFields.length > 0 ? "concerned" : "happy");
       return true;
     }
     if (nextField.selector) {
@@ -5433,9 +5493,13 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       fromFormSession: true,
     };
     if (activeFormSession) activeFormSession.awaitingField = nextField;
+    const sensitiveNote =
+      skippedSensitiveFields.length > 0
+        ? `\n🔒 Sensitive field(s) skip kiye gaye hain — Ye field aap khud page par bharo.`
+        : "";
     const askNextMsg = isHindi
-      ? `Ab **${nextField.label}** mein kya bharna hai?`
-      : `Next, what value should I enter in **${nextField.label}**?`;
+      ? `Ab **${nextField.label}** mein kya bharna hai?${sensitiveNote}`
+      : `Next, what value should I enter in **${nextField.label}**?${sensitiveNote}`;
     setRigEmotion("curious", "Next Field");
     $("statusText").textContent = askNextMsg;
     appendHistory("buddy", askNextMsg);
@@ -5450,6 +5514,15 @@ async function executeNaturalBrowserAction(intent, trimmed) {
   if (intent.type === "FILL_NEED_VALUE") {
     appendHistory("user", trimmed);
     $("promptInput").value = "";
+    if (isSensitiveTargetLabel(intent.targetField)) {
+      pendingSlot = null;
+      const safeMsg = "🔒 Ye field aap khud page par bharo.";
+      setRigEmotion("privacy", "Privacy");
+      $("statusText").textContent = safeMsg;
+      appendHistory("buddy", safeMsg);
+      speakResponse(safeMsg, "concerned");
+      return true;
+    }
     pendingSlot = {
       type: "fill_value",
       targetField: intent.targetField || "__CURRENT__",
@@ -7019,8 +7092,12 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       // Inspect form first & start an interactive step-by-step form session without inventing fake details!
       setRigEmotion("curious", "Need Details");
       const snapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" });
-      const emptyFields = (snapRes?.snapshot?.forms || [])
-        .filter((f) => f.visible !== false && !f.disabled && !String(f.value || "").trim())
+      const emptyRaw = (snapRes?.snapshot?.forms || []).filter(
+        (f) => f.visible !== false && !f.disabled && !String(f.value || "").trim(),
+      );
+      const skippedSensitive = emptyRaw.filter((f) => isSensitiveSnapshotField(f));
+      const emptyFields = emptyRaw
+        .filter((f) => !isSensitiveSnapshotField(f))
         .map((f, idx) => ({
           index: idx + 1,
           label: f.name || f.label || f.placeholder || f.id || `Field ${idx + 1}`,
@@ -7056,9 +7133,13 @@ async function executeNaturalBrowserAction(intent, trimmed) {
           };
           pointArmAtElement().catch(() => {});
         }
+        const sensitiveNotice =
+          skippedSensitive.length > 0
+            ? `\n🔒 Sensitive field(s) (${skippedSensitive.map((s) => s.name || s.label || s.placeholder || "password/OTP").join(", ")}) skip kiye gaye hain — Ye field aap khud page par bharo.`
+            : "";
         const askDetailsMsg = isHindi
-          ? `📋 Main is form ko fill karne ke liye ready hoon (${emptyFields.length} fields: ${fieldNames.join(", ")}). Main bina aapki jankari ke fake details nahi bharunga.\nSabse pehle **${firstField.label}** mein kya bharna hai?`
-          : `📋 I'm ready to fill this form (${emptyFields.length} fields: ${fieldNames.join(", ")}). I never invent personal details.\nFirst, what should I enter in **${firstField.label}**?`;
+          ? `📋 Main is form ko fill karne ke liye ready hoon (${emptyFields.length} fields: ${fieldNames.join(", ")}). Main bina aapki jankari ke fake details nahi bharunga.\nSabse pehle **${firstField.label}** mein kya bharna hai?${sensitiveNotice}`
+          : `📋 I'm ready to fill this form (${emptyFields.length} fields: ${fieldNames.join(", ")}). I never invent personal details.\nFirst, what should I enter in **${firstField.label}**?${sensitiveNotice}`;
         $("statusText").textContent = `Waiting for ${firstField.label}…`;
         appendHistory("buddy", askDetailsMsg);
         recordConversationTurn(trimmed, askDetailsMsg);
@@ -7066,6 +7147,17 @@ async function executeNaturalBrowserAction(intent, trimmed) {
           autoListenOnFinish: true,
           autoListenReason: "incomplete_form_fill",
         });
+        return true;
+      }
+
+      if (skippedSensitive.length > 0) {
+        const safeOnlyMsg = isHindi
+          ? `🔒 Security rule: Is form mein sirf sensitive/password fields (${skippedSensitive.map((s) => s.name || s.label || s.placeholder || "password/OTP").join(", ")}) khali hain. Ye field aap khud page par bharo.`
+          : `🔒 Security rule: Only sensitive/password fields (${skippedSensitive.map((s) => s.name || s.label || s.placeholder || "password/OTP").join(", ")}) are empty. Ye field aap khud page par bharo.`;
+        setRigEmotion("privacy", "Privacy");
+        $("statusText").textContent = "Ye field aap khud page par bharo.";
+        appendHistory("buddy", safeOnlyMsg);
+        speakResponse(safeOnlyMsg, "concerned");
         return true;
       }
 
@@ -7268,11 +7360,19 @@ async function sendQuery(question, intent, options = {}) {
   try {
     const active = getActiveBuddy();
     const isHindi = active.defaultLanguage !== "english";
-    const { preferredModel, selectedProvider: storedProvider } = await chrome.storage.local.get([
+    const {
+      preferredModel,
+      selectedProvider: storedProvider,
+      autoRoutingEnabled: storedAuto,
+    } = await chrome.storage.local.get([
       "preferredModel",
       "selectedProvider",
+      "autoRoutingEnabled",
     ]);
-    const activeProv = selectedProvider || storedProvider || "auto";
+    const isAutoRouting = Boolean(autoRoutingEnabled || storedAuto);
+    const rawProv = selectedProvider || storedProvider;
+    const activeProv =
+      rawProv && (rawProv !== "auto" || isAutoRouting) ? rawProv : "gemini";
     const pageToggleEl = $("pageContextToggle");
     const pageVisionActive = pageToggleEl
       ? pageToggleEl.type === "checkbox"
@@ -7345,6 +7445,7 @@ async function sendQuery(question, intent, options = {}) {
       customBuddyId: active.isCustom ? active.id || active.slug.replace("custom:", "") : undefined,
       preferredProvider: activeProv,
       preferredModel: preferredModel && preferredModel !== "auto" ? preferredModel : undefined,
+      autoRouting: isAutoRouting,
     });
 
     hideChatLoadingSpinner();
@@ -7913,6 +8014,8 @@ async function startSmartFormFill(sampleData = null, extraOpts = {}) {
 
   const SENSITIVE_FIELD_RE =
     /pass|otp|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc|secret|token|card|aadhaar|aadhar|\bpan\b|ifsc|account/i;
+  const CREDENTIAL_BLOCK_RE =
+    /pass(?:word|wd)?|otp|one[\s_-]?time|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc/i;
   const hasExplicit = Boolean(extraOpts?.explicitPairs?.length) || Boolean(sampleData);
 
   const candidateKeys = [
@@ -7920,6 +8023,29 @@ async function startSmartFormFill(sampleData = null, extraOpts = {}) {
     ...(extraOpts?.explicitPairs || []).map((p) => p.target || ""),
   ];
   const hasSensitiveInput = candidateKeys.some((k) => SENSITIVE_FIELD_RE.test(String(k)));
+  const blockedCredentialKeys = candidateKeys.filter((k) => CREDENTIAL_BLOCK_RE.test(String(k)));
+
+  if (blockedCredentialKeys.length > 0) {
+    if (sampleData && typeof sampleData === "object") {
+      for (const bk of blockedCredentialKeys) delete sampleData[bk];
+    }
+    if (Array.isArray(extraOpts?.explicitPairs)) {
+      extraOpts.explicitPairs = extraOpts.explicitPairs.filter(
+        (p) => !CREDENTIAL_BLOCK_RE.test(String(p?.target || "")),
+      );
+    }
+    const hasRemainingTargets =
+      Object.keys(sampleData || {}).length > 0 || (extraOpts?.explicitPairs?.length || 0) > 0;
+    if (!hasRemainingTargets) {
+      const handoffMsg =
+        "🔒 Security rule: Main chat mein kabhi OTP, password, PIN ya CVV fill nahi karta. Ye field aap khud page par bharo.";
+      setRigEmotion("privacy", "Privacy");
+      $("statusText").textContent = "Ye field aap khud page par bharo.";
+      appendHistory("buddy", handoffMsg);
+      speakResponse(handoffMsg, "concerned");
+      return;
+    }
+  }
 
   if (hasSensitiveInput) {
     setRigEmotion("privacy", "Privacy");
@@ -8868,7 +8994,10 @@ async function startMultiActionPlan(instruction, isExplicitPlan = false) {
     try {
       const modelSel = $("modelSelector");
       const activeMod = modelSel?.value && modelSel.value !== "auto" ? modelSel.value : undefined;
-      const activeProv = selectedProvider || "auto";
+      const activeProv =
+        selectedProvider && (selectedProvider !== "auto" || autoRoutingEnabled)
+          ? selectedProvider
+          : "gemini";
       const aiPlanRes = await Promise.race([
         sendRuntimeMessage(
           {
@@ -8879,6 +9008,7 @@ async function startMultiActionPlan(instruction, isExplicitPlan = false) {
             customBuddyId: activeCustomBuddyId,
             preferredProvider: activeProv,
             preferredModel: activeMod,
+            autoRouting: Boolean(autoRoutingEnabled),
           },
           { silent: true },
         ).catch(() => null),
@@ -9148,11 +9278,15 @@ async function runPlanLoop() {
                   intent: "interpret_command",
                   buddySlug: selectedBuddySlug,
                   customBuddyId: activeCustomBuddyId,
-                  preferredProvider: selectedProvider || "auto",
+                  preferredProvider:
+                    selectedProvider && (selectedProvider !== "auto" || autoRoutingEnabled)
+                      ? selectedProvider
+                      : "gemini",
                   preferredModel:
                     $("modelSelector")?.value && $("modelSelector").value !== "auto"
                       ? $("modelSelector").value
                       : undefined,
+                  autoRouting: Boolean(autoRoutingEnabled),
                 },
                 { silent: true },
               ).catch(() => null),
@@ -12204,13 +12338,18 @@ async function loadWorkflowsList() {
 
 // Models & Providers Handlers
 function updateProviderNoticeUI(providerId) {
-  const pid = providerId || selectedProvider || "auto";
+  const pid =
+    providerId && (providerId !== "auto" || autoRoutingEnabled)
+      ? providerId
+      : selectedProvider && (selectedProvider !== "auto" || autoRoutingEnabled)
+        ? selectedProvider
+        : "gemini";
   const info =
     cachedProviderStatuses[pid] || DEFAULT_PROVIDER_META[pid] || DEFAULT_PROVIDER_META.gemini;
   const badge = $("activeProviderStatusBadge");
   const notice = $("providerSelectionNotice");
 
-  if (pid === "auto") {
+  if (pid === "auto" && autoRoutingEnabled) {
     const anyReady = Object.values(cachedProviderStatuses).some((p) => p?.configured);
     if (badge) {
       badge.textContent = anyReady ? "Auto Ready" : "Check Keys";
@@ -12220,8 +12359,8 @@ function updateProviderNoticeUI(providerId) {
       notice.style.borderColor = anyReady ? "rgba(16, 185, 129, 0.35)" : "rgba(245, 158, 11, 0.35)";
       notice.style.color = anyReady ? "var(--text)" : "var(--warning-text)";
       notice.textContent = anyReady
-        ? "Auto Routing active — picks the best connected AI provider automatically."
-        : "Auto Routing active — add a provider API key on server or Gemini key in Settings for full AI.";
+        ? "Auto-Routing enabled — picks the best connected AI provider automatically."
+        : "Auto-Routing enabled — add a provider API key on server or Gemini key in Settings.";
     }
     return;
   }
@@ -12240,12 +12379,12 @@ function updateProviderNoticeUI(providerId) {
     if (isConnected) {
       notice.style.borderColor = "rgba(16, 185, 129, 0.35)";
       notice.style.color = "var(--text)";
-      notice.textContent = `${info.name} is connected and strictly selected as your active provider.`;
+      notice.textContent = `${info.name} is connected and strictly selected (Auto-Routing OFF — no silent fallback).`;
     } else {
       const missingKey = info.missingKeyName || `${pid.toUpperCase()}_API_KEY`;
       notice.style.borderColor = "rgba(245, 158, 11, 0.35)";
       notice.style.color = "var(--warning-text)";
-      notice.textContent = `${info.name}: ${statusLabel} (${missingKey}). Add ${missingKey} or switch to Auto Routing to allow automatic provider selection.`;
+      notice.textContent = `${info.name}: ${statusLabel} (${missingKey}). Strictly selected — no silent fallback. Add ${missingKey} or enable Auto-Routing.`;
     }
   }
 }
@@ -12255,17 +12394,108 @@ function inferProviderFromModelId(modelId) {
   if (!m || m === "auto") return null;
   if (m.startsWith("gemini-")) return "gemini";
   if (m.startsWith("groq-")) return "groq";
-  if (m.startsWith("openai-")) return "openai";
+  if (m.startsWith("openai-") || m.startsWith("gpt-")) return "openai";
   if (m.startsWith("openrouter-")) return "openrouter";
   if (m.startsWith("ollama-")) return "ollama";
   if (m.startsWith("github-")) return "github";
-  if (m.startsWith("cf-") || m.startsWith("cloudflare-")) return "cloudflare";
+  if (m.startsWith("cf-") || m.startsWith("cloudflare-") || m.startsWith("@cf/")) return "cloudflare";
   if (m.startsWith("hf-") || m.startsWith("huggingface-")) return "huggingface";
   return null;
 }
 
+function validateSelectedModelAgainstDiscovery(modelId, providerId) {
+  const errEl = $("modelDiscoveryError");
+  if (!errEl) return true;
+  if (!modelId || modelId === "auto") {
+    errEl.hidden = true;
+    errEl.textContent = "";
+    return true;
+  }
+  const targetProv =
+    (providerId && providerId !== "auto" ? providerId : null) ||
+    inferProviderFromModelId(modelId) ||
+    selectedProvider ||
+    "gemini";
+  const disc = cachedModelDiscovery[targetProv];
+  if (!disc || !disc.ok || !Array.isArray(disc.models) || disc.models.length === 0) {
+    if (disc && !disc.ok && disc.configured && disc.error) {
+      errEl.hidden = false;
+      errEl.textContent = `Could not verify "${modelId}" via ${DEFAULT_PROVIDER_META[targetProv]?.name || targetProv} ListModels: ${disc.error}`;
+      return false;
+    }
+    errEl.hidden = true;
+    errEl.textContent = "";
+    return true;
+  }
+  const exists = disc.models.some((dm) => dm.id === modelId);
+  if (!exists) {
+    const provName = DEFAULT_PROVIDER_META[targetProv]?.name || targetProv;
+    errEl.hidden = false;
+    errEl.textContent = `Selected model "${modelId}" was NOT found in ${provName} ListModels (${disc.models.length} models returned).`;
+    return false;
+  }
+  errEl.hidden = true;
+  errEl.textContent = "";
+  return true;
+}
+
+function populateModelSelectorWithDiscovery(catalogModels, currentVal) {
+  const modSel = $("modelSelector");
+  if (!modSel) return;
+  const resolvedVal = currentVal || modSel.value || "gemini-3.8-flash";
+  modSel.textContent = "";
+  if (autoRoutingEnabled) {
+    modSel.appendChild(
+      new Option("Auto (Intelligent Routing)", "auto", false, resolvedVal === "auto"),
+    );
+  }
+  const seenIds = new Set();
+  if (Array.isArray(catalogModels)) {
+    catalogModels.forEach((m) => {
+      seenIds.add(m.id);
+      const label = m.discovered ? `${m.name} (${m.tier}) ✓ Live` : `${m.name} (${m.tier})`;
+      modSel.appendChild(new Option(label, m.id, false, m.id === resolvedVal));
+    });
+  }
+  // Append real ListModels discovered entries verbatim without rewriting IDs
+  let totalDiscovered = 0;
+  for (const [provId, disc] of Object.entries(cachedModelDiscovery || {})) {
+    if (!disc?.ok || !Array.isArray(disc.models)) continue;
+    totalDiscovered += disc.models.length;
+    disc.models.forEach((dm) => {
+      if (seenIds.has(dm.id)) return;
+      seenIds.add(dm.id);
+      const provName = DEFAULT_PROVIDER_META[provId]?.name || provId;
+      modSel.appendChild(
+        new Option(`${dm.name || dm.id} [${provName} Live]`, dm.id, false, dm.id === resolvedVal),
+      );
+    });
+  }
+  // Ensure explicitly saved custom model ID stays visible so validation error can be shown honestly
+  if (resolvedVal && resolvedVal !== "auto" && !seenIds.has(resolvedVal)) {
+    modSel.appendChild(new Option(`${resolvedVal} (Not in ListModels)`, resolvedVal, false, true));
+  }
+  if ($("modelDiscoveryStatus")) {
+    $("modelDiscoveryStatus").textContent =
+      totalDiscovered > 0
+        ? `Live ListModels: ${totalDiscovered} model(s) discovered from configured provider(s).`
+        : "Showing catalog models (configure a provider API key for live ListModels).";
+  }
+  if ($("headerModelLabel")) {
+    const selectedOption = modSel.options[modSel.selectedIndex];
+    $("headerModelLabel").textContent =
+      selectedOption && resolvedVal !== "auto"
+        ? selectedOption.text.split(" (")[0].split(" [")[0]
+        : resolvedVal;
+  }
+  validateSelectedModelAgainstDiscovery(resolvedVal, selectedProvider);
+}
+
 async function selectProvider(providerId) {
   if (!providerId) return;
+  if (providerId === "auto" && !autoRoutingEnabled) {
+    providerId = "gemini";
+  }
   selectedProvider = providerId;
   for (const key of [...warnedMissingProviders]) {
     if (key === providerId || key.startsWith(`${providerId}:`)) {
@@ -12277,9 +12507,16 @@ async function selectProvider(providerId) {
     const curModel = $("modelSelector").value;
     const inferred = inferProviderFromModelId(curModel);
     if (inferred && inferred !== providerId) {
-      $("modelSelector").value = "auto";
-      updates.preferredModel = "auto";
-      if ($("headerModelLabel")) $("headerModelLabel").textContent = "Auto Model";
+      const nextProvOpt = Array.from($("modelSelector").options || []).find(
+        (o) => inferProviderFromModelId(o.value) === providerId,
+      );
+      if (nextProvOpt) {
+        $("modelSelector").value = nextProvOpt.value;
+        updates.preferredModel = nextProvOpt.value;
+        if ($("headerModelLabel")) {
+          $("headerModelLabel").textContent = nextProvOpt.text.split(" (")[0].split(" [")[0];
+        }
+      }
     }
   }
   await chrome.storage.local.set(updates);
@@ -12287,6 +12524,7 @@ async function selectProvider(providerId) {
     $("providerSelector").value = providerId;
   }
   updateProviderNoticeUI(providerId);
+  validateSelectedModelAgainstDiscovery($("modelSelector")?.value, providerId);
   document.querySelectorAll("#providerStatusList .provider-row-item").forEach((row) => {
     const isSel = row.getAttribute("data-provider") === providerId;
     row.classList.toggle("active", isSel);
@@ -12333,21 +12571,49 @@ async function loadModelHubStatus() {
   const loadingEl = document.createElement("div");
   loadingEl.style.color = "var(--text-muted)";
   loadingEl.style.fontSize = "10px";
-  loadingEl.textContent = "Checking provider statuses…";
+  loadingEl.textContent = "Checking provider statuses & live ListModels…";
   list.appendChild(loadingEl);
   try {
     const {
       preferredModel,
       selectedProvider: storedProvider,
+      autoRoutingEnabled: storedAuto,
       userApiKey,
-    } = await chrome.storage.local.get(["preferredModel", "selectedProvider", "userApiKey"]);
-    selectedProvider = storedProvider || "auto";
+      customBaseUrl,
+    } = await chrome.storage.local.get([
+      "preferredModel",
+      "selectedProvider",
+      "autoRoutingEnabled",
+      "userApiKey",
+      "customBaseUrl",
+    ]);
+    autoRoutingEnabled = Boolean(storedAuto);
+    selectedProvider =
+      storedProvider && (storedProvider !== "auto" || autoRoutingEnabled)
+        ? storedProvider
+        : "gemini";
+    if ($("autoRoutingToggle")) $("autoRoutingToggle").checked = autoRoutingEnabled;
 
     const base = await getResolvedBackendBase();
-    const res = await fetchWithTimeout(`${base}/api/public/extension/models`, {}, 8000);
+    const res = await fetchWithTimeout(
+      `${base}/api/public/extension/models`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          userApiKey: userApiKey || undefined,
+          userProvider: selectedProvider !== "auto" ? selectedProvider : undefined,
+          customBaseUrl: customBaseUrl || undefined,
+          selectedModel: preferredModel || undefined,
+          selectedProvider,
+        }),
+      },
+      8000,
+    );
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (data?.ok) {
+      cachedModelDiscovery = data.discovery && typeof data.discovery === "object" ? data.discovery : {};
       if (data.providers && data.providers.length > 0) {
         data.providers.forEach((p) => {
           const effectiveConfigured = p.configured || (p.id === "gemini" && Boolean(userApiKey));
@@ -12371,45 +12637,37 @@ async function loadModelHubStatus() {
         const provSel = $("providerSelector");
         if (provSel) {
           provSel.textContent = "";
-          provSel.appendChild(
-            new Option("Auto (Smart Provider Routing)", "auto", false, selectedProvider === "auto"),
-          );
           data.providers.forEach((p) => {
             const info = cachedProviderStatuses[p.id] || p;
             provSel.appendChild(
               new Option(`${p.name} — ${info.statusLabel}`, p.id, false, p.id === selectedProvider),
             );
           });
+          const autoOpt = new Option(
+            autoRoutingEnabled
+              ? "Auto (Smart Provider Routing)"
+              : "Auto (Enable Auto-Routing toggle)",
+            "auto",
+            false,
+            selectedProvider === "auto" && autoRoutingEnabled,
+          );
+          autoOpt.disabled = !autoRoutingEnabled;
+          provSel.appendChild(autoOpt);
         }
 
-        renderProviderRowsSafe(list, data.providers, (p, info) =>
-          info.configured
-            ? p.rateLimitNote || "Ready for inference"
-            : `Missing ${p.missingKeyName || `${p.id.toUpperCase()}_API_KEY`}`,
-        );
+        renderProviderRowsSafe(list, data.providers, (p, info) => {
+          const discCount = cachedModelDiscovery[p.id]?.ok
+            ? ` · ${cachedModelDiscovery[p.id].models.length} live models`
+            : "";
+          return info.configured
+            ? `${p.rateLimitNote || "Ready for inference"}${discCount}`
+            : `Missing ${p.missingKeyName || `${p.id.toUpperCase()}_API_KEY`}`;
+        });
 
         updateProviderNoticeUI(selectedProvider);
       }
 
-      const modSel = $("modelSelector");
-      if (data.models && modSel) {
-        const currentVal = preferredModel || modSel.value || "auto";
-        modSel.textContent = "";
-        modSel.appendChild(
-          new Option("Auto (Intelligent Routing)", "auto", false, currentVal === "auto"),
-        );
-        data.models.forEach((m) => {
-          modSel.appendChild(new Option(`${m.name} (${m.tier})`, m.id, false, m.id === currentVal));
-        });
-
-        if ($("headerModelLabel")) {
-          const selectedOption = modSel.options[modSel.selectedIndex];
-          $("headerModelLabel").textContent =
-            selectedOption && currentVal !== "auto"
-              ? selectedOption.text.split(" (")[0]
-              : "Auto Model";
-        }
-      }
+      populateModelSelectorWithDiscovery(data.models, preferredModel || "gemini-3.8-flash");
 
       if ($("activeModelRecommendation")) {
         const recText =
@@ -12422,7 +12680,37 @@ async function loadModelHubStatus() {
       }
     }
   } catch {
-    const { userApiKey } = await chrome.storage.local.get("userApiKey").catch(() => ({}));
+    const { userApiKey, preferredModel } = await chrome.storage.local
+      .get(["userApiKey", "preferredModel"])
+      .catch(() => ({}));
+    cachedModelDiscovery = {};
+    if (userApiKey) {
+      try {
+        const gmRes = await fetchWithTimeout(
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(userApiKey)}`,
+          {},
+          5000,
+        );
+        if (gmRes.ok) {
+          const gmJson = await gmRes.json().catch(() => null);
+          const listModels = (gmJson?.models || [])
+            .map((m) => {
+              const id = String(m?.name || "").replace(/^models\//, "").trim();
+              if (!id) return null;
+              return { id, name: String(m?.displayName || id), provider: "gemini" };
+            })
+            .filter(Boolean);
+          cachedModelDiscovery.gemini = {
+            providerId: "gemini",
+            ok: true,
+            configured: true,
+            supported: true,
+            models: listModels,
+            latencyMs: 0,
+          };
+        }
+      } catch {}
+    }
     const fallbackProviders = Object.values(DEFAULT_PROVIDER_META)
       .filter((p) => p.id !== "auto")
       .map((p) => {
@@ -12438,12 +12726,37 @@ async function loadModelHubStatus() {
       cachedProviderStatuses[p.id] = p;
     });
     updateProviderNoticeUI(selectedProvider);
+    populateModelSelectorWithDiscovery(null, preferredModel || "gemini-3.8-flash");
     renderProviderRowsSafe(list, fallbackProviders, (_p, info) =>
       info.configured
         ? "Direct API key saved"
         : `Backend unreachable & missing ${info.missingKeyName}`,
     );
   }
+}
+
+if ($("autoRoutingToggle")) {
+  $("autoRoutingToggle").onchange = async (e) => {
+    autoRoutingEnabled = Boolean(e.target.checked);
+    await chrome.storage.local.set({ autoRoutingEnabled });
+    const provSel = $("providerSelector");
+    if (provSel) {
+      const autoOpt = Array.from(provSel.options).find((o) => o.value === "auto");
+      if (autoOpt) {
+        autoOpt.disabled = !autoRoutingEnabled;
+        autoOpt.textContent = autoRoutingEnabled
+          ? "Auto (Smart Provider Routing)"
+          : "Auto (Enable Auto-Routing toggle)";
+      }
+      if (!autoRoutingEnabled && selectedProvider === "auto") {
+        await selectProvider("gemini");
+      } else {
+        updateProviderNoticeUI(selectedProvider);
+      }
+    } else if (!autoRoutingEnabled && selectedProvider === "auto") {
+      await selectProvider("gemini");
+    }
+  };
 }
 
 if ($("providerSelector")) {
@@ -12459,11 +12772,15 @@ if ($("modelSelector")) {
     const inferredProvider = inferProviderFromModelId(val);
     if (inferredProvider && inferredProvider !== selectedProvider) {
       selectProvider(inferredProvider);
+    } else {
+      validateSelectedModelAgainstDiscovery(val, selectedProvider);
     }
     if ($("headerModelLabel")) {
       const selectedOption = $("modelSelector").options[$("modelSelector").selectedIndex];
       $("headerModelLabel").textContent =
-        selectedOption && val !== "auto" ? selectedOption.text.split(" (")[0] : "Auto Model";
+        selectedOption && val !== "auto"
+          ? selectedOption.text.split(" (")[0].split(" [")[0]
+          : val;
     }
   };
 }

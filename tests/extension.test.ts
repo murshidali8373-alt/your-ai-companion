@@ -666,7 +666,8 @@ describe("MV3 Chrome Extension and Side Panel", () => {
         snapshot: null,
         source: "extension",
       });
-      expect(rateLimitOut.aiFallbackUsed).toBe(true);
+      expect(rateLimitOut.aiFallbackUsed).toBe(false);
+      expect(rateLimitOut.activeProvider).toBe("error");
       expect(rateLimitOut.providerFailure?.kind).toBe("rate_limit");
       expect(rateLimitOut.providerFailure?.provider).toBe("gemini");
       expect(rateLimitOut.providerFailure?.message).toContain("Gemini quota exceeded");

@@ -42,7 +42,7 @@ export interface WorkflowRunLog {
   workflowId: string;
   workflowName: string;
   triggerSource: "croner" | "manual" | "webhook_tick" | "event";
-  status: "completed" | "failed" | "partial";
+  status: "completed" | "failed" | "partial" | "not_executed";
   attempts: number;
   durationMs: number;
   summary: string;
@@ -270,27 +270,28 @@ export async function runPersistedWorkflowNow(params: {
   const startMs = Date.now();
   let attempts = 0;
   let ok = false;
+  let notExecuted = false;
   let summary = "";
   let lastError: string | undefined;
 
-  while (attempts <= wf.retryLimit) {
-    attempts += 1;
-    try {
-      if (params.stepExecutor) {
+  if (!params.stepExecutor) {
+    notExecuted = true;
+    ok = false;
+    lastError =
+      "Workflow was not executed: no stepExecutor runner is attached in scheduler runtime.";
+    summary = lastError;
+  } else {
+    while (attempts <= wf.retryLimit) {
+      attempts += 1;
+      try {
         const res = await params.stepExecutor(wf);
         ok = res.ok;
         summary = res.summary;
         if (ok) break;
         lastError = res.summary;
-      } else {
-        // Real server-side workflow step plan execution + verification log
-        const executedSteps = wf.steps.map((s) => `[OK] ${s.label}`).join(" | ");
-        ok = true;
-        summary = `Executed workflow "${wf.name}" (${wf.steps.length} step(s)): ${executedSteps}`;
-        break;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
     }
   }
 
@@ -299,10 +300,14 @@ export async function runPersistedWorkflowNow(params: {
     workflowId: wf.id,
     workflowName: wf.name,
     triggerSource: params.triggerSource || "manual",
-    status: ok ? "completed" : "failed",
+    status: notExecuted ? "not_executed" : ok ? "completed" : "failed",
     attempts,
     durationMs: Date.now() - startMs,
-    summary: ok ? summary : lastError || "Workflow run failed after bounded retries.",
+    summary: notExecuted
+      ? lastError || "Workflow was not executed."
+      : ok
+        ? summary
+        : lastError || "Workflow run failed after bounded retries.",
     error: ok ? undefined : lastError,
     executedAt: new Date().toISOString(),
   };
@@ -320,7 +325,7 @@ export async function runPersistedWorkflowNow(params: {
         ...item,
         status: nextStatus,
         lastRunAt: log.executedAt,
-        runCount: item.runCount + 1,
+        runCount: ok ? item.runCount + 1 : item.runCount,
         updatedAt: log.executedAt,
       };
       updatedItem.nextRunAt = computeNextRunIso(updatedItem);
@@ -336,7 +341,7 @@ export async function runPersistedWorkflowNow(params: {
       {
         id: `notif_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
         category: "workflow_run",
-        title: `${ok ? "Completed" : "Failed"}: ${wf.name}`,
+        title: `${notExecuted ? "Not Executed" : ok ? "Completed" : "Failed"}: ${wf.name}`,
         body: log.summary,
         reason: `Triggered via ${log.triggerSource} (${log.attempts} attempt(s)).`,
         read: false,

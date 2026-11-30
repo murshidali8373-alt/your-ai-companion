@@ -486,7 +486,8 @@ describe("Phase 3: Real-World Execution & Personal Automation Evolution", () => 
 
       const meeshoStatus = getConnectorStatus("meesho_supplier");
       expect(meeshoStatus.found).toBe(true);
-      expect(meeshoStatus.operational).toBe(true); // Truthful: operates via active tab DOM
+      expect(meeshoStatus.operational).toBe(false);
+      expect(meeshoStatus.authState).toBe("unknown");
     });
   });
 });

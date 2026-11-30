@@ -71,6 +71,7 @@ export interface AskInput {
   history?: Array<{ role: "user" | "assistant"; content: string }> | null;
   preferredProvider?: string | null;
   preferredModel?: string | null;
+  autoRouting?: boolean | null;
   userApiKey?: string | null;
   customBaseUrl?: string | null;
   buddySlug?: string | null;
@@ -113,7 +114,16 @@ async function callGeminiWithScreenshot(params: {
   const { getGeminiKey } = await import("./ai/provider-keys.server");
   const { normalizeProviderError } = await import("./ai/errors");
   const apiKey = params.userApiKey?.trim() || getGeminiKey();
-  if (!apiKey) return null;
+  if (!apiKey) {
+    throw new AiError(
+      "auth",
+      "Google Gemini API key is not configured for screenshot inspection.",
+      {
+        provider: "gemini",
+        resolution: "Add GEMINI_API_KEY on the server or in Settings → AI Model Hub.",
+      },
+    );
+  }
 
   const { GoogleGenAI } = await import("@google/genai");
   const ai = new GoogleGenAI({
@@ -121,13 +131,13 @@ async function callGeminiWithScreenshot(params: {
     httpOptions: { headers: { "User-Agent": "aistudio-build" } },
   });
   const cleanData = params.screenshotBase64.replace(/^data:image\/[^;]+;base64,/, "");
-  const defaultModels = ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
-  const models =
-    params.strictModel && params.preferredModel && params.preferredModel !== "auto"
-      ? [params.preferredModel]
-      : params.preferredModel && params.preferredModel !== "auto"
-        ? [params.preferredModel, ...defaultModels.filter((m) => m !== params.preferredModel)]
-        : defaultModels;
+  const explicitModel =
+    params.preferredModel && params.preferredModel !== "auto" ? params.preferredModel.trim() : "";
+  const models = explicitModel
+    ? [explicitModel]
+    : params.strictModel
+      ? ["gemini-3.8-flash"]
+      : ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
   const visualPrompt = `${params.userText}\n\n[VISUAL INTELLIGENCE INSPECTION]\nInspect the visible screenshot carefully for:\n1) Primary visible buttons/controls and labels.\n2) Any blocking modals, cookie/promo overlays, or confirmation dialogs.\n3) Loading spinners, skeleton placeholders, or disabled submit controls.\n4) Inline validation warnings or unexpected visual UI changes.\nGround your reply strictly in what is visibly shown; never invent elements not seen.`;
   let lastError: unknown = null;
   for (const model of models) {
@@ -159,7 +169,9 @@ async function callGeminiWithScreenshot(params: {
   if (lastError) {
     throw normalizeProviderError(lastError, "gemini");
   }
-  return null;
+  throw new AiError("invalid_response", "Google Gemini returned an empty screenshot response.", {
+    provider: "gemini",
+  });
 }
 
 export interface ProviderWarningInfo {
@@ -715,9 +727,31 @@ export function buildGroundedSnapshotFallback(params: {
   };
 }
 
+function inferProviderFromDynamicModelId(modelId: string): ProviderId | undefined {
+  const lower = modelId.toLowerCase();
+  if (lower.startsWith("gemini-") || lower.startsWith("models/gemini-")) return "gemini";
+  if (
+    lower.startsWith("gpt-") ||
+    lower.startsWith("o1") ||
+    lower.startsWith("o3") ||
+    lower.startsWith("o4") ||
+    lower.startsWith("openai-")
+  )
+    return "openai";
+  if (lower.startsWith("groq-")) return "groq";
+  if (lower.startsWith("openrouter-")) return "openrouter";
+  if (lower.startsWith("ollama-")) return "ollama";
+  if (lower.startsWith("cf-") || lower.startsWith("cloudflare-") || lower.startsWith("@cf/"))
+    return "cloudflare";
+  if (lower.startsWith("hf-") || lower.startsWith("huggingface-")) return "huggingface";
+  if (lower.startsWith("github-")) return "github";
+  return undefined;
+}
+
 export function resolveProviderRouting(params: {
   preferredProvider?: string | null;
   preferredModel?: string | null;
+  autoRouting?: boolean | null;
   userApiKey?: string | null;
   defaultCandidates: ModelEntry[];
   language?: string | null;
@@ -728,9 +762,9 @@ export function resolveProviderRouting(params: {
   providerWarning: AskOutput["providerWarning"];
   strictSelection: boolean;
 } {
-  const targetModel =
+  const explicitModelId =
     params.preferredModel && params.preferredModel !== "auto"
-      ? findModel(params.preferredModel)
+      ? params.preferredModel.trim()
       : undefined;
 
   const explicitProvider =
@@ -738,7 +772,27 @@ export function resolveProviderRouting(params: {
       ? params.preferredProvider.trim().toLowerCase()
       : undefined;
 
-  const strict = Boolean(params.strictSelection);
+  const catalogTarget = explicitModelId ? findModel(explicitModelId) : undefined;
+  const inferredProvider = explicitModelId
+    ? inferProviderFromDynamicModelId(explicitModelId)
+    : undefined;
+
+  const targetModel: ModelEntry | undefined = explicitModelId
+    ? (catalogTarget ?? {
+        id: explicitModelId,
+        provider: (explicitProvider as ProviderId) || inferredProvider || "gemini",
+        api: "custom_adapter",
+        vision: (explicitProvider || inferredProvider || "gemini") === "gemini",
+        contextTokens: 128_000,
+        cost: 2,
+        speed: 2,
+        providerModelId: explicitModelId,
+      })
+    : undefined;
+
+  const autoEnabled = params.autoRouting === true || params.preferredProvider === "auto";
+  const strict =
+    params.strictSelection !== undefined ? Boolean(params.strictSelection) : !autoEnabled;
   const requestedProvider = explicitProvider || targetModel?.provider || "gemini";
   const provConfig = PROVIDERS[requestedProvider as ProviderId];
 
@@ -1263,11 +1317,9 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     language: persona.language,
   });
 
-  const hasExplicitProvider = Boolean(
-    input.preferredProvider && input.preferredProvider !== "auto",
-  );
+  const autoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
   const hasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
-  const strictSelection = hasExplicitProvider || hasExplicitModel;
+  const strictSelection = !autoRoutingEnabled;
 
   const routingParams = {
     intent: isGeneralChat ? ("general" as TaskIntent) : input.intent,
@@ -1280,6 +1332,7 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
   const routingDecision = resolveProviderRouting({
     preferredProvider: input.preferredProvider,
     preferredModel: input.preferredModel,
+    autoRouting: input.autoRouting,
     userApiKey: input.userApiKey,
     defaultCandidates,
     language: persona.language,
@@ -1289,7 +1342,10 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
   try {
     if (strictSelection && !isGeneralChat && Boolean(input.screenshotBase64)) {
       const targetCapabilityId =
-        hasExplicitModel && input.preferredModel && input.preferredModel !== "auto"
+        hasExplicitModel &&
+        input.preferredModel &&
+        input.preferredModel !== "auto" &&
+        findModel(input.preferredModel)
           ? input.preferredModel
           : routingDecision.effectiveProvider;
       const modalityCheck = checkProviderModalitySupport(targetCapabilityId, ["screenshot"]);
@@ -1512,67 +1568,24 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       existingWarning: routingDecision.providerWarning,
     });
 
-    if (isGeneralChat || strictSelection) {
-      const honestError = failureDetails.providerFailure.resolution
-        ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
-        : failureDetails.providerFailure.message;
-      return {
-        taskId,
-        reply: {
-          answer: honestError,
-          highlight: null,
-          confidence: "low",
-          needs: null,
-          emotion: "concerned",
-        },
-        highlightSelector: null,
-        buddyName: persona.name,
-        permission,
-        activeProvider: "error",
-        fellBack: false,
-        aiFallbackUsed: true,
-        blocked: aiError.kind === "credits" || aiError.kind === "blocked",
-        providerWarning: failureDetails.providerWarning,
-        providerFailure: failureDetails.providerFailure,
-        recommendedMode,
-        orchestration: unifiedResult.orchestration,
-        sessionContext: unifiedResult.sessionContext,
-        proactiveSuggestions: unifiedResult.proactiveSuggestions ?? [],
-        workflowDraft: unifiedResult.workflowDraft ?? null,
-        costTelemetry:
-          unifiedResult.costTelemetry ?? unifiedResult.sessionContext.costTelemetry ?? null,
-        selfHealing: {
-          reportId: shRecord.report.id,
-          fingerprint: shRecord.report.fingerprint,
-          attribution: shRecord.report.attribution,
-          recoveryStrategy: shRecord.recovery.strategy,
-        },
-      };
-    }
-
-    const fallback = buildGroundedSnapshotFallback({
-      question,
-      snapshot: input.snapshot,
-      buddyName: persona.name,
-      language: persona.language,
-      aiError,
-    });
-
+    const honestError = failureDetails.providerFailure.resolution
+      ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
+      : failureDetails.providerFailure.message;
     return {
       taskId,
-      reply: fallback.reply,
-      highlightSelector: fallback.highlightSelector,
-      calloutTitle: fallback.calloutTitle,
-      calloutDescription: fallback.calloutDescription,
-      actionType: fallback.actionType,
-      needsClarification: fallback.reply.needsClarification ?? false,
-      clarificationQuestion: fallback.reply.clarificationQuestion ?? null,
-      targetRect: fallback.targetRect,
+      reply: {
+        answer: honestError,
+        highlight: null,
+        confidence: "low",
+        needs: null,
+        emotion: "concerned",
+      },
+      highlightSelector: null,
       buddyName: persona.name,
       permission,
-      activeProvider: "local_grounded",
-      fellBack: true,
-      aiFallbackUsed: true,
+      activeProvider: "error",
+      fellBack: false,
+      aiFallbackUsed: false,
       blocked: aiError.kind === "credits" || aiError.kind === "blocked",
       providerWarning: failureDetails.providerWarning,
       providerFailure: failureDetails.providerFailure,
@@ -1773,11 +1786,9 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     language: persona.default_language,
   });
 
-  const hasExplicitProvider = Boolean(
-    input.preferredProvider && input.preferredProvider !== "auto",
-  );
+  const autoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
   const hasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
-  const strictSelection = hasExplicitProvider || hasExplicitModel;
+  const strictSelection = !autoRoutingEnabled;
 
   const routingParams = {
     intent: isGeneralChat ? ("general" as TaskIntent) : input.intent,
@@ -1790,6 +1801,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
   const routingDecision = resolveProviderRouting({
     preferredProvider: input.preferredProvider,
     preferredModel: input.preferredModel,
+    autoRouting: input.autoRouting,
     userApiKey: input.userApiKey,
     defaultCandidates,
     language: persona.default_language,
@@ -1799,7 +1811,10 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
   try {
     if (strictSelection && !isGeneralChat && Boolean(input.screenshotBase64)) {
       const targetCapabilityId =
-        hasExplicitModel && input.preferredModel && input.preferredModel !== "auto"
+        hasExplicitModel &&
+        input.preferredModel &&
+        input.preferredModel !== "auto" &&
+        findModel(input.preferredModel)
           ? input.preferredModel
           : routingDecision.effectiveProvider;
       const modalityCheck = checkProviderModalitySupport(targetCapabilityId, ["screenshot"]);
@@ -1979,67 +1994,24 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       existingWarning: routingDecision.providerWarning,
     });
 
-    if (isGeneralChat || strictSelection) {
-      const honestError = failureDetails.providerFailure.resolution
-        ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
-        : failureDetails.providerFailure.message;
-      return {
-        taskId: null,
-        reply: {
-          answer: honestError,
-          highlight: null,
-          confidence: "low",
-          needs: null,
-          emotion: "concerned",
-        },
-        highlightSelector: null,
-        buddyName: persona.name,
-        permission,
-        activeProvider: "error",
-        fellBack: false,
-        aiFallbackUsed: true,
-        blocked: aiError.kind === "credits" || aiError.kind === "blocked",
-        providerWarning: failureDetails.providerWarning,
-        providerFailure: failureDetails.providerFailure,
-        recommendedMode,
-        orchestration: unifiedResult.orchestration,
-        sessionContext: unifiedResult.sessionContext,
-        proactiveSuggestions: unifiedResult.proactiveSuggestions ?? [],
-        workflowDraft: unifiedResult.workflowDraft ?? null,
-        costTelemetry:
-          unifiedResult.costTelemetry ?? unifiedResult.sessionContext.costTelemetry ?? null,
-        selfHealing: {
-          reportId: shRecord.report.id,
-          fingerprint: shRecord.report.fingerprint,
-          attribution: shRecord.report.attribution,
-          recoveryStrategy: shRecord.recovery.strategy,
-        },
-      };
-    }
-
-    const fallback = buildGroundedSnapshotFallback({
-      question,
-      snapshot: input.snapshot,
-      buddyName: persona.name,
-      language: persona.default_language,
-      aiError,
-    });
-
+    const honestError = failureDetails.providerFailure.resolution
+      ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
+      : failureDetails.providerFailure.message;
     return {
       taskId: null,
-      reply: fallback.reply,
-      highlightSelector: fallback.highlightSelector,
-      calloutTitle: fallback.calloutTitle,
-      calloutDescription: fallback.calloutDescription,
-      actionType: fallback.actionType,
-      needsClarification: fallback.reply.needsClarification ?? false,
-      clarificationQuestion: fallback.reply.clarificationQuestion ?? null,
-      targetRect: fallback.targetRect,
+      reply: {
+        answer: honestError,
+        highlight: null,
+        confidence: "low",
+        needs: null,
+        emotion: "concerned",
+      },
+      highlightSelector: null,
       buddyName: persona.name,
       permission,
-      activeProvider: "local_grounded",
-      fellBack: true,
-      aiFallbackUsed: true,
+      activeProvider: "error",
+      fellBack: false,
+      aiFallbackUsed: false,
       blocked: aiError.kind === "credits" || aiError.kind === "blocked",
       providerWarning: failureDetails.providerWarning,
       providerFailure: failureDetails.providerFailure,

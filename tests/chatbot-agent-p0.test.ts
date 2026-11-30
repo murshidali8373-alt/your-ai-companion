@@ -149,15 +149,17 @@ describe("AI Buddy Chatbot + Intent Router + Strict Provider Control (P0)", () =
     }
   });
 
-  it("wires Auto default provider, general-mode snapshot skipping, and honest error surface in extension", () => {
-    expect(sidepanelHtml).toContain('<option value="auto" selected>');
+  it("wires strict Gemini default provider, autoRouting OFF, general-mode snapshot skipping, and honest error surface in extension", () => {
+    expect(sidepanelHtml).toContain('<option value="gemini" selected>');
+    expect(sidepanelHtml).toContain('id="autoRoutingToggle"');
     expect(sidepanelHtml).toContain('value="openrouter-claude-3.5-sonnet"');
-    expect(sidepanelJs).toContain('let selectedProvider = "auto"');
+    expect(sidepanelJs).toContain('let selectedProvider = "gemini"');
+    expect(sidepanelJs).toContain("let autoRoutingEnabled = false");
     expect(sidepanelJs).toContain("isGeneralChatQuery");
     expect(sidepanelJs).toContain('res.activeProvider === "error"');
 
     expect(backgroundJs).toContain('if (intent !== "general")');
-    expect(backgroundJs).toContain('if (intent === "general" || isStrictNonAutoProvider)');
     expect(backgroundJs).toContain('activeProvider: "error"');
+    expect(backgroundJs).not.toContain('activeProvider: "local_grounded"');
   });
 });

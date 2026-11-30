@@ -65,13 +65,14 @@ describe("Minimal Existing Project Upgrade — AI Providers & Buddy Modes", () =
     expect(ollama.statusLabel).toBe("Not Connected");
   });
 
-  it("keeps Gemini working safely and explains exact missing API when unconfigured provider is selected", () => {
+  it("enforces strict provider policy by default and only routes to Gemini when autoRouting is explicitly enabled", () => {
     process.env.GEMINI_API_KEY = "AIzaSyTestGeminiKeyValid123";
     delete process.env.OPENAI_API_KEY;
     delete process.env.GROQ_API_KEY;
     delete process.env.OLLAMA_BASE_URL;
 
-    const openaiDecision = resolveProviderRouting({
+    // Auto-routing OFF by default: unconfigured OpenAI must stay strict and NOT fall back to Gemini
+    const strictOpenaiDecision = resolveProviderRouting({
       preferredProvider: "openai",
       preferredModel: null,
       userApiKey: "AIzaSyUserDirectGeminiKey",
@@ -79,25 +80,40 @@ describe("Minimal Existing Project Upgrade — AI Providers & Buddy Modes", () =
       language: "hinglish",
     });
 
-    expect(openaiDecision.effectiveProvider).toBe("gemini");
-    expect(openaiDecision.candidates[0].provider).toBe("gemini");
-    expect(openaiDecision.providerWarning).not.toBeNull();
-    expect(openaiDecision.providerWarning?.status).toBe("missing_api");
-    expect(openaiDecision.providerWarning?.missingKey).toBe("OPENAI_API_KEY");
-    expect(openaiDecision.providerWarning?.fallbackUsed).toBe("Google Gemini");
-    expect(openaiDecision.providerWarning?.message).toContain("OPENAI_API_KEY");
+    expect(strictOpenaiDecision.strictSelection).toBe(true);
+    expect(strictOpenaiDecision.effectiveProvider).toBe("openai");
+    expect(strictOpenaiDecision.providerWarning?.status).toBe("missing_api");
+    expect(strictOpenaiDecision.providerWarning?.missingKey).toBe("OPENAI_API_KEY");
+    expect(strictOpenaiDecision.providerWarning?.fallbackUsed).toBe("None (Strict selection)");
 
-    const ollamaDecision = resolveProviderRouting({
+    // When user explicitly enables autoRouting: true, fallback to Gemini is allowed
+    const autoOpenaiDecision = resolveProviderRouting({
+      preferredProvider: "openai",
+      preferredModel: null,
+      autoRouting: true,
+      userApiKey: "AIzaSyUserDirectGeminiKey",
+      defaultCandidates: MODELS,
+      language: "hinglish",
+    });
+
+    expect(autoOpenaiDecision.strictSelection).toBe(false);
+    expect(autoOpenaiDecision.effectiveProvider).toBe("gemini");
+    expect(autoOpenaiDecision.candidates[0].provider).toBe("gemini");
+    expect(autoOpenaiDecision.providerWarning).not.toBeNull();
+    expect(autoOpenaiDecision.providerWarning?.fallbackUsed).toBe("Google Gemini");
+
+    const autoOllamaDecision = resolveProviderRouting({
       preferredProvider: "ollama",
       preferredModel: null,
+      autoRouting: true,
       userApiKey: null,
       defaultCandidates: MODELS,
       language: "english",
     });
 
-    expect(ollamaDecision.effectiveProvider).toBe("gemini");
-    expect(ollamaDecision.providerWarning?.status).toBe("not_connected");
-    expect(ollamaDecision.providerWarning?.message).toContain("OLLAMA_BASE_URL");
+    expect(autoOllamaDecision.effectiveProvider).toBe("gemini");
+    expect(autoOllamaDecision.providerWarning?.status).toBe("not_connected");
+    expect(autoOllamaDecision.providerWarning?.message).toContain("OLLAMA_BASE_URL");
 
     const geminiDecision = resolveProviderRouting({
       preferredProvider: "gemini",

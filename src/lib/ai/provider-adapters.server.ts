@@ -155,24 +155,15 @@ export async function callGemini(model: ModelEntry, opts: ProviderCallOptions): 
     },
   });
 
-  // Map deprecated or legacy default IDs to verified active multimodal runtime
-  let targetModelId = model.providerModelId || model.id;
-  if (
-    targetModelId.includes("2.5-flash") ||
-    targetModelId.includes("1.5-flash") ||
-    targetModelId.includes("2.0-flash") ||
-    targetModelId.includes("3.5-flash") ||
-    (opts.allowModelFailover !== false && targetModelId === "gemini-3.8-flash")
-  ) {
-    targetModelId = "gemini-4-hydrogen";
-  }
+  // Never rewrite a user-selected model ID to a different model ID
+  const targetModelId = (model.providerModelId || model.id).trim();
 
-  // Model trial sequence: strict single model when allowModelFailover === false; otherwise verified active fallbacks
+  // Strict single model by default or when allowModelFailover === false
   const candidateModels =
-    opts.allowModelFailover === false
-      ? [targetModelId]
-      : [targetModelId, "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"];
-  const trialModels = candidateModels.filter((m, idx, arr) => arr.indexOf(m) === idx);
+    opts.allowModelFailover === true
+      ? [targetModelId, "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+      : [targetModelId];
+  const trialModels = candidateModels.filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 
   let lastErr: unknown;
 
@@ -529,7 +520,118 @@ export async function callGitHubModels(
 }
 
 /**
- * 8. Dispatcher: executes query on any model in the catalog
+ * 8. Cloudflare Workers AI
+ */
+export async function callCloudflare(
+  model: ModelEntry,
+  opts: ProviderCallOptions,
+): Promise<string> {
+  const token = resolveCredential(opts.userApiKey, "cloudflare");
+  const accountId = process.env["CLOUDFLARE_ACCOUNT_ID"]?.trim();
+  if (!token || !accountId) {
+    throw new AiError(
+      "provider_error",
+      'Provider "cloudflare" is not integrated without CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.',
+      {
+        provider: "cloudflare",
+        resolution:
+          "Configure both CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID on the server or choose another provider.",
+      },
+    );
+  }
+  const modelId = model.providerModelId || model.id;
+  const res = await fetch(
+    `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/run/${modelId}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        messages: [
+          { role: "system", content: opts.systemPrompt },
+          { role: "user", content: opts.userPrompt },
+        ],
+      }),
+      signal: opts.signal ?? AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+    },
+  );
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw normalizeGatewayError(res.status, errText, res.headers.get("retry-after"), "cloudflare");
+  }
+  const data = (await res.json()) as {
+    result?: { response?: string };
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+  const text = data.result?.response ?? data.choices?.[0]?.message?.content ?? "";
+  if (!text.trim()) {
+    throw new AiError("invalid_response", "Cloudflare Workers AI returned an empty response.", {
+      retryable: true,
+      provider: "cloudflare",
+    });
+  }
+  return text;
+}
+
+/**
+ * 9. Lovable Gateway (direct OpenAI-compatible inference when configured)
+ */
+export async function callLovableGateway(
+  model: ModelEntry,
+  opts: ProviderCallOptions,
+): Promise<string> {
+  const key = resolveCredential(opts.userApiKey, "lovable-gateway");
+  if (!key) {
+    throw new AiError(
+      "auth",
+      'Provider "lovable-gateway" is not integrated/configured (missing LOVABLE_API_KEY).',
+      {
+        provider: "lovable-gateway",
+        resolution:
+          "Configure LOVABLE_API_KEY on the server or select another configured provider.",
+      },
+    );
+  }
+  const res = await fetch("https://ai.gateway.lovable.dev/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Lovable-API-Key": key,
+      Authorization: `Bearer ${key}`,
+    },
+    body: JSON.stringify({
+      model: model.providerModelId || model.id,
+      messages: [
+        { role: "system", content: opts.systemPrompt },
+        { role: "user", content: opts.userPrompt },
+      ],
+    }),
+    signal: opts.signal ?? AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw normalizeGatewayError(
+      res.status,
+      errText,
+      res.headers.get("retry-after"),
+      "lovable-gateway",
+    );
+  }
+  const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  const text = data.choices?.[0]?.message?.content ?? "";
+  if (!text.trim()) {
+    throw new AiError("invalid_response", "Lovable Gateway returned an empty response.", {
+      retryable: true,
+      provider: "lovable-gateway",
+    });
+  }
+  return text;
+}
+
+/**
+ * 10. Dispatcher: executes query on any model in the catalog
  */
 export async function dispatchModelCall(
   model: ModelEntry,
@@ -548,15 +650,19 @@ export async function dispatchModelCall(
       return callOllama(model, opts);
     case "huggingface":
       return callHuggingFace(model, opts);
+    case "cloudflare":
+      return callCloudflare(model, opts);
     case "github":
       return callGitHubModels(model, opts);
+    case "lovable-gateway":
+      return callLovableGateway(model, opts);
     default:
       throw new AiError(
         "provider_error",
-        `Provider "${model.provider}" is not configured or supported on this server yet.`,
+        `Provider "${model.provider}" is not integrated on this server.`,
         {
           provider: model.provider,
-          resolution: `Select a configured provider in Settings → AI Model Hub or choose Auto.`,
+          resolution: "Select an integrated provider in Settings → AI Model Hub.",
         },
       );
   }
@@ -917,3 +1023,345 @@ export async function verifyProviderConnection(
  * Diagnostic alias for lightweight connectivity verification.
  */
 export const pingProvider = verifyProviderConnection;
+
+export interface DiscoveredModelInfo {
+  id: string;
+  name: string;
+  provider: ProviderId;
+}
+
+export interface ProviderModelDiscoveryResult {
+  providerId: ProviderId;
+  ok: boolean;
+  configured: boolean;
+  supported: boolean;
+  models: DiscoveredModelInfo[];
+  latencyMs: number;
+  error?: string;
+}
+
+const DISCOVERY_TIMEOUT_MS = 6_000;
+
+/**
+ * Live ListModels call per provider where a credential/host exists.
+ * Never fabricates models or rewrites model IDs.
+ */
+export async function listProviderModels(
+  providerId: ProviderId,
+  userApiKey?: string,
+  customBaseUrl?: string,
+): Promise<ProviderModelDiscoveryResult> {
+  const started = Date.now();
+  try {
+    switch (providerId) {
+      case "gemini": {
+        const key = isRealKey(userApiKey) ? userApiKey.trim() : getGeminiKey();
+        if (!key) {
+          return {
+            providerId,
+            ok: false,
+            configured: false,
+            supported: true,
+            models: [],
+            latencyMs: 0,
+            error: "GEMINI_API_KEY is not configured.",
+          };
+        }
+        const { GoogleGenAI } = await import("@google/genai");
+        const ai = new GoogleGenAI({
+          apiKey: key,
+          httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+        });
+        const models: DiscoveredModelInfo[] = [];
+        const pager = await Promise.race([
+          ai.models.list({ config: { pageSize: 100 } }),
+          new Promise<never>((_, rej) =>
+            setTimeout(() => rej(new Error("Gemini ListModels timed out.")), DISCOVERY_TIMEOUT_MS),
+          ),
+        ]);
+        for await (const m of pager) {
+          const rawName = String(m?.name || "").trim();
+          const cleanId = rawName.replace(/^models\//, "");
+          if (!cleanId) continue;
+          models.push({
+            id: cleanId,
+            name: String(m?.displayName || cleanId),
+            provider: "gemini",
+          });
+          if (models.length >= 150) break;
+        }
+        return {
+          providerId,
+          ok: true,
+          configured: true,
+          supported: true,
+          models,
+          latencyMs: Date.now() - started,
+        };
+      }
+
+      case "openai":
+      case "groq":
+      case "openrouter":
+      case "github": {
+        const key = resolveCredential(userApiKey, providerId);
+        if (!key) {
+          return {
+            providerId,
+            ok: false,
+            configured: false,
+            supported: true,
+            models: [],
+            latencyMs: 0,
+            error: `${PROVIDERS[providerId]?.envKeyName || providerId.toUpperCase()} is not configured.`,
+          };
+        }
+        const defaultUrl =
+          PROVIDERS[providerId]?.defaultBaseUrl ||
+          (providerId === "openai"
+            ? "https://api.openai.com/v1"
+            : providerId === "groq"
+              ? "https://api.groq.com/openai/v1"
+              : providerId === "openrouter"
+                ? "https://openrouter.ai/api/v1"
+                : "https://models.inference.ai.azure.com");
+        const baseUrl = resolveSafeBaseUrl(customBaseUrl, defaultUrl, providerId);
+        const res = await fetch(`${baseUrl}/models`, {
+          headers: { Authorization: `Bearer ${key}` },
+          signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+          return {
+            providerId,
+            ok: false,
+            configured: true,
+            supported: true,
+            models: [],
+            latencyMs: Date.now() - started,
+            error: `${PROVIDERS[providerId]?.name || providerId} ListModels failed (HTTP ${res.status}).`,
+          };
+        }
+        const json = (await res.json()) as
+          { data?: Array<{ id?: string; name?: string }> } | Array<{ id?: string; name?: string }>;
+        const rows = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : [];
+        const models: DiscoveredModelInfo[] = [];
+        for (const item of rows) {
+          const id = String(item?.id || "").trim();
+          if (!id) continue;
+          models.push({ id, name: String(item?.name || id), provider: providerId });
+          if (models.length >= 200) break;
+        }
+        return {
+          providerId,
+          ok: true,
+          configured: true,
+          supported: true,
+          models,
+          latencyMs: Date.now() - started,
+        };
+      }
+
+      case "ollama": {
+        const hasHost = Boolean(
+          customBaseUrl?.trim() ||
+          process.env["OLLAMA_BASE_URL"]?.trim() ||
+          process.env["OLLAMA_ENABLED"] === "true",
+        );
+        if (!hasHost) {
+          return {
+            providerId,
+            ok: false,
+            configured: false,
+            supported: true,
+            models: [],
+            latencyMs: 0,
+            error: "Ollama host is not configured (OLLAMA_BASE_URL).",
+          };
+        }
+        const baseUrl = resolveSafeBaseUrl(customBaseUrl, getOllamaBaseUrl(), "ollama", true);
+        const res = await fetch(`${baseUrl}/api/tags`, {
+          signal: AbortSignal.timeout(3000),
+        });
+        if (!res.ok) {
+          return {
+            providerId,
+            ok: false,
+            configured: true,
+            supported: true,
+            models: [],
+            latencyMs: Date.now() - started,
+            error: `Ollama /api/tags failed (HTTP ${res.status}).`,
+          };
+        }
+        const data = (await res.json()) as { models?: Array<{ name?: string }> };
+        const models: DiscoveredModelInfo[] = (data.models || [])
+          .map((m) => String(m?.name || "").trim())
+          .filter(Boolean)
+          .map((id) => ({ id, name: id, provider: "ollama" as const }));
+        return {
+          providerId,
+          ok: true,
+          configured: true,
+          supported: true,
+          models,
+          latencyMs: Date.now() - started,
+        };
+      }
+
+      case "huggingface": {
+        const key = resolveCredential(userApiKey, "huggingface");
+        if (!key) {
+          return {
+            providerId,
+            ok: false,
+            configured: false,
+            supported: true,
+            models: [],
+            latencyMs: 0,
+            error: "HUGGINGFACE_API_KEY is not configured.",
+          };
+        }
+        const res = await fetch(
+          "https://huggingface.co/api/models?pipeline_tag=text-generation&sort=downloads&direction=-1&limit=30",
+          {
+            headers: { Authorization: `Bearer ${key}` },
+            signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+          },
+        );
+        if (!res.ok) {
+          return {
+            providerId,
+            ok: false,
+            configured: true,
+            supported: true,
+            models: [],
+            latencyMs: Date.now() - started,
+            error: `Hugging Face ListModels failed (HTTP ${res.status}).`,
+          };
+        }
+        const rows = (await res.json()) as Array<{ id?: string; modelId?: string }>;
+        const models: DiscoveredModelInfo[] = (Array.isArray(rows) ? rows : [])
+          .map((r) => String(r?.id || r?.modelId || "").trim())
+          .filter(Boolean)
+          .map((id) => ({ id, name: id, provider: "huggingface" as const }));
+        return {
+          providerId,
+          ok: true,
+          configured: true,
+          supported: true,
+          models,
+          latencyMs: Date.now() - started,
+        };
+      }
+
+      case "cloudflare": {
+        const token = resolveCredential(userApiKey, "cloudflare");
+        const accountId = process.env["CLOUDFLARE_ACCOUNT_ID"]?.trim();
+        if (!token || !accountId) {
+          return {
+            providerId,
+            ok: false,
+            configured: Boolean(token),
+            supported: false,
+            models: [],
+            latencyMs: 0,
+            error:
+              "CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are required for model discovery.",
+          };
+        }
+        const res = await fetch(
+          `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/models/search?per_page=30`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+          },
+        );
+        if (!res.ok) {
+          return {
+            providerId,
+            ok: false,
+            configured: true,
+            supported: true,
+            models: [],
+            latencyMs: Date.now() - started,
+            error: `Cloudflare ListModels failed (HTTP ${res.status}).`,
+          };
+        }
+        const data = (await res.json()) as { result?: Array<{ name?: string; id?: string }> };
+        const models: DiscoveredModelInfo[] = (data.result || [])
+          .map((m) => String(m?.name || m?.id || "").trim())
+          .filter(Boolean)
+          .map((id) => ({ id, name: id, provider: "cloudflare" as const }));
+        return {
+          providerId,
+          ok: true,
+          configured: true,
+          supported: true,
+          models,
+          latencyMs: Date.now() - started,
+        };
+      }
+
+      case "lovable-gateway": {
+        const key = resolveCredential(userApiKey, "lovable-gateway");
+        return {
+          providerId,
+          ok: false,
+          configured: Boolean(key),
+          supported: false,
+          models: [],
+          latencyMs: Date.now() - started,
+          error: key
+            ? "Lovable Gateway does not expose a ListModels endpoint."
+            : "LOVABLE_API_KEY is not configured.",
+        };
+      }
+
+      default:
+        return {
+          providerId,
+          ok: false,
+          configured: false,
+          supported: false,
+          models: [],
+          latencyMs: 0,
+          error: `Unsupported provider "${String(providerId)}".`,
+        };
+    }
+  } catch (err) {
+    return {
+      providerId,
+      ok: false,
+      configured: Boolean(resolveCredential(userApiKey, providerId)),
+      supported: true,
+      models: [],
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function discoverAllConfiguredProviderModels(opts?: {
+  userApiKey?: string;
+  userKeyProvider?: ProviderId;
+  customBaseUrl?: string;
+}): Promise<Record<string, ProviderModelDiscoveryResult>> {
+  const providerIds = (Object.keys(PROVIDERS) as ProviderId[]).filter(
+    (id) => id !== "lovable-gateway",
+  );
+  const results = await Promise.all(
+    providerIds.map(async (pid) => {
+      const userKey =
+        opts?.userApiKey && (!opts?.userKeyProvider || opts.userKeyProvider === pid)
+          ? opts.userApiKey
+          : undefined;
+      const customUrl = opts?.userKeyProvider === pid ? opts.customBaseUrl : undefined;
+      return listProviderModels(pid, userKey, customUrl);
+    }),
+  );
+  const map: Record<string, ProviderModelDiscoveryResult> = {};
+  for (const r of results) {
+    map[r.providerId] = r;
+  }
+  return map;
+}

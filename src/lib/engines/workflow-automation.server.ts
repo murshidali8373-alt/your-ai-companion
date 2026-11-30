@@ -293,6 +293,8 @@ export async function executeWorkflowRun(
   triggeredBy: WorkflowExecutionRun["triggeredBy"] = "manual",
 ): Promise<{
   ok: boolean;
+  status?: WorkflowExecutionRun["status"];
+  reason?: string;
   run?: WorkflowExecutionRun;
   workflow?: WorkflowRecipe;
   failureNotification?: FailureNotification;
@@ -313,13 +315,18 @@ export async function executeWorkflowRun(
   let attempt = 0;
   let lastError = "";
   let succeeded = false;
+  let notExecuted = false;
   let stepsCompleted = 0;
   let outputSummary = "";
 
-  while (attempt <= maxRetries) {
-    attempt += 1;
-    try {
-      if (runnerFn) {
+  if (!runnerFn) {
+    notExecuted = true;
+    lastError =
+      "Workflow was not executed: no browser/action runner is attached to execute workflow steps.";
+  } else {
+    while (attempt <= maxRetries) {
+      attempt += 1;
+      try {
         const res = await runnerFn(wf);
         if (res.ok) {
           succeeded = true;
@@ -328,29 +335,24 @@ export async function executeWorkflowRun(
           break;
         }
         lastError = res.error || "Workflow runner reported failure.";
-      } else {
-        // Check if required connectors exist truthfully
-        const hasConsequential = wf.steps.some((s) => s.isConsequential);
-        if (hasConsequential && triggeredBy === "schedule") {
-          lastError = "Consequential step paused awaiting interactive browser confirmation.";
-          break;
-        }
-        succeeded = true;
-        stepsCompleted = wf.steps.length;
-        outputSummary = `Executed ${wf.steps.length} workflow step(s) cleanly.`;
-        break;
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
       }
-    } catch (err) {
-      lastError = err instanceof Error ? err.message : String(err);
     }
   }
+
+  const runStatus: WorkflowExecutionRun["status"] = notExecuted
+    ? "not_executed"
+    : succeeded
+      ? "completed"
+      : "failed";
 
   const run: WorkflowExecutionRun = {
     runId: `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
     recipeId: wf.id,
     executedAt: new Date().toISOString(),
     durationMs: Date.now() - startedMs,
-    status: succeeded ? "completed" : "failed",
+    status: runStatus,
     stepsCompleted,
     outputSummary: succeeded ? outputSummary : undefined,
     error: succeeded ? undefined : lastError || "Execution failed.",
@@ -361,7 +363,7 @@ export async function executeWorkflowRun(
   if (updated.schedule) {
     if (updated.schedule.type === "once" && succeeded) {
       updated = { ...updated, enabled: false };
-    } else if (updated.enabled) {
+    } else if (updated.enabled && !notExecuted) {
       updated = {
         ...updated,
         schedule: {
@@ -375,7 +377,7 @@ export async function executeWorkflowRun(
   state.workflows[idx] = updated;
 
   let failureNotification: FailureNotification | undefined;
-  if (!succeeded && (wf.retryPolicy?.notifyOnFailure ?? true)) {
+  if (!succeeded && !notExecuted && (wf.retryPolicy?.notifyOnFailure ?? true)) {
     failureNotification = {
       id: `fail_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
       userId,
@@ -392,10 +394,16 @@ export async function executeWorkflowRun(
   persistState(state);
   return {
     ok: succeeded,
+    status: runStatus,
+    reason: notExecuted ? lastError : undefined,
     run,
     workflow: updated,
     failureNotification,
-    message: succeeded ? outputSummary : `Workflow failed: ${run.error}`,
+    message: succeeded
+      ? outputSummary
+      : notExecuted
+        ? `not_executed: ${lastError}`
+        : `Workflow failed: ${run.error}`,
   };
 }
 
@@ -407,7 +415,17 @@ export async function runDueWorkflows(
 ): Promise<{
   checkedCount: number;
   executedCount: number;
-  results: Array<{ workflowId: string; userId: string; ok: boolean; message: string }>;
+  notExecutedCount: number;
+  status: "no_due_workflows" | "completed" | "failed" | "not_executed";
+  reason?: string;
+  results: Array<{
+    workflowId: string;
+    userId: string;
+    ok: boolean;
+    status?: WorkflowExecutionRun["status"];
+    reason?: string;
+    message: string;
+  }>;
 }> {
   const nowMs = new Date(nowIso).getTime();
   const state = loadPersistedState();
@@ -419,7 +437,14 @@ export async function runDueWorkflows(
       new Date(w.schedule.nextRunAtIso).getTime() <= nowMs,
   );
 
-  const results: Array<{ workflowId: string; userId: string; ok: boolean; message: string }> = [];
+  const results: Array<{
+    workflowId: string;
+    userId: string;
+    ok: boolean;
+    status?: WorkflowExecutionRun["status"];
+    reason?: string;
+    message: string;
+  }> = [];
   for (const wf of due) {
     const uid = wf.userId ?? "guest";
     const res = await executeWorkflowRun(uid, wf.id, runnerFn, "schedule");
@@ -427,13 +452,32 @@ export async function runDueWorkflows(
       workflowId: wf.id,
       userId: uid,
       ok: res.ok,
+      status: res.run?.status,
+      reason: res.run?.error,
       message: res.message,
     });
   }
 
+  const notExecutedCount = results.filter((r) => r.status === "not_executed").length;
+  const executedCount = results.filter((r) => r.status !== "not_executed").length;
+  const status =
+    results.length === 0
+      ? "no_due_workflows"
+      : notExecutedCount === results.length
+        ? "not_executed"
+        : results.every((r) => r.ok)
+          ? "completed"
+          : "failed";
+
   return {
     checkedCount: state.workflows.length,
-    executedCount: results.length,
+    executedCount,
+    notExecutedCount,
+    status,
+    reason:
+      notExecutedCount > 0
+        ? "Due workflow(s) were not executed because no browser/action runner is attached."
+        : undefined,
     results,
   };
 }

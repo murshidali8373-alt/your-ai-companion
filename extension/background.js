@@ -1374,6 +1374,7 @@ async function generateAutonomousCompanionReply({
   userApiKey,
   preferredProvider,
   preferredModel = null,
+  autoRouting = false,
   history = [],
   actionContext = null,
   serverProviderWarning = null,
@@ -1382,13 +1383,17 @@ async function generateAutonomousCompanionReply({
   const activeBuddy = getBuddyPresetInternal(buddySlug);
   const isHindiLang = activeBuddy.defaultLanguage !== "english";
   const qLower = question.toLowerCase().trim();
+  const effectiveTargetProvider =
+    preferredProvider && (preferredProvider !== "auto" || autoRouting === true)
+      ? preferredProvider
+      : "gemini";
   const baseProviderWarning = buildMissingProviderWarning(
-    preferredProvider,
+    effectiveTargetProvider,
     isHindiLang,
     userApiKey &&
-      (!preferredProvider || preferredProvider === "auto" || preferredProvider === "gemini")
+      (effectiveTargetProvider === "gemini" || (effectiveTargetProvider === "auto" && autoRouting === true))
       ? "Google Gemini"
-      : "Local Grounded Companion",
+      : PROVIDER_KEY_META[effectiveTargetProvider]?.name || effectiveTargetProvider,
   );
 
   const sanitizePromptStr = (raw) =>
@@ -1400,17 +1405,20 @@ async function generateAutonomousCompanionReply({
         (_m, key) => `${key}=[redacted]`,
       );
 
-  // 1. Direct Google Gemini API call ONLY when provider is Auto or Gemini (never override explicit non-Gemini providers)
+  // 1. Direct Google Gemini API call ONLY when provider is Gemini (or explicit Auto-Routing enabled)
   const canUseDirectGemini =
     Boolean(userApiKey) &&
-    (!preferredProvider || preferredProvider === "auto" || preferredProvider === "gemini");
+    (effectiveTargetProvider === "gemini" || (effectiveTargetProvider === "auto" && autoRouting === true));
   let directProviderError = null;
   if (canUseDirectGemini) {
     try {
-      const geminiModels =
-        preferredModel && preferredModel !== "auto" && String(preferredModel).startsWith("gemini-")
-          ? [String(preferredModel)]
-          : ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"];
+      const explicitModel =
+        preferredModel && preferredModel !== "auto" ? String(preferredModel).trim() : "";
+      const geminiModels = explicitModel
+        ? [explicitModel]
+        : autoRouting
+          ? ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+          : ["gemini-3.8-flash"];
       const isGeneralChat = intent === "general";
       const interpretExtra =
         intent === "interpret_command"
@@ -1425,6 +1433,7 @@ Interpret colloquial/short Hinglish ("hnn kr do", "isme daal do", "bss ye wala",
         ? `You are ${activeBuddy.name}, an intelligent, warm conversational AI assistant. Personality: ${activeBuddy.personality}. Language: ${activeBuddy.defaultLanguage || "hinglish"}.
 The user asked a general knowledge, writing, coding, brainstorming, or conversational question UNRELATED to any open webpage.
 Answer directly, accurately, and naturally like a helpful AI assistant. Do NOT mention or explain any open webpage.
+SECURITY RULE: NEVER ask the user for an OTP, password, banking/security PIN, or CVV in chat. For sensitive fields, say: "Ye field aap khud page par bharo."
 Return strictly valid JSON:
 {"answer": string, "highlight": null, "emotion": "neutral"|"thinking"|"happy"|"curious", "calloutTitle": null, "calloutDescription": null, "actionType": null, "targetText": null, "targetField": null, "targetValue": null, "fields": null, "scrollDirection": null, "scrollTarget": null, "needsClarification": false, "clarificationQuestion": null, "steps": null}`
         : `You are ${activeBuddy.name}, an expert AI browser companion. Personality: ${activeBuddy.personality}. Language: ${activeBuddy.defaultLanguage || "hinglish"}.
@@ -1432,7 +1441,8 @@ You observe the user's active webpage (elements have refs like "e1", "f1") and p
 RULES:
 - NEVER click when the user only asks where something is ("kahan hai", "point", "show"); use actionType "point" and set "highlight".
 - For real actions (click, open_link, type, fill, select, check, uncheck, scroll, form_fill, search_submit, web_search, open_website, download, ask_clarification, explain_page, multi_step), populate exact JSON fields so the Side Panel executes them.
-- NEVER invent missing personal info (names, Aadhaar, PAN, GSTIN, prices, order IDs).${interpretExtra}
+- NEVER invent missing personal info (names, Aadhaar, PAN, GSTIN, prices, order IDs).
+- SECURITY RULE: NEVER ask the user for an OTP, password, banking/security PIN, or CVV in chat, and NEVER attempt to fill password/OTP/PIN/CVV fields. Instead tell the user: "Ye field aap khud page par bharo."${interpretExtra}
 Return strictly valid JSON with keys:
 {"answer": string, "highlight": string|null, "emotion": "neutral"|"thinking"|"happy"|"concerned"|"curious"|"celebrate", "calloutTitle": string|null, "calloutDescription": string|null, "actionType": "point"|"click"|"open_link"|"type"|"fill"|"select"|"check"|"uncheck"|"scroll"|"form_fill"|"search_submit"|"web_search"|"open_website"|"download"|"explain_page"|"ask_clarification"|"multi_step"|"inspect"|null, "targetText": string|null, "targetField": string|null, "targetValue": string|null, "fields": object|null, "scrollDirection": "up"|"down"|"left"|"right"|"top"|"bottom"|null, "scrollTarget": string|null, "needsClarification": boolean, "clarificationQuestion": string|null, "steps": [{"title": string, "action": "navigate"|"open_website"|"click"|"type"|"fill_field"|"select"|"scroll"|"point"|"fill_from_document"|"download"|"verify_page", "textTarget": string|null, "value": string|null, "url": string|null, "selector": string|null, "isConsequential": boolean}]|null}`;
 
@@ -1471,6 +1481,15 @@ Return strictly valid JSON with keys:
             .map((c) => `[${c.ref || "c"}] ${c.name || c.text} (${c.role || c.tag})`)
             .filter(Boolean)
             .join(", ")}\n`;
+        }
+        if (snapshot.tables?.length) {
+          promptText += `Tables: ${snapshot.tables
+            .slice(0, 5)
+            .map(
+              (t, idx) =>
+                `Table ${idx + 1} (${(t.headers || []).slice(0, 6).join(" | ")}) rows=${(t.rows || []).length}`,
+            )
+            .join("; ")}\n`;
         }
         if (snapshot.text) {
           promptText += `Page Content: ${sanitizePromptStr(snapshot.text).slice(0, 2500)}\n`;
@@ -1613,6 +1632,75 @@ Return strictly valid JSON with keys:
           }
           const highlightSelector = matchedEl?.selector || null;
 
+          const outputSensitiveCredRe =
+            /(?:\botp\b|\bone[\s_-]?time\s+(?:password|passcode|code|pin)\b|\bpass(?:word|wd|code|phrase)\b|\bcvv2?\b|\bcvc2?\b|\b(?:upi|atm|bank(?:ing)?|mpin|tpin|login|security|verification|card|4[\s-]?digit|6[\s-]?digit)\s+pin\b|\bpin\s+(?:number|code|daal|bata|enter|type|share|send|provide|bhar)\b)/i;
+          const outputSolicitCueRe =
+            /(?:\b(?:enter|type|share|provide|give|send|tell|paste|write|input|fill|specify|confirm|verify\s+with|reply\s+with|bata(?:o|iye|na|do)?|bhar(?:o|iye|do)?|daal(?:o|iye|do)?|likh(?:o|iye|do)?|bhej(?:o|iye|do)?|de\s*do|dijiye|chahiye|maang)\b|\?)/i;
+          const outputSafeRefusalRe =
+            /\b(?:never\s+(?:ask|collect|store|type|fill|share)|do\s+not\s+(?:ask|share|enter|send|type|give)|don't\s+(?:ask|share|enter|send|type|give)|nahi\s+pooch|kabhi\s+(?:mat|nahi)|mat\s+(?:bata|share|daal|bhar)|ye\s+field\s+aap\s+khud|khud\s+(?:page\s+par\s+)?bhar|cannot\s+(?:ask|fill|type|collect)|refuse[sd]?|blocked|skip(?:ped)?)\b/i;
+          const sensitiveKeyTargetRe =
+            /(password|passwd|pwd|otp|one[\s_-]?time|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc|secret|api[\s_-]?key|access[\s_-]?token|credit[\s_-]?card|card[\s_-]?number)/i;
+          const textRequestsSecret = (txt) => {
+            const norm = String(txt || "")
+              .replace(/\b(?:postal|zip|area|delivery)\s*pin\s*code\b/gi, "pincode")
+              .replace(/\bpincode\b/gi, "postalcode")
+              .replace(/\bpin\s+code\b/gi, "postalcode");
+            if (!norm.trim()) return false;
+            return norm
+              .split(/[\n.!;]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .some(
+                (sent) =>
+                  !outputSafeRefusalRe.test(sent) &&
+                  outputSensitiveCredRe.test(sent) &&
+                  outputSolicitCueRe.test(sent),
+              );
+          };
+          const blockedByOutputFilter =
+            textRequestsSecret(answerText) ||
+            textRequestsSecret(parsedPlan?.clarificationQuestion) ||
+            textRequestsSecret(parsedPlan?.calloutDescription) ||
+            (parsedPlan?.targetField && sensitiveKeyTargetRe.test(String(parsedPlan.targetField))) ||
+            (parsedPlan?.fields &&
+              Object.keys(parsedPlan.fields).some((k) => sensitiveKeyTargetRe.test(k)));
+
+          if (blockedByOutputFilter) {
+            return {
+              taskId: null,
+              reply: {
+                answer:
+                  "🔒 Security rule: Main chat mein kabhi OTP, password, PIN ya CVV nahi poochta. Ye field aap khud page par bharo.",
+                highlight: null,
+                confidence: "high",
+                needs: null,
+                emotion: "concerned",
+              },
+              highlightSelector: null,
+              targetSelector: null,
+              calloutTitle: null,
+              calloutDescription: null,
+              actionType: null,
+              targetText: null,
+              targetField: null,
+              targetValue: null,
+              fields: null,
+              scrollDirection: null,
+              scrollTarget: null,
+              needsClarification: false,
+              clarificationQuestion: null,
+              steps: null,
+              buddyName: activeBuddy.name,
+              permission: "explain",
+              guest: true,
+              provider: "gemini_direct",
+              activeProvider: "gemini_direct",
+              aiFallbackUsed: false,
+              model: usedGeminiModel,
+              providerWarning: baseProviderWarning || null,
+            };
+          }
+
           return {
             taskId: null,
             reply: {
@@ -1667,722 +1755,61 @@ Return strictly valid JSON with keys:
   }
 
   const effectiveFailure = directProviderError || serverProviderFailure || null;
+  const requestedProvId =
+    effectiveFailure?.provider === "gemini_direct"
+      ? "gemini"
+      : effectiveTargetProvider || "gemini";
+  const requestedProvName =
+    PROVIDER_KEY_META[requestedProvId]?.name ||
+    (requestedProvId === "gemini" ? "Google Gemini" : requestedProvId);
   const effectiveLocalWarning = serverProviderWarning ||
     baseProviderWarning || {
-      requestedProvider:
-        effectiveFailure?.provider ||
-        (preferredProvider && preferredProvider !== "auto" ? preferredProvider : "gemini"),
-      requestedProviderName:
-        effectiveFailure?.provider === "gemini_direct"
-          ? "Google Gemini (Direct Key)"
-          : PROVIDER_KEY_META[effectiveFailure?.provider || preferredProvider || "gemini"]?.name ||
-            "Google Gemini",
+      requestedProvider: requestedProvId,
+      requestedProviderName: requestedProvName,
       status: effectiveFailure?.status || effectiveFailure?.kind || "missing_api",
-      missingKey: effectiveFailure ? undefined : "GEMINI_API_KEY",
-      fallbackUsed: "Local Grounded Companion",
+      missingKey: effectiveFailure
+        ? undefined
+        : PROVIDER_KEY_META[requestedProvId]?.keyName || "GEMINI_API_KEY",
+      fallbackUsed: "None (Strict selection)",
       message:
         effectiveFailure?.message ||
         (isHindiLang
-          ? "Gemini AI unavailable hai (GEMINI_API_KEY server ya Settings mein set nahi hai). Abhi limited local DOM helper chal raha hai — smart AI reasoning off hai."
-          : "Gemini AI is unavailable (GEMINI_API_KEY is not configured on the server or in Settings). Running limited local DOM helper."),
+          ? `${requestedProvName} abhi available nahi hai. Kripya connection ya Settings → AI Model Hub check karein.`
+          : `${requestedProvName} is currently unavailable. Please check your connection or API key in Settings → AI Model Hub.`),
     };
-  const localMeta = {
-    activeProvider: "local_grounded",
-    aiFallbackUsed: true,
-    providerWarning: effectiveLocalWarning,
-    ...(effectiveFailure ? { providerFailure: effectiveFailure } : {}),
-  };
 
-  // STRICT HONEST ERROR GATE:
-  // Never replace general-knowledge AI questions or explicitly selected providers with local DOM fallback!
-  const isStrictNonAutoProvider = Boolean(preferredProvider && preferredProvider !== "auto");
-  if (intent === "general" || isStrictNonAutoProvider) {
-    const honestMsg =
-      effectiveFailure?.message ||
-      effectiveLocalWarning?.message ||
-      (isHindiLang
-        ? "AI model abhi available nahi hai. Kripya server connection ya Settings → AI Model Hub check karein."
-        : "The selected AI provider is currently unavailable. Please check your connection or API key in Settings → AI Model Hub.");
-    return {
-      taskId: null,
-      reply: {
-        answer: honestMsg,
-        highlight: null,
-        confidence: "low",
-        needs: "ai_provider",
-        emotion: "concerned",
-      },
-      highlightSelector: null,
-      buddyName: activeBuddy.name,
-      permission: "explain",
-      guest: true,
-      activeProvider: "error",
-      aiFallbackUsed: false,
-      providerWarning: effectiveLocalWarning,
-      ...(effectiveFailure ? { providerFailure: effectiveFailure } : {}),
-    };
-  }
-
-  // 2. Local Grounded Companion Engine (Only for page-grounded commands in Auto mode when AI is unreachable)
-  const qNorm = qLower.replace(/\bkrdo\b|\bkr\s+do\b/gi, "kar do").replace(/\bkro\b/gi, "karo");
-  // Greetings
-  if (
-    /^(?:hi+|hello+|hey+|namaste|pranam|hola|kya haal|ram ram|good\s+(?:morning|afternoon|evening)|kaise ho)[.!?\s]*$/i.test(
-      qLower,
-    )
-  ) {
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-    const answer = isHindi
-      ? `Namaste! Main aapka ${activeBuddy.name} hoon. Main is page par aapki poori help karne ke liye taiyar hoon! Aap bataiye—kya aap page explain karwana chahte hain, forms fill karna chahte hain, ya koi button dhoondhna hai?`
-      : `Hello! I am ${activeBuddy.name}, your active browser companion. I am grounded on this page and ready to explain content, locate buttons, fill forms, or guide your workflow! What would you like to do?`;
-    return {
-      taskId: null,
-      reply: {
-        answer,
-        highlight: null,
-        confidence: "high",
-        needs: null,
-        emotion: "celebrate",
-      },
-      highlightSelector: null,
-      buddyName: activeBuddy.name,
-      permission: "explain",
-      guest: true,
-      ...localMeta,
-    };
-  }
-
-  // Scroll Action commands (including nested scrollable containers)
-  const isScrollAction =
-    /\b(?:scroll|neeche\s+(?:jao|le\s+jao)|upar\s+(?:jao|le\s+jao)|page\s+(?:down|up|ke\s+last|ke\s+top)|bottom\s+par\s+jao|top\s+par\s+jao|tak\s+scroll)\b/i.test(
-      qLower,
-    );
-
-  if (isScrollAction) {
-    let dir = "down";
-    if (/\b(?:up|upar)\b/i.test(qLower)) dir = "up";
-    else if (/\b(?:left|baayein|baaye)\b/i.test(qLower)) dir = "left";
-    else if (/\b(?:right|daayein|daaye)\b/i.test(qLower)) dir = "right";
-    else if (/\b(?:top|shuru)\b/i.test(qLower)) dir = "top";
-    else if (/\b(?:bottom|last|aakhir|end)\b/i.test(qLower)) dir = "bottom";
-
-    let scrollTarget = null;
-    if (/\b(?:inside|container|box|table|panel|list|area|modal|drawer)\b/i.test(qLower)) {
-      const matchedContainer = findBestMatchingElement(snapshot, question);
-      if (matchedContainer?.selector) {
-        scrollTarget = matchedContainer.selector;
-      } else {
-        const scrollableCtrl = (snapshot?.controls || []).find((c) => c.scrollable && c.selector);
-        if (scrollableCtrl) scrollTarget = scrollableCtrl.selector;
-      }
-    }
-
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-    return {
-      taskId: null,
-      reply: {
-        answer: isHindi
-          ? `Main ${scrollTarget ? "container" : "page"} ko ${dir} scroll kar raha hoon!`
-          : `Scrolling ${scrollTarget ? "container" : "page"} ${dir}!`,
-        highlight: null,
-        confidence: "high",
-        needs: null,
-        emotion: "working",
-        actionType: "scroll",
-      },
-      actionType: "scroll",
-      scrollDirection: dir,
-      scrollTarget,
-      buddyName: activeBuddy.name,
-      permission: "interact",
-      guest: true,
-      ...localMeta,
-    };
-  }
-
-  // Strict POINT / HIGHLIGHT Action commands (NEVER CLICKS)
-  const isPointAction =
-    /\b(?:point\s+karo|par\s+point|point\s+to|highlight\s+(?:the|this|karo)?)\b/i.test(qLower);
-
-  if (isPointAction) {
-    const matchEl = findBestMatchingElement(snapshot, question);
-    const elLabel =
-      matchEl?.name || matchEl?.placeholder || matchEl?.text || matchEl?.role || "element";
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-    return {
-      taskId: null,
-      reply: {
-        answer: matchEl
-          ? isHindi
-            ? `Maine "${elLabel}" par point aur highlight kar diya hai (bina click kiye).`
-            : `Pointing and highlighting "${elLabel}" without clicking.`
-          : isHindi
-            ? `Page par matching element nahi mila jise point kar sakoon.`
-            : `Could not find a matching element to point to on this page.`,
-        highlight: matchEl?.ref || null,
-        confidence: matchEl ? "high" : "low",
-        needs: null,
-        emotion: matchEl ? "pointing" : "confused",
-        actionType: "point",
-      },
-      actionType: "point",
-      highlightSelector: matchEl?.selector || null,
-      calloutTitle: elLabel,
-      calloutDescription: "Pointing here (not clicking)",
-      buddyName: activeBuddy.name,
-      permission: "explain",
-      guest: true,
-      ...localMeta,
-    };
-  }
-
-  // Explicit Open Link / Click / Press Action commands
-  const isOpenLinkAction =
-    /\bopen\s+(?:the\s+|this\s+)?.*?\b(?:link|url|page)\b|\b(?:link|url)\s+(?:open|kholo)\b/i.test(
-      qLower,
-    );
-  const isClickAction =
-    isOpenLinkAction ||
-    /(?:click|press|dabao|tap|kholo|tick|check|uncheck)\b/i.test(qLower) ||
-    /(?:par\s+click|pe\s+click|click\s+karo|dabao|daba\s+do|press\s+karo)/i.test(qLower);
-
-  if (isClickAction) {
-    const matchEl = findBestMatchingElement(snapshot, question);
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-    if (!matchEl) {
-      return {
-        taskId: null,
-        reply: {
-          answer: isHindi
-            ? "Is page par aisa matching button ya control abhi visible nahi mila. Kripya element ka exact naam batayein ya thoda scroll karein."
-            : "I could not find a matching visible button or interactive control on this page. Please specify its exact label or scroll so it is visible.",
-          highlight: null,
-          confidence: "low",
-          needs: null,
-          emotion: "confused",
-          actionType: null,
-        },
-        actionType: null,
-        targetSelector: null,
-        targetText: null,
-        highlightSelector: null,
-        buddyName: activeBuddy.name,
-        permission: "explain",
-        guest: true,
-        ...localMeta,
-      };
-    }
-
-    const elLabel = matchEl.name || matchEl.placeholder || matchEl.text || matchEl.role || "button";
-    const resolvedAction =
-      isOpenLinkAction || matchEl.role === "link" || matchEl.tag === "a" ? "open_link" : "click";
-    const answer =
-      resolvedAction === "open_link"
-        ? isHindi
-          ? `Main "${elLabel}" link khol raha hoon!`
-          : `Opening link "${elLabel}"!`
-        : isHindi
-          ? `Main page par "${elLabel}" click kar raha hoon!`
-          : `Executing click on "${elLabel}"!`;
-
-    return {
-      taskId: null,
-      reply: {
-        answer,
-        highlight: matchEl.ref || null,
-        confidence: "high",
-        needs: null,
-        emotion: "working",
-        actionType: resolvedAction,
-      },
-      actionType: resolvedAction,
-      targetSelector: matchEl.selector || null,
-      targetText: elLabel,
-      highlightSelector: matchEl.selector || null,
-      calloutTitle: elLabel,
-      calloutDescription:
-        resolvedAction === "open_link" ? "Opening destination link" : "Clicking target element",
-      buddyName: activeBuddy.name,
-      permission: "interact",
-      guest: true,
-      ...localMeta,
-    };
-  }
-
-  // Form filling / writing commands (extract concrete value-first/verb-first Hinglish values BEFORE asking!)
-  const fillWithMatch = question.match(
-    /\bfill\s+(.+?)\s+with\s+["']?([^"'\n]+?)["']?(?:\s+without\s+submitting)?[.!?]*$/i,
-  );
-  const concreteLocalFillMatch =
-    !fillWithMatch &&
-    (question.match(
-      /^\s*["']?([^"'\n]+?)["']?\s+(?:ye|yeh|isko|isme|yahan)?\s*(?:fill|bhar|bharo|likh|likho|daal|daalo|type|enter)\s*(?:kar\s*do|karo|kr\s*do|krdo|kro|kijiye)?[.!?]*$/i,
-    ) ||
-      question.match(
-        /^\s*(?:fill|bhar|bharo|likh|likho|daal|daalo|type|enter)\s*(?:kar\s*do|karo|kr\s*do|krdo|kro)?\s+["']?([^"'\n]+?)["']?[.!?]*$/i,
-      ));
-  const cleanedConcreteVal = concreteLocalFillMatch?.[1]
-    ? concreteLocalFillMatch[1]
-        .replace(
-          /\b(?:ye|yeh|isko|isme|yahan|form|field|box|input|me|mein|main|par|pe|wala|wali|wale)\b/gi,
-          " ",
-        )
-        .replace(/\s+/g, " ")
-        .trim()
-    : "";
-  const hasConcreteLocalVal =
-    Boolean(cleanedConcreteVal) &&
-    !/^(?:kch|kuch|something|it|this|that|form|field|details?)$/i.test(cleanedConcreteVal);
-
-  const isBareFillOrWrite =
-    !fillWithMatch &&
-    !hasConcreteLocalVal &&
-    /\b(?:fill|bhar|bharo|likh|likho|lkh|lkho|daal|daalo|dalo|type|enter)\b/i.test(qNorm) &&
-    (/\b(?:kch|kuch|something|ye|yeh|isme|isko|it|this)\b/i.test(qNorm) ||
-      !/\b(?:with|as|:|=)\b/i.test(qNorm));
-
-  if (isBareFillOrWrite) {
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-    const matchedField =
-      findBestMatchingElement(snapshot, question) || snapshot?.forms?.[0] || null;
-    const askText = isHindi
-      ? /\b(?:likh|likho|type)\b/i.test(qNorm)
-        ? "Kya likhna hai? Text bata do."
-        : "Kya fill karna hai?"
-      : "What should I write or fill here? Please share the value.";
-    return {
-      taskId: null,
-      reply: {
-        answer: askText,
-        highlight: matchedField?.ref || null,
-        confidence: "medium",
-        needs: "value_to_fill",
-        emotion: "curious",
-        actionType: "ask_clarification",
-      },
-      actionType: "ask_clarification",
-      needsClarification: true,
-      clarificationQuestion: askText,
-      targetField: matchedField?.name || matchedField?.placeholder || null,
-      targetSelector: matchedField?.selector || null,
-      highlightSelector: matchedField?.selector || null,
-      buddyName: activeBuddy.name,
-      permission: "explain",
-      guest: true,
-      ...localMeta,
-    };
-  }
-
-  const isFormFillAction =
-    Boolean(fillWithMatch) ||
-    hasConcreteLocalVal ||
-    /(?:form\s+(?:fill|bhar|bharo)|fill\s+(?:the\s+|this\s+)?form|auto\s*fill|fill\s+(?:all\s+)?(?:inputs|fields)|fill\s+kar|likh\s+do|daal\s+do|type\s+kar)/i.test(
-      qNorm,
-    );
-
-  if (isFormFillAction) {
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-    const targetField = fillWithMatch?.[1]?.trim() || null;
-    const targetValue =
-      fillWithMatch?.[2]?.trim() || (hasConcreteLocalVal ? cleanedConcreteVal : null);
-    const matchedField = targetField
-      ? findBestMatchingElement(snapshot, targetField)
-      : snapshot?.forms?.[0];
-    const answer =
-      targetField && targetValue
-        ? isHindi
-          ? `Main "${targetField}" field ko "${targetValue}" se fill kar raha hoon (bina submit kiye).`
-          : `Filling "${targetField}" with "${targetValue}" without submitting.`
-        : isHindi
-          ? `Main active form fields fill aur verify kar raha hoon.`
-          : `Executing Smart Form Fill on visible input fields.`;
-
-    return {
-      taskId: null,
-      reply: {
-        answer,
-        highlight: matchedField?.ref || snapshot?.forms?.[0]?.ref || null,
-        confidence: "high",
-        needs: null,
-        emotion: "working",
-        actionType: "form_fill",
-      },
-      actionType: "form_fill",
-      targetField,
-      targetValue,
-      targetSelector: matchedField?.selector || null,
-      highlightSelector: matchedField?.selector || snapshot?.forms?.[0]?.selector || null,
-      buddyName: activeBuddy.name,
-      permission: "interact",
-      guest: true,
-      ...localMeta,
-    };
-  }
-
-  // Element locating requests (English, Hindi, and Hinglish queries) — STRICT FIND, NEVER CLICK
-  if (
-    qLower.includes("find") ||
-    qLower.includes("where") ||
-    qLower.includes("locate") ||
-    qLower.includes("search") ||
-    qLower.includes("dhoondho") ||
-    qLower.includes("dhundo") ||
-    qLower.includes("khaa") ||
-    qLower.includes("kha") ||
-    qLower.includes("kahan") ||
-    qLower.includes("kaha") ||
-    qLower.includes("kidhar") ||
-    qLower.includes("kdr") ||
-    qLower.includes("tab") ||
-    qLower.includes("dikhao") ||
-    qLower.includes("batao")
-  ) {
-    const matchEl = findBestMatchingElement(snapshot, question);
-    if (matchEl) {
-      const elLabel =
-        matchEl.name || matchEl.placeholder || matchEl.text || matchEl.role || "target element";
-      const isHindi = activeBuddy.defaultLanguage !== "english";
-      const answer = isHindi
-        ? `Maine page par "${elLabel}" dhoondh liya hai! Main apne Lamba Haath (pointing arm) se isko highlight aur point kar raha hoon.`
-        : `I located "${elLabel}" on this page! I have extended my pointing arm to highlight and point to it for you.`;
-      return {
-        taskId: null,
-        reply: {
-          answer,
-          highlight: matchEl.ref || null,
-          confidence: "high",
-          needs: null,
-          emotion: "pointing",
-          actionType: "find",
-        },
-        actionType: "find",
-        highlightSelector: matchEl.selector,
-        calloutTitle: elLabel,
-        calloutDescription: `Type: ${matchEl.tag || matchEl.role}`,
-        buddyName: activeBuddy.name,
-        permission: "explain",
-        guest: true,
-        ...localMeta,
-      };
-    }
-  }
-
-  // Form general inspection (if not direct fill command)
-  if (qLower.includes("form") || qLower.includes("input") || qLower.includes("fields")) {
-    const formCount = snapshot?.forms?.length || 0;
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-    if (formCount > 0) {
-      const fieldNames = snapshot.forms
-        .slice(0, 6)
-        .map((f) => f.name || f.placeholder || f.role)
-        .filter(Boolean)
-        .join(", ");
-      const answer = isHindi
-        ? `Is page par ${formCount} form fields detect hue hain: [${fieldNames}]. Aap 'Ye form fill kar do' bolkar in fields ko bhar sakte hain!`
-        : `I detected ${formCount} form fields on this page: [${fieldNames}]. Say 'Fill this form' to populate them safely!`;
-      return {
-        taskId: null,
-        reply: {
-          answer,
-          highlight: snapshot.forms[0]?.ref || null,
-          confidence: "high",
-          needs: null,
-          emotion: "working",
-        },
-        highlightSelector: snapshot.forms[0]?.selector || null,
-        buddyName: activeBuddy.name,
-        permission: "explain",
-        guest: true,
-        ...localMeta,
-      };
-    }
-  }
-
-  // Alert / Error isolation BEFORE raw snapshot.text snippet dump
-  const isErrorExplainQuery =
-    /\b(?:error|alert|warning|issue|invalid|failed|fail|problem|galat|dikkat)\b/i.test(qLower);
-  if (snapshot && isErrorExplainQuery) {
-    const alertList = Array.isArray(snapshot.alerts) ? snapshot.alerts : [];
-    const alertTexts = alertList
-      .map((a) =>
-        String(a?.errorMessage || a?.name || "")
-          .replace(/\s+/g, " ")
-          .trim(),
-      )
-      .filter(Boolean);
-    if (alertTexts.length > 0) {
-      const isHindi = activeBuddy.defaultLanguage !== "english";
-      const firstAlert = alertList[0] || null;
-      const answer = isHindi
-        ? `⚠️ Is webpage par yeh error/alert dikh raha hai:\n• ${alertTexts.slice(0, 3).join("\n• ")}`
-        : `⚠️ This webpage is showing the following error/alert:\n• ${alertTexts.slice(0, 3).join("\n• ")}`;
-      return {
-        taskId: null,
-        reply: {
-          answer,
-          highlight: firstAlert?.ref || null,
-          confidence: "high",
-          needs: null,
-          emotion: "concerned",
-        },
-        highlightSelector: firstAlert?.selector || null,
-        calloutTitle: "Page Error / Alert",
-        calloutDescription: alertTexts[0].slice(0, 120),
-        buddyName: activeBuddy.name,
-        permission: "explain",
-        guest: true,
-        ...localMeta,
-      };
-    }
-  }
-
-  // Specific question lookup across visible tables and page text before falling back to generic summary
-  const isSummaryQuery =
-    /\b(?:explain\s+(?:this\s+)?page|summarize|summary|what\s+is\s+this\s+page|page\s+kya\s+hai|overview)\b/i.test(
-      qLower,
-    );
-  if (snapshot && !isSummaryQuery) {
-    const STOPWORDS = new Set([
-      "what",
-      "is",
-      "are",
-      "the",
-      "of",
-      "in",
-      "on",
-      "for",
-      "to",
-      "a",
-      "an",
-      "and",
-      "or",
-      "this",
-      "that",
-      "page",
-      "webpage",
-      "tell",
-      "me",
-      "about",
-      "check",
-      "show",
-      "give",
-      "find",
-      "explain",
-      "why",
-      "showing",
-      "kya",
-      "hai",
-      "ka",
-      "ki",
-      "ke",
-      "mein",
-      "me",
-      "par",
-      "batao",
-      "bata",
-      "kitna",
-      "kitni",
-    ]);
-    const rawTokens = qLower
-      .replace(/[^\w\s-]/g, " ")
-      .split(/\s+/)
-      .filter((t) => t.length >= 2 && !STOPWORDS.has(t));
-    // Prefer specific alphanumeric/identifier tokens (like ord-9001, 9001, aarav)
-    const idTokens = rawTokens.filter((t) => /\d|-/.test(t) || t.length >= 4);
-    const searchTokens = idTokens.length > 0 ? idTokens : rawTokens;
-
-    if (searchTokens.length > 0 && Array.isArray(snapshot.tables) && snapshot.tables.length > 0) {
-      const matchedRows = [];
-      for (const tbl of snapshot.tables) {
-        const headers = Array.isArray(tbl.headers) ? tbl.headers : [];
-        for (const row of tbl.rows || []) {
-          const rowText = row.join(" ").toLowerCase();
-          const score = searchTokens.reduce(
-            (acc, tok) => acc + (rowText.includes(tok) ? (/\d/.test(tok) ? 3 : 1) : 0),
-            0,
-          );
-          if (score > 0) {
-            const formatted =
-              headers.length === row.length
-                ? row.map((cell, idx) => `${headers[idx]}: ${cell}`).join(" | ")
-                : row.join(" | ");
-            matchedRows.push({ score, formatted });
-          }
-        }
-      }
-      matchedRows.sort((a, b) => b.score - a.score);
-      if (matchedRows.length > 0) {
-        const isHindi = activeBuddy.defaultLanguage !== "english";
-        const topMatches = matchedRows
-          .slice(0, 3)
-          .map((m) => `• ${m.formatted}`)
-          .join("\n");
-        const answer = isHindi
-          ? `Active page ("${snapshot.title || "Current Page"}") par matching details mile hain:\n${topMatches}`
-          : `Found matching details on "${snapshot.title || "Current Page"}":\n${topMatches}`;
-        return {
-          taskId: null,
-          reply: {
-            answer,
-            highlight: null,
-            confidence: "high",
-            needs: null,
-            emotion: "happy",
-          },
-          highlightSelector: null,
-          buddyName: activeBuddy.name,
-          permission: "explain",
-          guest: true,
-          ...localMeta,
-        };
-      }
-    }
-
-    if (searchTokens.length > 0 && snapshot.text) {
-      const textLower = snapshot.text.toLowerCase();
-      let bestTok = null;
-      let bestIdx = -1;
-      for (const tok of [...searchTokens].sort(
-        (a, b) => (/\d/.test(b) ? 1 : 0) - (/\d/.test(a) ? 1 : 0) || b.length - a.length,
-      )) {
-        const idx = textLower.indexOf(tok);
-        if (idx >= 0) {
-          bestTok = tok;
-          bestIdx = idx;
-          break;
-        }
-      }
-      if (bestIdx >= 0) {
-        const start = Math.max(0, bestIdx - 20);
-        const end = Math.min(snapshot.text.length, bestIdx + 180);
-        const excerpt = snapshot.text.slice(start, end).trim();
-        const isHindi = activeBuddy.defaultLanguage !== "english";
-        const answer = isHindi
-          ? `Page par "${bestTok}" ke paas yeh detail visible hai:\n"${excerpt}"`
-          : `Visible on "${snapshot.title || "Current Page"}" near "${bestTok}":\n"${excerpt}"`;
-        return {
-          taskId: null,
-          reply: {
-            answer,
-            highlight: null,
-            confidence: "high",
-            needs: null,
-            emotion: "happy",
-          },
-          highlightSelector: null,
-          buddyName: activeBuddy.name,
-          permission: "explain",
-          guest: true,
-          ...localMeta,
-        };
-      }
-    }
-  }
-
-  // Never dump generic webpage overview when user gave an unmatched short/conversational command in interpret_command mode!
-  if (intent === "interpret_command" && !isSummaryQuery) {
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-    const clarifyAnswer = isHindi
-      ? "Mujhe poora clear nahi hua ki aap kis action ya element ki baat kar rahe hain. Kripya thoda saaf batayein (jaise button ka naam ya kaunsa field fill karna hai)."
-      : "I wasn't sure which specific element or action you meant. Could you name the button, link, or field you want me to act on?";
-    return {
-      taskId: null,
-      reply: {
-        answer: clarifyAnswer,
-        highlight: null,
-        confidence: "low",
-        needs: "clarification",
-        emotion: "curious",
-        actionType: "ask_clarification",
-      },
-      actionType: "ask_clarification",
-      needsClarification: true,
-      clarificationQuestion: clarifyAnswer,
-      highlightSelector: null,
-      buddyName: activeBuddy.name,
-      permission: "explain",
-      guest: true,
-      ...localMeta,
-    };
-  }
-
-  // Page Explanation / Summary / General Page Analysis
-  if (snapshot) {
-    const title = snapshot.title || "active page";
-    const headings = (snapshot.headings || [])
-      .map((h) => h.name || h.text)
-      .filter(Boolean)
-      .slice(0, 5);
-    const formCount = snapshot.forms?.length || 0;
-    const btnCount = snapshot.controls?.length || 0;
-    const isHindi = activeBuddy.defaultLanguage !== "english";
-
-    let answer = "";
-    if (isHindi) {
-      answer = `Aap abhi "${title}" par hain.\n\n📌 **Main Summary:**\n`;
-      if (headings.length) {
-        answer += `• Key Sections: ${headings.join(" • ")}\n`;
-      }
-      if (formCount > 0 || btnCount > 0) {
-        answer += `• Interactive Elements: ${btnCount} clickable buttons/links aur ${formCount} input fields.\n`;
-      }
-      if (snapshot.text) {
-        const snippet = snapshot.text.replace(/\s+/g, " ").trim().slice(0, 280);
-        answer += `• Page Overview: "${snippet}…"\n\n`;
-      }
-      answer += `Bataiye aap yahan kya action lena chahte hain—kisi button ko click karna hai ya form bharna hai?`;
-    } else {
-      answer = `You are currently on "${title}".\n\n📌 **Page Summary:**\n`;
-      if (headings.length) {
-        answer += `• Key Sections: ${headings.join(" • ")}\n`;
-      }
-      if (formCount > 0 || btnCount > 0) {
-        answer += `• Interactive Elements: ${btnCount} clickable controls and ${formCount} input fields.\n`;
-      }
-      if (snapshot.text) {
-        const snippet = snapshot.text.replace(/\s+/g, " ").trim().slice(0, 280);
-        answer += `• Content Overview: "${snippet}…"\n\n`;
-      }
-      answer += `Let me know what you would like to do on this page—I can highlight elements, auto-fill forms, or answer specific questions!`;
-    }
-
-    return {
-      taskId: null,
-      reply: {
-        answer,
-        highlight: null,
-        confidence: "high",
-        needs: null,
-        emotion: "happy",
-      },
-      highlightSelector: null,
-      buddyName: activeBuddy.name,
-      permission: "explain",
-      guest: true,
-      ...localMeta,
-    };
-  }
-
-  // Fallback when no snapshot is available
-  const isHindi = activeBuddy.defaultLanguage !== "english";
-  const fallbackAnswer = isHindi
-    ? `Main aapka ${activeBuddy.name} hoon. Main is browser window mein active hoon! Aap kisi bhi webpage par jakar mujhse page explain karne, buttons dhundhne, ya form bharne ko keh sakte hain.`
-    : `I am ${activeBuddy.name}, your browser companion! I am active and ready. Open any website and ask me to explain the page, find buttons, or automate actions.`;
+  const honestMsg =
+    effectiveFailure?.message ||
+    effectiveLocalWarning?.message ||
+    (isHindiLang
+      ? `${requestedProvName} abhi available nahi hai. Kripya server connection ya Settings → AI Model Hub check karein.`
+      : `${requestedProvName} is currently unavailable. Please check your connection or API key in Settings → AI Model Hub.`);
 
   return {
     taskId: null,
     reply: {
-      answer: fallbackAnswer,
+      answer: honestMsg,
       highlight: null,
-      confidence: "high",
-      needs: null,
-      emotion: "happy",
+      confidence: "low",
+      needs: "ai_provider",
+      emotion: "concerned",
     },
     highlightSelector: null,
     buddyName: activeBuddy.name,
     permission: "explain",
     guest: true,
-    ...localMeta,
+    activeProvider: "error",
+    aiFallbackUsed: false,
+    providerWarning: effectiveLocalWarning,
+    ...(effectiveFailure
+      ? { providerFailure: effectiveFailure }
+      : {
+          providerFailure: {
+            kind: effectiveLocalWarning.status || "provider_error",
+            provider: requestedProvId,
+            message: honestMsg,
+          },
+        }),
   };
 }
 
@@ -2735,11 +2162,22 @@ async function extractUploadedDocument(doc) {
   if (!doc || !doc.fileName) {
     return { ok: false, error: "No document provided." };
   }
-  const { session, lastBase, userApiKey } = await chrome.storage.local.get([
-    "session",
-    "lastBase",
-    "userApiKey",
-  ]);
+  const { session, lastBase, userApiKey, selectedProvider, preferredModel, autoRoutingEnabled } =
+    await chrome.storage.local.get([
+      "session",
+      "lastBase",
+      "userApiKey",
+      "selectedProvider",
+      "preferredModel",
+      "autoRoutingEnabled",
+    ]);
+  const isAutoRouting = Boolean(autoRoutingEnabled);
+  const effectiveProvider =
+    selectedProvider && (selectedProvider !== "auto" || isAutoRouting)
+      ? selectedProvider
+      : "gemini";
+  const effectiveModel =
+    preferredModel && preferredModel !== "auto" ? String(preferredModel).trim() : undefined;
   const apiBase = await resolveExtensionApiBase(session, lastBase);
   const headers = { "content-type": "application/json" };
   if (session?.accessToken) headers["authorization"] = `Bearer ${session.accessToken}`;
@@ -2750,9 +2188,13 @@ async function extractUploadedDocument(doc) {
     base64Data: doc.base64Data || undefined,
     textContent: doc.textContent || undefined,
     userApiKey: userApiKey || undefined,
+    preferredProvider: effectiveProvider,
+    preferredModel: effectiveModel,
+    autoRouting: isAutoRouting,
   });
 
   // 1. Try server endpoint (or proxy via active web tab)
+  let serverData = null;
   try {
     let res = await fetch(`${apiBase}/api/public/extension/extract-document`, {
       method: "POST",
@@ -2788,20 +2230,35 @@ async function extractUploadedDocument(doc) {
       }
     }
 
+    serverData = data;
     if (data && (data.ok || Object.keys(data.fields || {}).length > 0)) {
       return data;
     }
+    // Never silently fall back to another provider if server returned an explicit provider error
+    if (data && data.ok === false && data.error) {
+      return data;
+    }
   } catch {
-    // Fall back below
+    // Only consider direct Gemini or local text parser if server was unreachable
   }
 
-  // 2. Direct user Gemini key multimodal fallback if binary image/PDF
-  if (userApiKey && doc.base64Data) {
+  // 2. Direct user Gemini key multimodal call ONLY when Gemini is active (or Auto-Routing is explicitly enabled)
+  const canTryDirectGeminiVision =
+    Boolean(userApiKey && doc.base64Data) &&
+    !serverData &&
+    (effectiveProvider === "gemini" || isAutoRouting);
+  if (canTryDirectGeminiVision) {
     try {
       const cleanBase64 = String(doc.base64Data).replace(/^data:[^;]+;base64,/, "");
       const mimeType = doc.mimeType === "image/jpg" ? "image/jpeg" : doc.mimeType || "image/png";
+      const visionModels = effectiveModel
+        ? [effectiveModel]
+        : isAutoRouting
+          ? ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+          : ["gemini-3.8-flash"];
       let geminiRes = null;
-      for (const modelName of ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]) {
+      let directErrMsg = null;
+      for (const modelName of visionModels) {
         geminiRes = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(userApiKey)}`,
           {
@@ -2823,6 +2280,8 @@ async function extractUploadedDocument(doc) {
           },
         );
         if (geminiRes.ok) break;
+        const errJson = await geminiRes.json().catch(() => null);
+        directErrMsg = errJson?.error?.message || `Google Gemini HTTP ${geminiRes.status}`;
         if (geminiRes.status !== 404 && geminiRes.status !== 400 && geminiRes.status !== 503) {
           break;
         }
@@ -2855,18 +2314,41 @@ async function extractUploadedDocument(doc) {
           };
         }
       }
-    } catch {
-      // Fall back to local parser below
+      return {
+        ok: false,
+        error: "provider_error",
+        provider: "gemini",
+        documentType: "other",
+        fileName: doc.fileName,
+        confidence: "low",
+        fields: {},
+        ambiguousFields: [],
+        notes: directErrMsg || "Google Gemini direct vision extraction failed.",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: "provider_error",
+        provider: "gemini",
+        documentType: "other",
+        fileName: doc.fileName,
+        confidence: "low",
+        fields: {},
+        ambiguousFields: [],
+        notes: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 
-  // 3. Deterministic offline text parser fallback
+  // 3. Deterministic offline text parser for plain-text uploads only
   if (doc.textContent && doc.textContent.trim()) {
     return parseDocumentTextLocallyExt(doc.textContent, doc.fileName);
   }
 
   return {
     ok: false,
+    error: "provider_error",
+    provider: effectiveProvider,
     documentType: "other",
     fileName: doc.fileName,
     confidence: "low",
@@ -2874,7 +2356,8 @@ async function extractUploadedDocument(doc) {
     ambiguousFields: [],
     needsVisionKey: Boolean(doc.base64Data),
     notes:
-      "Uploaded image/PDF could not be read without an active Vision AI key. Configure GEMINI_API_KEY on the server or in Settings → AI Model Hub, or upload a text-selectable document.",
+      serverData?.notes ||
+      `Document extraction requires ${PROVIDER_KEY_META[effectiveProvider]?.name || effectiveProvider} vision/text support or a valid API key.`,
   };
 }
 
@@ -2900,13 +2383,20 @@ async function ask(
   const effectiveActionContext = actionContext || queuedExtras.actionContext || undefined;
 
   const { session } = await chrome.storage.local.get("session");
-  const { lastBase, userApiKey, customBaseUrl, selectedProvider } = await chrome.storage.local.get([
-    "lastBase",
-    "userApiKey",
-    "customBaseUrl",
-    "selectedProvider",
-  ]);
-  const effectivePreferredProvider = requestedPreferredProvider || selectedProvider || "auto";
+  const { lastBase, userApiKey, customBaseUrl, selectedProvider, autoRoutingEnabled } =
+    await chrome.storage.local.get([
+      "lastBase",
+      "userApiKey",
+      "customBaseUrl",
+      "selectedProvider",
+      "autoRoutingEnabled",
+    ]);
+  const isAutoRouting = Boolean(autoRoutingEnabled);
+  const rawStoredProvider = requestedPreferredProvider || selectedProvider;
+  const effectivePreferredProvider =
+    rawStoredProvider && (rawStoredProvider !== "auto" || isAutoRouting)
+      ? rawStoredProvider
+      : "gemini";
 
   let apiBase = await resolveExtensionApiBase(session, lastBase);
 
@@ -2970,6 +2460,7 @@ async function ask(
     customBuddyId: customBuddyId || undefined,
     preferredProvider: effectivePreferredProvider || undefined,
     preferredModel: preferredModel || undefined,
+    autoRouting: isAutoRouting,
     userApiKey: userApiKey || undefined,
     customBaseUrl: customBaseUrl || undefined,
   });
@@ -3077,9 +2568,8 @@ async function ask(
     const isServerStrictError = body?.activeProvider === "error";
     const canTryLocalDirectGemini =
       Boolean(userApiKey) &&
-      (!effectivePreferredProvider ||
-        effectivePreferredProvider === "auto" ||
-        effectivePreferredProvider === "gemini");
+      (effectivePreferredProvider === "gemini" ||
+        (effectivePreferredProvider === "auto" && isAutoRouting));
 
     const hasServerAiError =
       !body?.reply?.answer ||
@@ -3092,7 +2582,7 @@ async function ask(
           body?.error === "server_error" ||
           body?.error === "auth"));
 
-    if (isHtmlAuthRedirect || hasServerAiError) {
+    if (isHtmlAuthRedirect || (hasServerAiError && (!isServerStrictError || canTryLocalDirectGemini))) {
       const serverFailureDetail =
         body?.providerFailure ||
         (res && !res.ok
@@ -3128,6 +2618,7 @@ async function ask(
         userApiKey,
         preferredProvider: effectivePreferredProvider,
         preferredModel,
+        autoRouting: isAutoRouting,
         history: formattedHistory,
         actionContext: effectiveActionContext,
         serverProviderWarning: body?.providerWarning || null,
@@ -3168,6 +2659,7 @@ async function ask(
         userApiKey,
         preferredProvider: effectivePreferredProvider,
         preferredModel,
+        autoRouting: isAutoRouting,
         history: formattedHistory,
         actionContext: effectiveActionContext,
         serverProviderWarning: body?.providerWarning || null,
@@ -3228,12 +2720,13 @@ async function ask(
         userApiKey,
         preferredProvider: effectivePreferredProvider,
         preferredModel,
+        autoRouting: isAutoRouting,
         history: formattedHistory,
         actionContext: effectiveActionContext,
         serverProviderFailure: {
           kind: "network",
           status: "network_error",
-          provider: "backend",
+          provider: effectivePreferredProvider || "gemini",
           message: `Backend unreachable at ${apiBase}: ${networkErrMsg}`,
         },
       });
@@ -3953,15 +3446,16 @@ async function smartFillForm(fields, options = {}) {
       if (el.closest?.("#ai-buddy-arm-overlay")) return { ok: false, reason: "Overlay element." };
       if (el.type === "hidden") return { ok: false, reason: "Hidden input field." };
       const fieldDescriptor = `${el.name || ""} ${el.id || ""} ${el.type || ""} ${el.autocomplete || ""} ${el.placeholder || ""}`;
-      const isPasswordOrFinancial =
+      const isSensitive =
         el.type === "password" ||
-        /pass(?:word|wd)?|otp|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc|secret|token|credit.?card|debit.?card|card.?number/i.test(
-          fieldDescriptor,
-        );
-      const isSensitive = el.type === "password" || SENSITIVE.test(fieldDescriptor);
-      const allowedByDoc = opts?.fromUploadedDocument && !isPasswordOrFinancial;
-      if (isSensitive && !opts?.explicitUserProvided && !allowedByDoc) {
-        return { ok: false, reason: "Security block: password, OTP, or financial field." };
+        el.type === "hidden" ||
+        /password|cc-|one-time-code/i.test(String(el.autocomplete || "")) ||
+        SENSITIVE.test(fieldDescriptor);
+      if (isSensitive) {
+        return {
+          ok: false,
+          reason: "Security block: Ye field aap khud page par bharo.",
+        };
       }
       const style = window.getComputedStyle(el);
       if (
@@ -4122,7 +3616,6 @@ async function smartFillForm(fields, options = {}) {
       comment: ["message", "note", "notes", "feedback", "review"],
       subject: ["title", "topic", "heading"],
       company: ["organization", "org", "firm", "business", "businessname", "legalname"],
-      password: ["pass", "passwd", "pwd"],
     };
 
     const dispatchRealClick = (targetEl) => {
@@ -6625,13 +6118,16 @@ async function executeAction(action, selector, value, options = {}) {
       }
       if (!el) return { ok: false, message: "Target input field was not found on this page." };
 
+      const fieldDesc = `${el.name || ""} ${el.id || ""} ${el.type || ""} ${el.autocomplete || ""} ${el.placeholder || ""}`;
       const isSensitive =
         el.type === "password" ||
-        SENSITIVE.test(`${el.name || ""} ${el.id || ""} ${el.type || ""}`);
-      if (isSensitive && !opts?.explicitUserProvided) {
+        el.type === "hidden" ||
+        /password|cc-|one-time-code/i.test(String(el.autocomplete || "")) ||
+        SENSITIVE.test(fieldDesc);
+      if (isSensitive) {
         return {
           ok: false,
-          message: "Action blocked: Buddy never types into password or financial fields.",
+          message: "Action blocked: Ye field aap khud page par bharo.",
         };
       }
 
@@ -8663,12 +8159,14 @@ async function waitForTriggeredDownload(startedAtMs, timeoutMs = 2500) {
 }
 
 async function getExtensionHealthReport() {
-  const { session, lastBase, userApiKey, selectedProvider } = await chrome.storage.local.get([
-    "session",
-    "lastBase",
-    "userApiKey",
-    "selectedProvider",
-  ]);
+  const { session, lastBase, userApiKey, selectedProvider, autoRoutingEnabled } =
+    await chrome.storage.local.get([
+      "session",
+      "lastBase",
+      "userApiKey",
+      "selectedProvider",
+      "autoRoutingEnabled",
+    ]);
   const apiBase = await resolveExtensionApiBase(session, lastBase);
   const bearerToken =
     session && !session.isGuest ? session.accessToken || session.access_token || null : null;
@@ -8725,7 +8223,8 @@ async function getExtensionHealthReport() {
     backendReachable,
     authValid,
     isGuest: !authValid,
-    selectedProvider: selectedProvider || "auto",
+    selectedProvider: selectedProvider || "gemini",
+    autoRoutingEnabled: Boolean(autoRoutingEnabled),
     aiConfigured,
     aiOperational,
     hasDirectKey,
