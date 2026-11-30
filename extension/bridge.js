@@ -193,4 +193,56 @@ if (!window.__AI_BUDDY_BRIDGE_BOUND__) {
       return false;
     });
   }
+
+  // SPA navigation listeners (popstate, hashchange, history.pushState/replaceState)
+  if (window.top === window && !window.__AI_BUDDY_SPA_LISTENERS_BOUND__) {
+    window.__AI_BUDDY_SPA_LISTENERS_BOUND__ = true;
+    let lastKnownHref = window.location.href;
+
+    const emitSpaRouteChange = (trigger) => {
+      try {
+        const nextHref = window.location.href;
+        const prevParsed = new URL(lastKnownHref);
+        const nextParsed = new URL(nextHref);
+        const samePageSpa =
+          prevParsed.origin === nextParsed.origin && prevParsed.pathname === nextParsed.pathname;
+        lastKnownHref = nextHref;
+        sendToRuntimeSafe(
+          {
+            type: "SPA_ROUTE_CHANGED",
+            trigger,
+            url: nextHref,
+            prevUrl: prevParsed.href,
+            origin: nextParsed.origin,
+            pathname: nextParsed.pathname,
+            samePageSpa,
+            title: document.title || "",
+          },
+          "spa_route",
+        );
+      } catch {}
+    };
+
+    window.addEventListener("popstate", () => emitSpaRouteChange("popstate"));
+    window.addEventListener("hashchange", () => emitSpaRouteChange("hashchange"));
+
+    try {
+      const origPushState = window.history.pushState;
+      if (typeof origPushState === "function") {
+        window.history.pushState = function (...args) {
+          const ret = origPushState.apply(this, args);
+          emitSpaRouteChange("pushState");
+          return ret;
+        };
+      }
+      const origReplaceState = window.history.replaceState;
+      if (typeof origReplaceState === "function") {
+        window.history.replaceState = function (...args) {
+          const ret = origReplaceState.apply(this, args);
+          emitSpaRouteChange("replaceState");
+          return ret;
+        };
+      }
+    } catch {}
+  }
 }

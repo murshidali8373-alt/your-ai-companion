@@ -545,9 +545,21 @@ let pendingAction = null;
 let pendingDisambiguation = null;
 let pendingSlot = null;
 let activeFormSession = null;
+let currentTrackedTabId = null;
+let currentTrackedOriginPath = "";
 let lastExecutionAttempt = null;
 let pendingAutoListenAfterSpeech = false;
 let pendingAutoMicRequest = null;
+
+function extractOriginPath(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== "string") return "";
+  try {
+    const u = new URL(rawUrl);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return "";
+  }
+}
 const sessionTaskContext = {
   lastActionType: null,
   lastTargetField: null,
@@ -770,15 +782,42 @@ const BuddyStateManager = {
   ensureNonBlankState() {
     return ensureNonBlankState();
   },
-  handleTabSwitch(tabId) {
+  handleTabSwitch(tabId, meta = {}) {
+    const incomingOriginPath = extractOriginPath(meta?.url);
+    const isSameTab =
+      tabId == null ||
+      currentTrackedTabId == null ||
+      tabId === currentTrackedTabId;
+    const isSameOriginPath = Boolean(
+      incomingOriginPath &&
+        currentTrackedOriginPath &&
+        incomingOriginPath === currentTrackedOriginPath,
+    );
+    const preserveFormSession = Boolean(
+      !meta?.isTabSwitch &&
+        isSameTab &&
+        (meta?.samePageSpa === true ||
+          meta?.isSamePageUpdate === true ||
+          isSameOriginPath),
+    );
+
+    if (tabId !== undefined && tabId !== null) {
+      currentTrackedTabId = tabId;
+    }
+    if (incomingOriginPath) {
+      currentTrackedOriginPath = incomingOriginPath;
+    }
+
     lastHighlightSelector = null;
     lastHighlightFrameId = 0;
     lastPointCoords = null;
     lastCallout = { title: null, description: null };
     pendingAction = null;
     pendingDisambiguation = null;
-    pendingSlot = null;
-    activeFormSession = null;
+    if (!preserveFormSession) {
+      pendingSlot = null;
+      activeFormSession = null;
+    }
     pendingAutoListenAfterSpeech = false;
     pendingAutoMicRequest = null;
     if ($("highlightBtn")) $("highlightBtn").hidden = true;
@@ -8704,13 +8743,14 @@ function renderTaskPlanUI() {
   $("planStatusBadge").className = `status-badge ${activePlan.status}`;
 
   const completedCount = activePlan.steps.filter((s) => s.status === "completed").length;
+  const unverifiedCount = activePlan.steps.filter((s) => s.status === "unverified").length;
   const skippedCount = activePlan.steps.filter((s) => s.status === "skipped").length;
-  const resolvedCount = completedCount + skippedCount;
+  const resolvedCount = completedCount + unverifiedCount + skippedCount;
   const total = activePlan.steps.length;
   const pct = total > 0 ? Math.round((resolvedCount / total) * 100) : 0;
 
   $("progressStepsLabel").textContent =
-    `${completedCount} of ${total} completed${skippedCount > 0 ? ` (${skippedCount} skipped)` : ""}`;
+    `${completedCount} of ${total} completed${unverifiedCount > 0 ? ` (${unverifiedCount} unverified)` : ""}${skippedCount > 0 ? ` (${skippedCount} skipped)` : ""}`;
   $("progressPercentLabel").textContent = `${pct}%`;
   $("progressBarFill").style.width = `${pct}%`;
 
@@ -9341,8 +9381,9 @@ async function runPlanLoop() {
       }
 
       if (res?.ok) {
-        currentStep.status = "completed";
-        currentStep.verified = true;
+        const stepVerified = res?.verified !== false;
+        currentStep.status = stepVerified ? "completed" : "unverified";
+        currentStep.verified = stepVerified;
         currentStep.error = undefined;
         currentStep.result = res.result;
 
@@ -9383,26 +9424,41 @@ async function runPlanLoop() {
     }
 
     if (isStaleRun()) return;
-    // All steps completed
-    plan.status = "completed";
-    if ($("planRetryBtn")) $("planRetryBtn").hidden = true;
+    // Never mark task completed unless verification checks passed
+    const hasUnverifiedSteps = (plan.steps || []).some(
+      (s) => s.status === "unverified" || (s.status === "completed" && s.verified === false),
+    );
+    plan.status = hasUnverifiedSteps ? "unverified" : "completed";
+    if ($("planRetryBtn")) $("planRetryBtn").hidden = !hasUnverifiedSteps;
     await persistPlanCheckpoint(plan);
     recordTaskExecution(plan).catch(() => {});
-    await clearPlanCheckpoints();
+    if (!hasUnverifiedSteps) {
+      await clearPlanCheckpoints();
+    }
     if (isStaleRun()) return;
     renderTaskPlanUI();
     if (typeof BuddyStateManager !== "undefined") {
-      BuddyStateManager.setProcessingStage("completed", { label: "Done" });
+      BuddyStateManager.setProcessingStage(hasUnverifiedSteps ? "idle" : "completed", {
+        label: hasUnverifiedSteps ? "Unverified" : "Done",
+      });
     } else {
-      setRigEmotion("celebrate", "Done");
+      setRigEmotion(hasUnverifiedSteps ? "concerned" : "celebrate", hasUnverifiedSteps ? "Unverified" : "Done");
     }
     const extractedCount = Array.isArray(plan.extractedData) ? plan.extractedData.length : 0;
     const completedTotal = plan.steps.filter((s) => s.status === "completed").length;
+    const unverifiedTotal = plan.steps.filter((s) => s.status === "unverified").length;
     const skippedTotal = plan.steps.filter((s) => s.status === "skipped").length;
-    appendHistory(
-      "buddy",
-      `✅ Multi-action workflow completed (${completedTotal} executed${skippedTotal > 0 ? `, ${skippedTotal} skipped` : ""}).${extractedCount > 0 ? ` Extracted ${extractedCount} items.` : ""}`,
-    );
+    if (hasUnverifiedSteps) {
+      appendHistory(
+        "buddy",
+        `⚠️ Multi-action workflow finished with unverified status (${completedTotal} verified, ${unverifiedTotal} unverified${skippedTotal > 0 ? `, ${skippedTotal} skipped` : ""}). Please verify the result directly on the webpage.`,
+      );
+    } else {
+      appendHistory(
+        "buddy",
+        `✅ Multi-action workflow completed (${completedTotal} executed${skippedTotal > 0 ? `, ${skippedTotal} skipped` : ""}).${extractedCount > 0 ? ` Extracted ${extractedCount} items.` : ""}`,
+      );
+    }
   } finally {
     if (myRunToken === planRunToken || activePlan !== plan) {
       planLoopRunning = false;
@@ -10050,21 +10106,30 @@ if ($("planSkipBtn")) {
     if ($("planRetryBtn")) $("planRetryBtn").hidden = true;
 
     if (activePlan.currentStepIndex >= activePlan.steps.length) {
-      activePlan.status = "completed";
+      const hasUnverifiedSteps = (activePlan.steps || []).some(
+        (s) => s.status === "unverified" || (s.status === "completed" && s.verified === false),
+      );
+      activePlan.status = hasUnverifiedSteps ? "unverified" : "completed";
       await persistPlanCheckpoint(activePlan);
       recordTaskExecution(activePlan).catch(() => {});
-      await clearPlanCheckpoints();
+      if (!hasUnverifiedSteps) {
+        await clearPlanCheckpoints();
+      }
       renderTaskPlanUI();
       if (typeof BuddyStateManager !== "undefined") {
-        BuddyStateManager.setProcessingStage("completed", { label: "Done" });
+        BuddyStateManager.setProcessingStage(hasUnverifiedSteps ? "idle" : "completed", {
+          label: hasUnverifiedSteps ? "Unverified" : "Done",
+        });
       } else {
-        setRigEmotion("celebrate", "Done");
+        setRigEmotion(hasUnverifiedSteps ? "concerned" : "celebrate", hasUnverifiedSteps ? "Unverified" : "Done");
       }
       const completedTotal = activePlan.steps.filter((s) => s.status === "completed").length;
       const skippedTotal = activePlan.steps.filter((s) => s.status === "skipped").length;
       appendHistory(
         "buddy",
-        `⏭️ Skipped final step ("${st.title}"). Plan finished (${completedTotal} executed, ${skippedTotal} skipped).`,
+        hasUnverifiedSteps
+          ? `⏭️ Skipped final step ("${st.title}"). Plan marked unverified (${completedTotal} verified, ${skippedTotal} skipped).`
+          : `⏭️ Skipped final step ("${st.title}"). Plan finished (${completedTotal} executed, ${skippedTotal} skipped).`,
       );
       return;
     }
@@ -13239,7 +13304,14 @@ chrome.runtime?.onMessage?.addListener?.((msg) => {
   });
   if (msg.type === "TAB_CHANGED" || msg.type === "TAB_UPDATED") {
     if (msg.type === "TAB_CHANGED" || msg.active !== false) {
-      BuddyStateManager.handleTabSwitch(msg.tabId);
+      BuddyStateManager.handleTabSwitch(msg.tabId, {
+        isTabSwitch: msg.type === "TAB_CHANGED",
+        url: msg.url,
+        title: msg.title,
+        isSpaUpdate: Boolean(msg.isSpaUpdate),
+        samePageSpa: Boolean(msg.samePageSpa),
+        isSamePageUpdate: Boolean(msg.isSamePageUpdate),
+      });
     }
     return false;
   }

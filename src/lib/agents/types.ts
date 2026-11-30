@@ -143,6 +143,7 @@ export interface AgentSubtaskResult {
   ok: boolean;
   summary: string;
   provenance: DataProvenance;
+  verified?: boolean | undefined;
   data?: unknown | undefined;
   artifacts?: AgentArtifact[] | undefined;
   verifications?: AgentVerificationCheck[] | undefined;
@@ -164,6 +165,7 @@ export type AgentSubtaskStatus =
   | "running"
   | "paused"
   | "completed"
+  | "unverified"
   | "failed"
   | "skipped"
   | "cancelled"
@@ -206,6 +208,7 @@ export type AgentDagRunStatus =
   | "running"
   | "paused"
   | "completed"
+  | "unverified"
   | "partially_completed"
   | "failed"
   | "cancelled"

@@ -1,7 +1,8 @@
 /**
  * Multi-Agent Orchestration & DAG Control API Endpoint
- * Supports listing all 15 agents, executing parallel DAG objectives,
- * polling status/checkpoints, and Pause/Resume/Cancel/Retry/Approve controls.
+ * Supports listing all 15 agents, executing parallel DAG objectives through the
+ * Unified Orchestrator, polling status/checkpoints, persisting/restoring full run inputs,
+ * and Pause/Resume/Cancel/Retry/Approve/Skip controls.
  */
 
 import { createFileRoute } from "@tanstack/react-router";
@@ -11,18 +12,17 @@ import {
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
 import { verifyBearer } from "@/lib/supabase-bearer.server";
+import { listSpecializedAgents } from "@/lib/agents/agents-registry";
 import {
-  buildObjectiveDagPlan,
-  listSpecializedAgents,
-  selectAgentsForObjective,
-} from "@/lib/agents/agent-registry";
-import {
-  executeAgentDag,
   getDagController,
   isDagRunActive,
   skipDagSubtask,
 } from "@/lib/agents/dag-executor";
-import { createSpecializedSubtaskRunner } from "@/lib/agents/specialized-agents";
+import {
+  orchestrateAgentDagRun,
+  resumeOrchestratedAgentDagRun,
+  type OrchestrateAgentDagInput,
+} from "@/lib/engines/unified-orchestrator";
 import {
   dagControlActionSchema,
   type AgentDagRunState,
@@ -31,6 +31,7 @@ import {
   readScopedCollection,
   updateScopedCollection,
 } from "@/lib/persistence/store.server";
+import type { PageSnapshot } from "@/shared/page-snapshot";
 
 const runObjectiveSchema = z.object({
   objective: z.string().min(2).max(2000),
@@ -74,6 +75,13 @@ const patchControlSchema = z.object({
   subtaskId: z.string().optional(),
 });
 
+export type PersistedDagRunInputs = Omit<
+  OrchestrateAgentDagInput,
+  "userId" | "onCheckpoint"
+> & {
+  savedAt: string;
+};
+
 async function resolveScopeUserId(request: Request): Promise<{ userId: string; isGuest: boolean }> {
   try {
     const auth = await verifyBearer(request.headers.get("authorization"));
@@ -94,6 +102,38 @@ async function persistRun(userId: string, run: AgentDagRunState): Promise<void> 
     }
     return [run, ...runs.slice(0, 29)];
   });
+}
+
+async function persistRunInputs(userId: string, inputs: PersistedDagRunInputs): Promise<void> {
+  await updateScopedCollection<Record<string, PersistedDagRunInputs>>(
+    userId,
+    "dag_run_inputs",
+    {},
+    (map) => {
+      const next: Record<string, PersistedDagRunInputs> = {
+        ...map,
+        [inputs.runId]: inputs,
+      };
+      const entries = Object.entries(next);
+      if (entries.length > 30) {
+        entries.sort((a, b) => (a[1].savedAt > b[1].savedAt ? -1 : 1));
+        return Object.fromEntries(entries.slice(0, 30));
+      }
+      return next;
+    },
+  );
+}
+
+async function readRunInputs(
+  userId: string,
+  runId: string,
+): Promise<PersistedDagRunInputs | null> {
+  const map = await readScopedCollection<Record<string, PersistedDagRunInputs>>(
+    userId,
+    "dag_run_inputs",
+    {},
+  );
+  return map[runId] ?? null;
 }
 
 export const Route = createFileRoute("/api/public/extension/agents")({
@@ -139,52 +179,32 @@ export const Route = createFileRoute("/api/public/extension/agents")({
         }
 
         const runId = `dag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-        const selectedAgents = selectAgentsForObjective(body.objective, {
-          hasFiles: Boolean(body.fileName || body.uploadedBufferBase64),
-          hasSpreadsheet: Boolean(body.rows?.length || /\.(xlsx|csv)$/i.test(body.fileName || "")),
-          hasComparisonFiles: Boolean(body.comparisonRows?.length || body.comparisonFileName),
-          hasSnapshot: Boolean(body.snapshot),
-          hasResearchSources: Boolean(body.researchSources?.length),
-          hasCommunications: Boolean(body.messages?.length),
-        });
-
-        const subtasks = buildObjectiveDagPlan({
+        const persistedInputs: PersistedDagRunInputs = {
           runId,
           objective: body.objective,
-          selectedAgents,
           fileName: body.fileName,
           comparisonFileName: body.comparisonFileName,
-          requiresSendApproval: body.requiresSendApproval,
-          outputFormats: body.outputFormats?.filter(
-            (f): f is "xlsx" | "docx" | "pdf" => f === "xlsx" || f === "docx" || f === "pdf",
-          ),
-        });
-
-        const runner = createSpecializedSubtaskRunner({
-          userId,
-          objective: body.objective,
-          snapshot: (body.snapshot as never) ?? null,
-          rows: body.rows,
-          comparisonRows: body.comparisonRows,
-          fileName: body.fileName,
-          comparisonFileName: body.comparisonFileName,
-          uploadedBufferBase64: body.uploadedBufferBase64,
           keyField: body.keyField,
           compareFields: body.compareFields,
+          rows: body.rows,
+          comparisonRows: body.comparisonRows,
+          uploadedBufferBase64: body.uploadedBufferBase64,
+          outputFormats: body.outputFormats,
           researchSources: body.researchSources,
           messages: body.messages,
-          outputFormats: body.outputFormats,
+          snapshot: (body.snapshot as PageSnapshot | null | undefined) ?? null,
+          maxConcurrency: body.maxConcurrency,
+          requiresSendApproval: body.requiresSendApproval,
           privacyMode: body.privacyMode,
-        });
+          savedAt: new Date().toISOString(),
+        };
+
+        await persistRunInputs(userId, persistedInputs);
 
         try {
-          const run = await executeAgentDag({
-            runId,
+          const run = await orchestrateAgentDagRun({
+            ...persistedInputs,
             userId,
-            objective: body.objective,
-            subtasks,
-            runner,
-            maxConcurrency: body.maxConcurrency ?? 4,
             onCheckpoint: async (state) => {
               await persistRun(userId, state);
             },
@@ -289,7 +309,7 @@ export const Route = createFileRoute("/api/public/extension/agents")({
           }
         }
 
-        // Resume, retry_failed, or approve_step — re-run remaining DAG safely
+        // Resume, retry_failed, or approve_step — re-run remaining DAG via Unified Orchestrator
         if (body.action === "approve_step" && body.subtaskId) {
           ctrl?.approveStep(body.subtaskId);
           for (const st of existing.subtasks) {
@@ -321,19 +341,13 @@ export const Route = createFileRoute("/api/public/extension/agents")({
           return extensionJsonResponse(request, { ok: true, run: existing, isGuest });
         }
 
-        const runner = createSpecializedSubtaskRunner({
-          userId,
-          objective: existing.objective,
-        });
+        const savedInputs = await readRunInputs(userId, existing.runId);
 
         try {
-          const updatedRun = await executeAgentDag({
-            runId: existing.runId,
+          const updatedRun = await resumeOrchestratedAgentDagRun({
             userId,
-            objective: existing.objective,
-            subtasks: existing.subtasks,
-            runner,
             existingRunState: existing,
+            savedInputs,
             onCheckpoint: async (state) => {
               await persistRun(userId, state);
             },

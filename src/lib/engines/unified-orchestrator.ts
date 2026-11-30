@@ -76,8 +76,14 @@ import {
   recordVerifiedExecutionPattern,
   type VerifiedExecutionPattern,
 } from "./adaptive-learning";
-import { executeTaskDag } from "./dag-executor";
-import { getAgentDefinition } from "@/lib/agents/agents-registry";
+import { executeAgentDag, executeTaskDag, type CheckpointHookFn } from "@/lib/agents/dag-executor";
+import {
+  buildObjectiveDagPlan,
+  getAgentDefinition,
+  selectAgentsForObjective,
+} from "@/lib/agents/agents-registry";
+import { createSpecializedSubtaskRunner } from "@/lib/agents/specialized-agents";
+import type { AgentDagRunState } from "@/lib/agents/types";
 import {
   generateProactiveSuggestions,
   type ProactivePreferences,
@@ -1372,4 +1378,189 @@ export async function runUnifiedOrchestrator(
     blockedByCapability,
     recoveredErrors,
   };
+}
+
+export interface OrchestrateAgentDagInput {
+  runId: string;
+  userId: string;
+  objective: string;
+  fileName?: string | undefined;
+  comparisonFileName?: string | undefined;
+  keyField?: string | undefined;
+  compareFields?: string[] | undefined;
+  rows?: Array<Record<string, unknown>> | undefined;
+  comparisonRows?: Array<Record<string, unknown>> | undefined;
+  uploadedBufferBase64?: string | undefined;
+  outputFormats?: Array<"xlsx" | "docx" | "pdf" | "csv" | "json"> | undefined;
+  researchSources?: ResearchSource[] | undefined;
+  messages?: Array<{ sender: string; timestamp?: string | undefined; text: string }> | undefined;
+  snapshot?: PageSnapshot | null | undefined;
+  maxConcurrency?: number | undefined;
+  requiresSendApproval?: boolean | undefined;
+  privacyMode?: boolean | undefined;
+  onCheckpoint?: CheckpointHookFn | undefined;
+}
+
+export interface ResumeAgentDagRunInput {
+  userId: string;
+  existingRunState: AgentDagRunState;
+  savedInputs?: Partial<OrchestrateAgentDagInput> | null | undefined;
+  onCheckpoint?: CheckpointHookFn | undefined;
+}
+
+/**
+ * Routes objective planning, brain classification, isolated session state,
+ * specialist selection, and parallel DAG execution through the Unified Orchestrator.
+ */
+export async function orchestrateAgentDagRun(
+  input: OrchestrateAgentDagInput,
+): Promise<AgentDagRunState> {
+  const decision = decideExecutionPath(input.objective, {
+    snapshot: input.snapshot ?? null,
+    hasSpreadsheet: Boolean(input.rows?.length || /\.(xlsx|csv)$/i.test(input.fileName || "")),
+    hasComparison: Boolean(input.comparisonRows?.length || input.comparisonFileName),
+    hasResearch: Boolean(input.researchSources?.length),
+    hasUploadedDoc: Boolean(input.fileName || input.uploadedBufferBase64),
+  });
+
+  const sessionMap = getSessionMap();
+  const sessionCtx = createTaskSessionContext({
+    userId: input.userId,
+    activeWebpage: input.snapshot
+      ? {
+          url: input.snapshot.url,
+          origin: input.snapshot.origin,
+          title: input.snapshot.title,
+          capturedAt: input.snapshot.capturedAt,
+        }
+      : null,
+  });
+  sessionCtx.executionHistory.push({
+    timestamp: new Date().toISOString(),
+    agentId: decision.agentsAssigned[0] || "planning",
+    action: `orchestrate_agent_dag:${decision.brainIntent}`,
+    outcome: "ok",
+    detail: decision.reason,
+  });
+  sessionMap.set(sessionCtx.sessionId, sessionCtx);
+
+  const selectedAgents = selectAgentsForObjective(input.objective, {
+    hasFiles: Boolean(input.fileName || input.uploadedBufferBase64),
+    hasSpreadsheet: Boolean(input.rows?.length || /\.(xlsx|csv)$/i.test(input.fileName || "")),
+    hasComparisonFiles: Boolean(input.comparisonRows?.length || input.comparisonFileName),
+    hasSnapshot: Boolean(input.snapshot),
+    hasResearchSources: Boolean(input.researchSources?.length),
+    hasCommunications: Boolean(input.messages?.length),
+  });
+
+  const subtasks = buildObjectiveDagPlan({
+    runId: input.runId,
+    objective: input.objective,
+    selectedAgents,
+    fileName: input.fileName,
+    comparisonFileName: input.comparisonFileName,
+    requiresSendApproval: input.requiresSendApproval,
+    outputFormats: input.outputFormats?.filter(
+      (f): f is "xlsx" | "docx" | "pdf" => f === "xlsx" || f === "docx" || f === "pdf",
+    ),
+  });
+
+  const runner = createSpecializedSubtaskRunner({
+    userId: input.userId,
+    objective: input.objective,
+    snapshot: input.snapshot ?? null,
+    rows: input.rows,
+    comparisonRows: input.comparisonRows,
+    fileName: input.fileName,
+    comparisonFileName: input.comparisonFileName,
+    uploadedBufferBase64: input.uploadedBufferBase64,
+    keyField: input.keyField,
+    compareFields: input.compareFields,
+    researchSources: input.researchSources,
+    messages: input.messages,
+    outputFormats: input.outputFormats,
+    privacyMode: input.privacyMode,
+  });
+
+  try {
+    const run = await executeAgentDag({
+      runId: input.runId,
+      userId: input.userId,
+      objective: input.objective,
+      subtasks,
+      runner,
+      maxConcurrency: input.maxConcurrency ?? 4,
+      onCheckpoint: input.onCheckpoint,
+    });
+    recordCostTelemetry(sessionCtx, {
+      tokens: Math.max(40, subtasks.length * 45),
+      path: "multi_agent_path",
+      costUsd: Number((subtasks.length * 0.00005).toFixed(6)),
+    });
+    sessionMap.set(sessionCtx.sessionId, sessionCtx);
+    return run;
+  } catch (err) {
+    reportExecutionError(
+      {
+        component: "task_orchestration",
+        error: err,
+        agentId: "planning",
+        taskId: input.runId,
+        currentOperation: "orchestrate_agent_dag",
+        pageUrl: input.snapshot?.url,
+      },
+      sessionCtx,
+    );
+    throw err;
+  }
+}
+
+/**
+ * Resumes, retries, or approves an existing DAG run through the Unified Orchestrator
+ * with full restored objective inputs (rows, snapshot, researchSources, messages, outputFormats, etc.).
+ */
+export async function resumeOrchestratedAgentDagRun(
+  input: ResumeAgentDagRunInput,
+): Promise<AgentDagRunState> {
+  const existing = input.existingRunState;
+  const saved = input.savedInputs ?? {};
+  const runner = createSpecializedSubtaskRunner({
+    userId: input.userId,
+    objective: existing.objective,
+    snapshot: (saved.snapshot as PageSnapshot | null | undefined) ?? null,
+    rows: saved.rows,
+    comparisonRows: saved.comparisonRows,
+    fileName: saved.fileName,
+    comparisonFileName: saved.comparisonFileName,
+    uploadedBufferBase64: saved.uploadedBufferBase64,
+    keyField: saved.keyField,
+    compareFields: saved.compareFields,
+    researchSources: saved.researchSources,
+    messages: saved.messages,
+    outputFormats: saved.outputFormats,
+    privacyMode: saved.privacyMode,
+  });
+
+  try {
+    return await executeAgentDag({
+      runId: existing.runId,
+      userId: input.userId,
+      objective: existing.objective,
+      subtasks: existing.subtasks,
+      runner,
+      maxConcurrency: saved.maxConcurrency ?? 4,
+      existingRunState: existing,
+      onCheckpoint: input.onCheckpoint,
+    });
+  } catch (err) {
+    reportExecutionError({
+      component: "task_orchestration",
+      error: err,
+      agentId: "planning",
+      taskId: existing.runId,
+      currentOperation: "resume_orchestrated_agent_dag",
+      pageUrl: (saved.snapshot as PageSnapshot | null | undefined)?.url,
+    });
+    throw err;
+  }
 }

@@ -194,7 +194,8 @@ export interface MultiActionStep {
   value?: string;
   skipIfUrlPattern?: string;
   statusFilter?: string;
-  status: "pending" | "running" | "completed" | "failed" | "skipped" | "awaiting_approval";
+  status:
+    "pending" | "running" | "completed" | "unverified" | "failed" | "skipped" | "awaiting_approval";
   isConsequential?: boolean;
   requiresApproval?: boolean;
   approvalPrompt?: string;
@@ -227,7 +228,14 @@ export interface MultiActionTaskPlan {
   currentStepIndex: number;
   totalSteps: number;
   status:
-    "pending" | "running" | "paused" | "completed" | "failed" | "cancelled" | "awaiting_approval";
+    | "pending"
+    | "running"
+    | "paused"
+    | "completed"
+    | "unverified"
+    | "failed"
+    | "cancelled"
+    | "awaiting_approval";
   extractedData: Array<Record<string, unknown> | string> | Record<string, unknown>;
   createdAt: string;
   updatedAt: string;

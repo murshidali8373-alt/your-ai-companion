@@ -33,6 +33,7 @@ export type TaskLifecycleStage =
   | "acting"
   | "verifying"
   | "completed"
+  | "unverified"
   | "failed";
 
 export interface TaskLifecycleStep {
@@ -224,7 +225,17 @@ export async function executePlanStep(
     const postCheck = verifyActionResult(action, plan.snapshot);
     verifyingPlan.verificationReport = postCheck.detail;
 
-    // 5. Complete step
+    // 5. Complete or mark unverified based on verification check
+    if (!postCheck.verified) {
+      const unverified = advanceTaskStage(
+        verifyingPlan,
+        "unverified",
+        `Action executed but could not verify outcome: ${postCheck.detail}`,
+      );
+      unverified.currentActionIndex = plan.currentActionIndex + 1;
+      return unverified;
+    }
+
     const completed = advanceTaskStage(
       verifyingPlan,
       "completed",
@@ -261,6 +272,7 @@ export async function executeNextPlanStep(
   plan: MultiActionTaskPlan,
   executor: (step: MultiActionStep) => Promise<{
     success: boolean;
+    verified?: boolean;
     result?: string;
     extractedData?: Record<string, unknown> | Array<Record<string, unknown>> | string[];
     error?: string;
@@ -272,10 +284,13 @@ export async function executeNextPlanStep(
   }
 
   if (plan.currentStepIndex >= plan.steps.length) {
+    const hasUnverified = plan.steps.some(
+      (s) => s.status === "unverified" || (s.status === "completed" && s.verified === false),
+    );
     return {
       ...plan,
-      status: "completed",
-      completedAt: now,
+      status: hasUnverified ? "unverified" : "completed",
+      completedAt: hasUnverified ? undefined : now,
       updatedAt: now,
     };
   }
@@ -315,11 +330,16 @@ export async function executeNextPlanStep(
     const res = await executor(step);
     const completedSteps = [...runningPlan.steps];
     if (res.success) {
+      const stepVerified = res.verified !== false;
       completedSteps[plan.currentStepIndex] = {
         ...step,
-        status: "completed",
-        verified: true,
-        result: res.result || "Step completed and verified",
+        status: stepVerified ? "completed" : "unverified",
+        verified: stepVerified,
+        result:
+          res.result ||
+          (stepVerified
+            ? "Step completed and verified"
+            : "Action executed but verification did not pass"),
         extractedData: res.extractedData,
       };
 
@@ -346,14 +366,18 @@ export async function executeNextPlanStep(
 
       const nextIndex = plan.currentStepIndex + 1;
       const isAllDone = nextIndex >= plan.steps.length;
+      const hasUnverified = completedSteps.some(
+        (s) => s.status === "unverified" || (s.status === "completed" && s.verified === false),
+      );
+      const finalStatus = isAllDone ? (hasUnverified ? "unverified" : "completed") : "pending";
 
       return {
         ...runningPlan,
         currentStepIndex: nextIndex,
         steps: completedSteps,
         extractedData: updatedExtractedData,
-        status: isAllDone ? "completed" : "pending",
-        completedAt: isAllDone ? now : undefined,
+        status: finalStatus,
+        completedAt: finalStatus === "completed" ? now : undefined,
         updatedAt: now,
       };
     } else {
@@ -416,12 +440,16 @@ export function skipCurrentPlanStep(plan: MultiActionTaskPlan): MultiActionTaskP
   };
   const nextIndex = plan.currentStepIndex + 1;
   const isDone = nextIndex >= plan.steps.length;
+  const hasUnverified = updatedSteps.some(
+    (s) => s.status === "unverified" || (s.status === "completed" && s.verified === false),
+  );
+  const doneStatus = isDone ? (hasUnverified ? "unverified" : "completed") : "pending";
   return {
     ...plan,
     currentStepIndex: nextIndex,
     steps: updatedSteps,
-    status: isDone ? "completed" : "pending",
-    completedAt: isDone ? now : undefined,
+    status: doneStatus,
+    completedAt: doneStatus === "completed" ? now : undefined,
     pendingApprovalStepId: undefined,
     updatedAt: now,
   };

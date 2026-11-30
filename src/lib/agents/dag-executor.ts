@@ -1,5 +1,8 @@
 /**
- * Parallel Multi-Agent DAG Execution Engine (Phase 3).
+ * Unified Parallel Multi-Agent DAG Execution Engine (Phase 3)
+ *
+ * Single canonical DAG executor serving both AgentDagRunState runs (`executeAgentDag`)
+ * and TaskSessionContext/TaskNode runs (`executeTaskDag`) on one shared wave scheduler.
  *
  * Features:
  * - Topological validation & strict cycle rejection (Kahn's algorithm)
@@ -7,19 +10,36 @@
  * - Exclusive tab & file lock enforcement so concurrent agents never collide
  * - Priority ordering across ready subtasks
  * - Pause, resume, cancel, bounded retry, and human-approval gates
+ * - Verification-honesty gating: tasks/steps never become "completed" if verification fails ("unverified")
  * - Failure isolation preserving partial results from healthy branches
  * - Dynamic replanning hook on failure & checkpoint persistence
  */
 
+import {
+  getExecutableParallelSubtasks,
+  syncSessionSubtaskBuckets,
+  validateTaskGraphDependencies,
+  type Subtask,
+  type TaskNode,
+  type TaskSessionContext,
+} from "@/shared/task-context";
+import {
+  createTaskCheckpoint,
+  recordStepCheckpoint,
+  type TaskCheckpoint,
+} from "@/shared/task-checkpoint";
+import { executeSpecializedAgent } from "./agents-registry";
 import type {
-  AgentArtifact,
   AgentDagRunState,
+  AgentExecutionResult,
+  AgentRuntimeEnv,
   AgentSubtaskResult,
   AgentSubtaskSpec,
-  AgentVerificationCheck,
   DagCheckpointSnapshot,
   Phase3AgentId,
 } from "./types";
+import { planDeterministicRecovery, sanitizeDiagnosticReport } from "@/shared/self-healing";
+import { startTelemetrySpan } from "@/lib/telemetry/observability.server";
 
 export interface DagExecutionLocks {
   tabs: Map<string, string>;
@@ -50,6 +70,30 @@ export type ReplanHookFn = (
 ) => Promise<AgentSubtaskSpec[] | null>;
 
 export type CheckpointHookFn = (runState: AgentDagRunState) => Promise<void> | void;
+
+export interface DagExecutionOptions {
+  maxConcurrency?: number | undefined;
+  enableDynamicReplanning?: boolean | undefined;
+  onCheckpoint?: ((checkpoint: TaskCheckpoint) => void) | undefined;
+  onSubtaskComplete?: ((subtask: Subtask, result: AgentExecutionResult) => void) | undefined;
+  customExecutor?:
+    ((subtask: Subtask, env: AgentRuntimeEnv) => Promise<AgentExecutionResult>) | undefined;
+}
+
+export interface DagExecutionSummary {
+  taskNode: TaskNode;
+  checkpoint: TaskCheckpoint;
+  parallelWaves: number;
+  maxObservedConcurrency: number;
+  completedIds: string[];
+  unverifiedIds: string[];
+  failedIds: string[];
+  awaitingApprovalIds: string[];
+  cancelledIds: string[];
+  replannedSubtasks: string[];
+  agentResults: Record<string, AgentExecutionResult>;
+  cycleError?: string | undefined;
+}
 
 export function validateAgentDag(subtasks: AgentSubtaskSpec[]): {
   valid: boolean;
@@ -124,6 +168,7 @@ function captureCheckpoint(runState: AgentDagRunState): DagCheckpointSnapshot {
         ok: st.output.ok,
         summary: st.output.summary,
         provenance: st.output.provenance,
+        verified: st.output.verified,
       };
     }
   }
@@ -143,26 +188,97 @@ function captureCheckpoint(runState: AgentDagRunState): DagCheckpointSnapshot {
   };
 }
 
-function tryAcquireLocks(locks: DagExecutionLocks, st: AgentSubtaskSpec): boolean {
-  const tabKey =
-    st.tabOwnership !== undefined && st.tabOwnership !== null ? String(st.tabOwnership) : null;
-  const fileKey = st.fileOwnership || null;
+function tryAcquireResourceLock(
+  locks: DagExecutionLocks,
+  ownerId: string,
+  tabOwnership: number | string | null | undefined,
+  fileOwnership: string | null | undefined,
+): boolean {
+  const tabKey = tabOwnership !== undefined && tabOwnership !== null ? String(tabOwnership) : null;
+  const fileKey = fileOwnership || null;
 
-  if (tabKey && locks.tabs.has(tabKey) && locks.tabs.get(tabKey) !== st.id) return false;
-  if (fileKey && locks.files.has(fileKey) && locks.files.get(fileKey) !== st.id) return false;
+  if (tabKey && locks.tabs.has(tabKey) && locks.tabs.get(tabKey) !== ownerId) return false;
+  if (fileKey && locks.files.has(fileKey) && locks.files.get(fileKey) !== ownerId) return false;
 
-  if (tabKey) locks.tabs.set(tabKey, st.id);
-  if (fileKey) locks.files.set(fileKey, st.id);
+  if (tabKey) locks.tabs.set(tabKey, ownerId);
+  if (fileKey) locks.files.set(fileKey, ownerId);
   return true;
 }
 
-function releaseLocks(locks: DagExecutionLocks, subtaskId: string): void {
+function releaseResourceLocks(locks: DagExecutionLocks, ownerId: string): void {
   for (const [k, owner] of locks.tabs.entries()) {
-    if (owner === subtaskId) locks.tabs.delete(k);
+    if (owner === ownerId) locks.tabs.delete(k);
   }
   for (const [k, owner] of locks.files.entries()) {
-    if (owner === subtaskId) locks.files.delete(k);
+    if (owner === ownerId) locks.files.delete(k);
   }
+}
+
+interface SharedWaveRunnerConfig<T> {
+  maxConcurrency: number;
+  maxIterations: number;
+  locks: DagExecutionLocks;
+  isCancelled: () => boolean;
+  isPaused: () => boolean;
+  onCancelled: () => Promise<void> | void;
+  onPaused: () => Promise<void> | void;
+  selectReadyBatch: (locks: DagExecutionLocks, maxConcurrency: number) => T[];
+  onNoReadyBatch: () => Promise<void> | void;
+  getId: (item: T) => string;
+  runItem: (item: T) => Promise<void>;
+  onAfterWave: () => Promise<void> | void;
+}
+
+async function runDagWaves<T>(cfg: SharedWaveRunnerConfig<T>): Promise<{
+  parallelWaves: number;
+  maxObservedConcurrency: number;
+}> {
+  let parallelWaves = 0;
+  let maxObservedConcurrency = 0;
+
+  for (let pass = 0; pass < cfg.maxIterations; pass++) {
+    if (cfg.isCancelled()) {
+      await cfg.onCancelled();
+      break;
+    }
+
+    if (cfg.isPaused()) {
+      await cfg.onPaused();
+      break;
+    }
+
+    const readyBatch = cfg.selectReadyBatch(cfg.locks, cfg.maxConcurrency);
+    if (readyBatch.length === 0) {
+      await cfg.onNoReadyBatch();
+      break;
+    }
+
+    parallelWaves += 1;
+    maxObservedConcurrency = Math.max(maxObservedConcurrency, readyBatch.length);
+
+    await Promise.all(
+      readyBatch.map(async (item) => {
+        try {
+          await cfg.runItem(item);
+        } finally {
+          releaseResourceLocks(cfg.locks, cfg.getId(item));
+        }
+      }),
+    );
+
+    await cfg.onAfterWave();
+
+    if (cfg.isCancelled()) {
+      await cfg.onCancelled();
+      break;
+    }
+    if (cfg.isPaused()) {
+      await cfg.onPaused();
+      break;
+    }
+  }
+
+  return { parallelWaves, maxObservedConcurrency };
 }
 
 const CONTROLLERS_KEY = "__aiBuddyDagControllersV1";
@@ -192,6 +308,14 @@ export function isDagRunActive(runId: string): boolean {
   return getActiveRunsRegistry().has(runId);
 }
 
+function hasUnverifiedOutcome(runState: AgentDagRunState): boolean {
+  const hasUnverifiedSubtask = runState.subtasks.some(
+    (s) => s.status === "unverified" || s.output?.verified === false,
+  );
+  const hasFailedVerificationCheck = runState.verifications.some((v) => !v.passed);
+  return hasUnverifiedSubtask || hasFailedVerificationCheck;
+}
+
 export function skipDagSubtask(
   runState: AgentDagRunState,
   subtaskId: string,
@@ -217,6 +341,7 @@ export function skipDagSubtask(
     (s) =>
       s.dependencies.includes(subtaskId) &&
       s.status !== "completed" &&
+      s.status !== "unverified" &&
       s.status !== "skipped" &&
       s.status !== "cancelled",
   );
@@ -245,9 +370,16 @@ export function skipDagSubtask(
 
   if (!hasRemaining) {
     const hasFailed = runState.subtasks.some((s) => s.status === "failed");
-    const hasCompleted = runState.subtasks.some((s) => s.status === "completed");
-    runState.status = hasFailed ? (hasCompleted ? "partially_completed" : "failed") : "completed";
-    if (runState.status === "completed") {
+    const hasCompleted = runState.subtasks.some(
+      (s) => s.status === "completed" || s.status === "unverified",
+    );
+    if (hasFailed) {
+      runState.status = hasCompleted ? "partially_completed" : "failed";
+    } else if (hasUnverifiedOutcome(runState)) {
+      runState.status = "unverified";
+      runState.completedAt = undefined;
+    } else {
+      runState.status = "completed";
       runState.completedAt = new Date().toISOString();
     }
     return { ok: true, completedRun: true };
@@ -347,6 +479,7 @@ export async function executeAgentDag(params: {
   maxConcurrency?: number | undefined;
   retryDelayMs?: number | undefined;
   allowReplan?: boolean | undefined;
+  requireVerification?: boolean | undefined;
   onReplan?: ReplanHookFn | undefined;
   onCheckpoint?: CheckpointHookFn | undefined;
   existingRunState?: AgentDagRunState | undefined;
@@ -386,200 +519,202 @@ export async function executeAgentDag(params: {
   const activeRuns = getActiveRunsRegistry();
   activeRuns.add(runState.runId);
   const locks: DagExecutionLocks = { tabs: new Map(), files: new Map() };
-  const maxIterations = runState.subtasks.length * 4 + 8;
+  let blockedForApproval = false;
 
   try {
-    for (let pass = 0; pass < maxIterations; pass++) {
-      if (controller.isCancelled()) {
+    await runDagWaves<AgentSubtaskSpec>({
+      maxConcurrency,
+      maxIterations: runState.subtasks.length * 4 + 8,
+      locks,
+      isCancelled: () => controller.isCancelled(),
+      isPaused: () => controller.isPaused(),
+      onCancelled: () => {
         runState.status = "cancelled";
-        break;
-      }
-
-      if (controller.isPaused()) {
+      },
+      onPaused: async () => {
         runState.status = "paused";
         runState.checkpoints.unshift(captureCheckpoint(runState));
         runState.checkpoints = runState.checkpoints.slice(0, 12);
         await params.onCheckpoint?.(runState);
-        break;
-      }
+      },
+      selectReadyBatch: (waveLocks, waveMax) => {
+        blockedForApproval = false;
+        const doneIds = new Set(
+          runState.subtasks
+            .filter(
+              (s) =>
+                s.status === "completed" || s.status === "unverified" || s.status === "skipped",
+            )
+            .map((s) => s.id),
+        );
+        const failedIds = new Set(
+          runState.subtasks
+            .filter((s) => s.status === "failed" || s.status === "cancelled")
+            .map((s) => s.id),
+        );
 
-      const doneIds = new Set(
-        runState.subtasks
-          .filter((s) => s.status === "completed" || s.status === "skipped")
-          .map((s) => s.id),
-      );
-      const failedIds = new Set(
-        runState.subtasks
-          .filter((s) => s.status === "failed" || s.status === "cancelled")
-          .map((s) => s.id),
-      );
-
-      // Isolate downstream nodes whose required dependency permanently failed/cancelled
-      for (const st of runState.subtasks) {
-        if (st.status === "pending" || st.status === "ready") {
-          if (st.dependencies.some((d) => failedIds.has(d))) {
-            st.status = "skipped";
-            st.error = "Skipped because an upstream dependency did not succeed.";
+        // Isolate downstream nodes whose required dependency permanently failed/cancelled
+        for (const st of runState.subtasks) {
+          if (st.status === "pending" || st.status === "ready") {
+            if (st.dependencies.some((d) => failedIds.has(d))) {
+              st.status = "skipped";
+              st.error = "Skipped because an upstream dependency did not succeed.";
+            }
           }
         }
-      }
 
-      // Check approval gates before queuing ready batch
-      let blockedForApproval = false;
-      const readyBatch: AgentSubtaskSpec[] = [];
+        const readyBatch: AgentSubtaskSpec[] = [];
+        const candidates = runState.subtasks
+          .filter((s) => s.status === "pending" || s.status === "ready")
+          .sort((a, b) => b.priority - a.priority);
 
-      const candidates = runState.subtasks
-        .filter((s) => s.status === "pending" || s.status === "ready")
-        .sort((a, b) => b.priority - a.priority);
+        for (const st of candidates) {
+          if (!st.dependencies.every((d) => doneIds.has(d))) continue;
 
-      for (const st of candidates) {
-        if (!st.dependencies.every((d) => doneIds.has(d))) continue;
+          if (st.requiresApproval && !st.approved) {
+            st.status = "awaiting_approval";
+            blockedForApproval = true;
+            continue;
+          }
 
-        if (st.requiresApproval && !st.approved) {
-          st.status = "awaiting_approval";
-          blockedForApproval = true;
-          continue;
+          if (readyBatch.length >= waveMax) break;
+          if (!tryAcquireResourceLock(waveLocks, st.id, st.tabOwnership, st.fileOwnership))
+            continue;
+
+          st.status = "running";
+          st.startedAt = new Date().toISOString();
+          readyBatch.push(st);
         }
 
-        if (readyBatch.length >= maxConcurrency) break;
-        if (!tryAcquireLocks(locks, st)) continue;
-
-        st.status = "running";
-        st.startedAt = new Date().toISOString();
-        readyBatch.push(st);
-      }
-
-      if (readyBatch.length === 0) {
+        return readyBatch;
+      },
+      onNoReadyBatch: async () => {
         if (blockedForApproval || runState.subtasks.some((s) => s.status === "awaiting_approval")) {
           runState.status = "awaiting_approval";
           runState.checkpoints.unshift(captureCheckpoint(runState));
           runState.checkpoints = runState.checkpoints.slice(0, 12);
           await params.onCheckpoint?.(runState);
         }
-        break;
-      }
+      },
+      getId: (st) => st.id,
+      runItem: async (st) => {
+        const startMs = Date.now();
+        let attempt = 0;
+        let lastErr: unknown = null;
 
-      // Execute independent subtasks truly concurrently
-      await Promise.all(
-        readyBatch.map(async (st) => {
-          const startMs = Date.now();
-          let attempt = 0;
-          let lastErr: unknown = null;
+        while (attempt <= st.retryLimit) {
+          if (controller.isCancelled()) {
+            st.status = "cancelled";
+            return;
+          }
+          try {
+            const result = await params.runner(st, runState);
+            st.output = result;
 
-          while (attempt <= st.retryLimit) {
             if (controller.isCancelled()) {
-              st.status = "cancelled";
-              releaseLocks(locks, st.id);
+              const stepUnverified =
+                result.verified === false || Boolean(result.verifications?.some((v) => !v.passed));
+              st.status = result.ok ? (stepUnverified ? "unverified" : "completed") : "cancelled";
+              st.completedAt = new Date().toISOString();
+              st.durationMs = Date.now() - startMs;
+              runState.unconfirmedStopNote =
+                "Stop requested while this step was in flight; side-effects already dispatched cannot be automatically rolled back.";
               return;
             }
-            try {
-              const result = await params.runner(st, runState);
-              st.output = result;
 
-              if (controller.isCancelled()) {
-                st.status = result.ok ? "completed" : "cancelled";
-                st.completedAt = new Date().toISOString();
-                st.durationMs = Date.now() - startMs;
-                runState.unconfirmedStopNote =
-                  "Stop requested while this step was in flight; side-effects already dispatched cannot be automatically rolled back.";
-                releaseLocks(locks, st.id);
-                return;
-              }
+            if (result.requiresApproval && !st.approved) {
+              st.status = "awaiting_approval";
+              st.requiresApproval = true;
+              return;
+            }
 
-              if (result.requiresApproval && !st.approved) {
-                st.status = "awaiting_approval";
-                st.requiresApproval = true;
-                releaseLocks(locks, st.id);
-                return;
-              }
-
-              if (result.ok) {
-                st.status = "completed";
-                st.completedAt = new Date().toISOString();
-                st.durationMs = Date.now() - startMs;
-                if (result.artifacts?.length) {
-                  for (const art of result.artifacts) {
-                    if (!runState.artifacts.some((a) => a.id === art.id)) {
-                      runState.artifacts.push(art);
-                    }
+            if (result.ok) {
+              const stepUnverified =
+                result.verified === false || Boolean(result.verifications?.some((v) => !v.passed));
+              st.status = stepUnverified ? "unverified" : "completed";
+              st.completedAt = new Date().toISOString();
+              st.durationMs = Date.now() - startMs;
+              if (result.artifacts?.length) {
+                for (const art of result.artifacts) {
+                  if (!runState.artifacts.some((a) => a.id === art.id)) {
+                    runState.artifacts.push(art);
                   }
                 }
-                if (result.verifications?.length) {
-                  runState.verifications.push(...result.verifications);
-                }
-                releaseLocks(locks, st.id);
-                return;
               }
-
-              lastErr = new Error(result.summary || "Agent subtask returned unsuccessful result.");
-            } catch (err) {
-              lastErr = err;
-            }
-
-            if (controller.isCancelled()) {
-              st.status = "cancelled";
-              runState.unconfirmedStopNote =
-                "Stop requested while this step was in flight; any external work started before stop cannot be undone automatically.";
-              releaseLocks(locks, st.id);
+              if (result.verifications?.length) {
+                runState.verifications.push(...result.verifications);
+              }
               return;
             }
 
-            attempt += 1;
-            st.retryCount = attempt;
-            if (attempt <= st.retryLimit && retryDelayMs > 0) {
-              await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
+            if (result.verifications?.length) {
+              runState.verifications.push(...result.verifications);
             }
+            lastErr = new Error(result.summary || "Agent subtask returned unsuccessful result.");
+          } catch (err) {
+            lastErr = err;
           }
 
-          // Exhausted retries — mark failed safely without crashing sibling branches
-          st.status = "failed";
-          st.completedAt = new Date().toISOString();
-          st.durationMs = Date.now() - startMs;
-          st.error =
-            lastErr instanceof Error ? lastErr.message : String(lastErr || "Subtask failed.");
-          releaseLocks(locks, st.id);
+          if (controller.isCancelled()) {
+            st.status = "cancelled";
+            runState.unconfirmedStopNote =
+              "Stop requested while this step was in flight; any external work started before stop cannot be undone automatically.";
+            return;
+          }
 
-          if (params.allowReplan && params.onReplan && runState.replanCount < 2) {
-            try {
-              const replacementNodes = await params.onReplan(st, runState);
-              if (replacementNodes && replacementNodes.length > 0) {
-                const candidateGraph = [...runState.subtasks, ...replacementNodes];
-                const check = validateAgentDag(candidateGraph);
-                if (check.valid) {
-                  runState.subtasks.push(...replacementNodes);
-                  runState.replanCount += 1;
-                }
+          attempt += 1;
+          st.retryCount = attempt;
+          if (attempt <= st.retryLimit && retryDelayMs > 0) {
+            await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
+          }
+        }
+
+        // Exhausted retries — mark failed safely without crashing sibling branches
+        st.status = "failed";
+        st.completedAt = new Date().toISOString();
+        st.durationMs = Date.now() - startMs;
+        st.error =
+          lastErr instanceof Error ? lastErr.message : String(lastErr || "Subtask failed.");
+
+        if (params.allowReplan && params.onReplan && runState.replanCount < 2) {
+          try {
+            const replacementNodes = await params.onReplan(st, runState);
+            if (replacementNodes && replacementNodes.length > 0) {
+              const candidateGraph = [...runState.subtasks, ...replacementNodes];
+              const check = validateAgentDag(candidateGraph);
+              if (check.valid) {
+                runState.subtasks.push(...replacementNodes);
+                runState.replanCount += 1;
               }
-            } catch {
-              // Replanning failure stays contained
             }
+          } catch {
+            // Replanning failure stays contained
           }
-        }),
-      );
+        }
+      },
+      onAfterWave: async () => {
+        runState.updatedAt = new Date().toISOString();
+        runState.checkpoints.unshift(captureCheckpoint(runState));
+        runState.checkpoints = runState.checkpoints.slice(0, 12);
+        await params.onCheckpoint?.(runState);
+      },
+    });
 
-      runState.updatedAt = new Date().toISOString();
-      runState.checkpoints.unshift(captureCheckpoint(runState));
-      runState.checkpoints = runState.checkpoints.slice(0, 12);
-      await params.onCheckpoint?.(runState);
-
-      if (controller.isCancelled()) {
-        runState.status = "cancelled";
-        break;
-      }
-      if (controller.isPaused()) {
-        runState.status = "paused";
-        break;
-      }
-    }
-
-    // Final status reconciliation
+    // Final status reconciliation: never mark completed unless verification checks passed
     if (runState.status !== "cancelled" && runState.status !== "paused") {
       const hasAwaiting = runState.subtasks.some((s) => s.status === "awaiting_approval");
       const hasFailed = runState.subtasks.some((s) => s.status === "failed");
-      const hasCompleted = runState.subtasks.some((s) => s.status === "completed");
+      const hasCompleted = runState.subtasks.some(
+        (s) => s.status === "completed" || s.status === "unverified",
+      );
       const hasPending = runState.subtasks.some(
         (s) => s.status === "pending" || s.status === "ready" || s.status === "running",
       );
+      const unverifiedByRequireFlag =
+        Boolean(params.requireVerification) &&
+        !runState.verifications.some((v) => v.passed) &&
+        !runState.subtasks.some((s) => s.agentId === "verification" && s.status === "completed");
+      const hasUnverified = hasUnverifiedOutcome(runState) || unverifiedByRequireFlag;
 
       if (hasAwaiting) {
         runState.status = "awaiting_approval";
@@ -587,6 +722,9 @@ export async function executeAgentDag(params: {
         runState.status = hasCompleted ? "partially_completed" : "failed";
       } else if (hasPending) {
         runState.status = "partially_completed";
+      } else if (hasUnverified) {
+        runState.status = "unverified";
+        runState.completedAt = undefined;
       } else {
         runState.status = "completed";
         runState.completedAt = new Date().toISOString();
@@ -594,8 +732,11 @@ export async function executeAgentDag(params: {
     }
 
     const completedSummaries = runState.subtasks
-      .filter((s) => s.status === "completed" && s.output?.summary)
-      .map((s) => `• ${s.title}: ${s.output!.summary}`);
+      .filter((s) => (s.status === "completed" || s.status === "unverified") && s.output?.summary)
+      .map(
+        (s) =>
+          `• ${s.title}${s.status === "unverified" ? " [unverified]" : ""}: ${s.output!.summary}`,
+      );
 
     runState.finalSummary =
       completedSummaries.length > 0
@@ -608,4 +749,352 @@ export async function executeAgentDag(params: {
   } finally {
     activeRuns.delete(runState.runId);
   }
+}
+
+/**
+ * Executes a validated TaskNode DAG on the shared TaskSessionContext.
+ * Independent ready subtasks run concurrently via the same shared wave scheduler;
+ * dependent subtasks wait until upstream dependencies finish, and unverified outputs
+ * transition the task to "unverified" rather than "completed".
+ */
+export async function executeTaskDag(
+  sessionCtx: TaskSessionContext,
+  taskNode: TaskNode,
+  env: AgentRuntimeEnv,
+  options: DagExecutionOptions = {},
+): Promise<DagExecutionSummary> {
+  const maxConcurrency = Math.max(1, Math.min(8, options.maxConcurrency ?? 3));
+  const executor = options.customExecutor ?? executeSpecializedAgent;
+  const agentResults: Record<string, AgentExecutionResult> = {};
+  const replannedSubtasks: string[] = [];
+
+  sessionCtx.currentTask = taskNode;
+
+  // 1. Validate DAG structure (Kahn's cycle check + missing dep check)
+  const validation = validateTaskGraphDependencies(taskNode.subtasks);
+  let checkpoint = createTaskCheckpoint({
+    taskId: taskNode.taskId,
+    title: taskNode.goal.slice(0, 80),
+    goal: taskNode.goal,
+    steps: taskNode.subtasks.map((s) => ({
+      id: s.taskId,
+      label: s.title,
+      actionType: s.capabilityId,
+    })),
+    pageUrl: env.snapshot?.url,
+    pageOrigin: env.snapshot?.origin,
+    buddySlug: env.buddySlug ?? undefined,
+  });
+
+  if (!validation.valid) {
+    taskNode.status = "failed";
+    taskNode.updatedAt = new Date().toISOString();
+    return {
+      taskNode,
+      checkpoint,
+      parallelWaves: 0,
+      maxObservedConcurrency: 0,
+      completedIds: [],
+      unverifiedIds: [],
+      failedIds: taskNode.subtasks.map((s) => s.taskId),
+      awaitingApprovalIds: [],
+      cancelledIds: [],
+      replannedSubtasks,
+      agentResults,
+      cycleError: validation.errors.join("; "),
+    };
+  }
+
+  const locks: DagExecutionLocks = {
+    tabs: new Map(Object.entries(sessionCtx.resourceLocks.tabs)),
+    files: new Map(Object.entries(sessionCtx.resourceLocks.files)),
+  };
+
+  const syncSessionLocks = () => {
+    sessionCtx.resourceLocks.tabs = Object.fromEntries(locks.tabs.entries());
+    sessionCtx.resourceLocks.files = Object.fromEntries(locks.files.entries());
+  };
+
+  const { parallelWaves, maxObservedConcurrency } = await runDagWaves<Subtask>({
+    maxConcurrency,
+    maxIterations: Math.max(4, taskNode.subtasks.length * 3 + 4),
+    locks,
+    isCancelled: () => Boolean(sessionCtx.cancelRequested || taskNode.status === "cancelled"),
+    isPaused: () => Boolean(sessionCtx.pauseRequested || taskNode.status === "paused"),
+    onCancelled: () => {
+      for (const st of taskNode.subtasks) {
+        if (st.status === "pending" || st.status === "ready") {
+          st.status = "cancelled";
+        }
+      }
+      taskNode.status = "cancelled";
+    },
+    onPaused: () => {
+      taskNode.status = "paused";
+      checkpoint.status = "paused";
+    },
+    selectReadyBatch: (waveLocks, waveMax) => {
+      // Check if any ready subtasks require approval before execution
+      for (const st of taskNode.subtasks) {
+        if (
+          (st.status === "pending" || st.status === "ready") &&
+          st.permissions.isConsequential &&
+          !st.permissions.approved
+        ) {
+          const depsDone = st.dependencies.every((d) => {
+            const dep = taskNode.subtasks.find((x) => x.taskId === d);
+            return (
+              dep &&
+              (dep.status === "completed" ||
+                dep.status === "unverified" ||
+                dep.status === "skipped")
+            );
+          });
+          if (depsDone) {
+            st.status = "awaiting_approval";
+            sessionCtx.approvalState.pendingSubtaskId = st.taskId;
+            sessionCtx.approvalState.prompt = `Approval required for "${st.title}" (${st.capabilityId}).`;
+          }
+        }
+      }
+
+      const readyAll = getExecutableParallelSubtasks(sessionCtx).sort(
+        (a, b) => (b.priority ?? 5) - (a.priority ?? 5),
+      );
+
+      const batch: Subtask[] = [];
+      for (const candidate of readyAll) {
+        if (batch.length >= waveMax) break;
+        if (
+          tryAcquireResourceLock(
+            waveLocks,
+            candidate.taskId,
+            candidate.tabOwnership,
+            candidate.fileOwnership,
+          )
+        ) {
+          candidate.status = "running";
+          candidate.startedAt = new Date().toISOString();
+          batch.push(candidate);
+        }
+      }
+      syncSessionLocks();
+      return batch;
+    },
+    onNoReadyBatch: () => {
+      // Nothing else ready to schedule in this wave
+    },
+    getId: (st) => st.taskId,
+    runItem: async (st) => {
+      const startMs = Date.now();
+      const span = startTelemetrySpan({
+        correlationId: taskNode.taskId,
+        type: "agent.execute",
+        userId: sessionCtx.userId ?? undefined,
+        detail: `${st.agentId}:${st.capabilityId} (${st.title})`,
+      });
+      let attempt = 0;
+      const maxAttempts = Math.max(1, (st.retryLimit ?? 1) + 1);
+      let finalRes: AgentExecutionResult | null = null;
+      let lastErrMsg = "";
+
+      while (attempt < maxAttempts) {
+        if (sessionCtx.cancelRequested) {
+          st.status = "cancelled";
+          break;
+        }
+        attempt += 1;
+        try {
+          const res = await executor(st, env);
+          finalRes = res;
+          if (res.ok) {
+            break;
+          }
+          lastErrMsg = res.error || res.summary;
+          if (res.requiresApproval) {
+            st.status = "awaiting_approval";
+            sessionCtx.approvalState.pendingSubtaskId = st.taskId;
+            sessionCtx.approvalState.prompt = res.approvalPrompt || res.summary;
+            break;
+          }
+          if (!res.recoverable || attempt >= maxAttempts) {
+            break;
+          }
+          st.retryCount += 1;
+        } catch (err) {
+          lastErrMsg = err instanceof Error ? err.message : String(err);
+          st.retryCount += 1;
+          if (attempt >= maxAttempts) break;
+        }
+      }
+
+      st.durationMs = Date.now() - startMs;
+
+      if (st.status === "cancelled" || st.status === "awaiting_approval") {
+        if (finalRes) agentResults[st.taskId] = finalRes;
+        return;
+      }
+
+      if (finalRes && finalRes.ok) {
+        const isVerified = finalRes.verified !== false;
+        st.status = isVerified ? "completed" : "unverified";
+        st.completedAt = new Date().toISOString();
+        st.output = finalRes.data ?? { summary: finalRes.summary };
+        st.verification = {
+          verified: isVerified,
+          strategy: `agent:${finalRes.agentId}`,
+          detail: finalRes.verificationDetail,
+        };
+        agentResults[st.taskId] = finalRes;
+
+        sessionCtx.executionHistory.push({
+          timestamp: st.completedAt,
+          agentId: st.agentId,
+          subtaskId: st.taskId,
+          action: st.capabilityId,
+          outcome: isVerified ? "ok" : "error",
+          detail: isVerified
+            ? finalRes.summary
+            : `[unverified] ${finalRes.summary} (${finalRes.verificationDetail})`,
+        });
+        checkpoint = recordStepCheckpoint(checkpoint, st.taskId, st.output);
+        span.finish("ok", finalRes.summary, {
+          agentId: st.agentId,
+          capabilityId: st.capabilityId,
+          verified: isVerified,
+        });
+        options.onSubtaskComplete?.(st, finalRes);
+      } else {
+        st.status = "failed";
+        const diag = sanitizeDiagnosticReport({
+          component: "agent_execution",
+          errorMessage: lastErrMsg || "Subtask execution failed",
+          taskId: st.taskId,
+          agentId: st.agentId,
+          capabilityId: st.capabilityId,
+        });
+        const recovery = planDeterministicRecovery(diag);
+        st.error = {
+          code: diag.attribution,
+          message: diag.errorMessage,
+          attribution: diag.attribution,
+          recoverable: recovery.canAutoExecute,
+          timestamp: diag.timestamp,
+          fingerprint: diag.fingerprint,
+        };
+        if (finalRes) agentResults[st.taskId] = finalRes;
+        sessionCtx.executionHistory.push({
+          timestamp: diag.timestamp,
+          agentId: st.agentId,
+          subtaskId: st.taskId,
+          action: st.capabilityId,
+          outcome: "error",
+          detail: diag.errorMessage,
+        });
+        span.finish("error", diag.errorMessage, {
+          agentId: st.agentId,
+          capabilityId: st.capabilityId,
+          failureCategory: diag.failureCategory,
+        });
+
+        // Optional dynamic replanning: append isolated self-healing/fallback subtask once
+        if (
+          options.enableDynamicReplanning &&
+          recovery.canAutoExecute &&
+          (taskNode.replannedCount ?? 0) < 2
+        ) {
+          taskNode.replannedCount = (taskNode.replannedCount ?? 0) + 1;
+          const healId = `${st.taskId}_replan_${taskNode.replannedCount}`;
+          taskNode.subtasks.push({
+            taskId: healId,
+            parentTaskId: taskNode.taskId,
+            title: `Recover & diagnose "${st.title}"`,
+            agentId: "self_healing",
+            capabilityId: "undo_reversible_action",
+            dependencies: [],
+            status: "pending",
+            priority: 8,
+            retryLimit: 0,
+            retryCount: 0,
+            permissions: {
+              requiredLevel: "observe",
+              isConsequential: false,
+              approved: true,
+            },
+          });
+          replannedSubtasks.push(healId);
+        }
+      }
+    },
+    onAfterWave: () => {
+      syncSessionLocks();
+      options.onCheckpoint?.(checkpoint);
+    },
+  });
+
+  syncSessionLocks();
+
+  // Isolate downstream dependents of failed subtasks without clobbering unrelated branches
+  const failedSet = new Set(
+    taskNode.subtasks.filter((s) => s.status === "failed").map((s) => s.taskId),
+  );
+  for (const st of taskNode.subtasks) {
+    if (st.status === "pending" && st.dependencies.some((d) => failedSet.has(d))) {
+      st.status = "skipped";
+      st.error = {
+        code: "upstream_failed",
+        message: "Skipped because an upstream dependency failed.",
+        recoverable: false,
+        timestamp: new Date().toISOString(),
+      };
+    }
+  }
+
+  syncSessionSubtaskBuckets(sessionCtx);
+
+  const completedIds = taskNode.subtasks
+    .filter((s) => s.status === "completed")
+    .map((s) => s.taskId);
+  const unverifiedIds = taskNode.subtasks
+    .filter((s) => s.status === "unverified")
+    .map((s) => s.taskId);
+  const failedIds = taskNode.subtasks.filter((s) => s.status === "failed").map((s) => s.taskId);
+  const awaitingApprovalIds = taskNode.subtasks
+    .filter((s) => s.status === "awaiting_approval")
+    .map((s) => s.taskId);
+  const cancelledIds = taskNode.subtasks
+    .filter((s) => s.status === "cancelled")
+    .map((s) => s.taskId);
+
+  if (taskNode.status !== "cancelled" && taskNode.status !== "paused") {
+    if (awaitingApprovalIds.length > 0) {
+      taskNode.status = "awaiting_approval";
+    } else if (failedIds.length > 0) {
+      taskNode.status =
+        completedIds.length > 0 || unverifiedIds.length > 0 ? "partially_completed" : "failed";
+    } else if (unverifiedIds.length > 0) {
+      taskNode.status = "unverified";
+    } else if (completedIds.length === taskNode.subtasks.length) {
+      taskNode.status = "completed";
+    } else {
+      taskNode.status = "planned";
+    }
+  }
+
+  taskNode.updatedAt = new Date().toISOString();
+  sessionCtx.checkpoints = [checkpoint, ...sessionCtx.checkpoints].slice(0, 10);
+
+  return {
+    taskNode,
+    checkpoint,
+    parallelWaves,
+    maxObservedConcurrency,
+    completedIds,
+    unverifiedIds,
+    failedIds,
+    awaitingApprovalIds,
+    cancelledIds,
+    replannedSubtasks,
+    agentResults,
+  };
 }

@@ -452,14 +452,32 @@ chrome.tabs.onActivated.addListener(async (activeInfo) => {
   }
 });
 
+const tabLastOriginPathMap = new Map();
+
+function getOriginPath(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl));
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return "";
+  }
+}
+
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" || changeInfo.url) {
+    const nextOriginPath = getOriginPath(tab?.url || changeInfo.url);
+    const prevOriginPath = tabLastOriginPathMap.get(tabId) || "";
+    const isSamePageUpdate = Boolean(
+      nextOriginPath && prevOriginPath && nextOriginPath === prevOriginPath && !changeInfo.url,
+    );
+    if (nextOriginPath) tabLastOriginPathMap.set(tabId, nextOriginPath);
     sendPanelNotification({
       type: "TAB_UPDATED",
       tabId,
       active: Boolean(tab?.active),
       url: tab?.url,
       title: tab?.title,
+      isSamePageUpdate,
     });
   }
 });
@@ -709,6 +727,25 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       safeReply({ ok: false, error: String(e?.message || e) }),
     );
     return true;
+  }
+  if (msg.type === "SPA_ROUTE_CHANGED") {
+    const senderTabId = sender?.tab?.id ?? null;
+    if (senderTabId && msg.url) {
+      const originPath = getOriginPath(msg.url);
+      if (originPath) tabLastOriginPathMap.set(senderTabId, originPath);
+    }
+    sendPanelNotification({
+      type: "TAB_UPDATED",
+      tabId: senderTabId,
+      active: sender?.tab?.active !== false,
+      url: msg.url,
+      title: msg.title || sender?.tab?.title,
+      isSpaUpdate: true,
+      samePageSpa: Boolean(msg.samePageSpa),
+      trigger: msg.trigger || "spa",
+    });
+    safeReply({ ok: true });
+    return false;
   }
   if (msg.type === "SMART_FILL_FORM") {
     smartFillForm(msg.fields, msg.options).then(safeReply, (e) =>
@@ -2824,6 +2861,30 @@ async function highlight(selector, title, description, options = {}) {
   if (needsScroll) {
     el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
   }
+  // Focus editable input fields cleanly without triggering clicks or value changes
+  try {
+    const ceAttr = el.getAttribute?.("contenteditable");
+    const roleAttr = String(el.getAttribute?.("role") || "").toLowerCase();
+    const isInputField =
+      !el.disabled &&
+      ((el.tagName === "INPUT" &&
+        !["hidden", "submit", "button", "reset", "image"].includes(
+          String(el.type || "").toLowerCase(),
+        )) ||
+        el.tagName === "TEXTAREA" ||
+        el.tagName === "SELECT" ||
+        Boolean(el.isContentEditable) ||
+        ceAttr === "" ||
+        ceAttr === "true" ||
+        ["textbox", "searchbox", "combobox"].includes(roleAttr));
+    if (isInputField && typeof el.focus === "function") {
+      try {
+        el.focus({ preventScroll: true });
+      } catch {
+        el.focus();
+      }
+    }
+  } catch {}
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
   const accentColor =
@@ -4118,7 +4179,7 @@ async function smartFillForm(fields, options = {}) {
           const curAfterExec = String(candidate.innerText || candidate.textContent || "")
             .replace(/\u200B/g, "")
             .trim();
-          if (!inserted || !curAfterExec.includes(strVal.trim())) {
+          if (!inserted || normalize(curAfterExec) !== normalize(strVal)) {
             try {
               candidate.dispatchEvent(
                 new InputEvent("beforeinput", {
@@ -4210,21 +4271,24 @@ async function smartFillForm(fields, options = {}) {
         } else if (candidate.tagName === "SELECT") {
           const selText = candidate.options?.[candidate.selectedIndex]?.text || "";
           actualReadback = selText || candidate.value || "";
+          const normExp = normalize(strVal);
+          const normSelVal = normalize(candidate.value || "");
+          const normSelTxt = normalize(selText);
           verified =
             Boolean(candidate.value) &&
-            (normalize(candidate.value) === normalize(strVal) ||
-              normalize(selText).includes(normalize(strVal)) ||
-              candidate.value === strVal);
+            (candidate.value === strVal ||
+              (normExp.length > 0 && (normSelVal === normExp || normSelTxt === normExp)));
         } else if (
           candidate.getAttribute?.("role") === "combobox" ||
           candidate.getAttribute?.("role") === "listbox"
         ) {
           const comboVal = candidate.value || candidate.innerText || candidate.textContent || "";
           actualReadback = comboVal;
+          const normCombo = normalize(comboVal);
+          const normExp = normalize(strVal);
           verified =
-            comboVal === strVal ||
-            comboVal.includes(strVal) ||
-            normalize(comboVal).includes(normalize(strVal));
+            String(comboVal).trim() === strVal.trim() ||
+            (normExp.length > 0 && normCombo === normExp);
         } else {
           const rawVerified = isCe
             ? candidate.innerText || candidate.textContent || ""
@@ -4233,10 +4297,11 @@ async function smartFillForm(fields, options = {}) {
             .replace(/\u200B/g, "")
             .trim();
           actualReadback = verifiedValue;
+          const normActual = normalize(verifiedValue);
+          const normExp = normalize(strVal);
           verified =
             verifiedValue === strVal.trim() ||
-            verifiedValue.includes(strVal.trim()) ||
-            (normalize(strVal).length > 0 && normalize(verifiedValue).includes(normalize(strVal)));
+            (normExp.length > 0 && normActual === normExp);
         }
 
         const fieldLabel =
@@ -6221,10 +6286,17 @@ async function executeAction(action, selector, value, options = {}) {
 
       const actualValue = isCe ? el.innerText || el.textContent : el.value;
       const fieldLabel = el.name || el.id || el.placeholder || el.tagName.toLowerCase();
+      const normTypeVal = (v) =>
+        String(v ?? "")
+          .replace(/\u200B/g, "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .toLowerCase();
       const verified =
         actualValue !== undefined &&
         actualValue !== null &&
-        (actualValue === strVal || (strVal.length > 0 && actualValue.toString().includes(strVal)));
+        (String(actualValue).trim() === strVal.trim() ||
+          (normTypeVal(strVal).length > 0 && normTypeVal(actualValue) === normTypeVal(strVal)));
 
       return {
         ok: verified,
@@ -6246,12 +6318,23 @@ async function executeAction(action, selector, value, options = {}) {
       if (!searchEl) {
         return {
           ok: false,
+          verified: false,
           noSearchInput: true,
           action: "search_submit",
           message: "No visible search input box was found on this page.",
         };
       }
       const queryStr = String(val || opts?.query || "").trim();
+      const urlBefore = window.location.href;
+      const bodyTextLenBefore = (document.body?.innerText || "").length;
+      const resultSelector =
+        '[role="main"] a, main a, article, [data-testid*="result" i], [class*="result" i], [class*="product" i], [id*="search" i] a, #rso > div, table tbody tr, ul li';
+      const resultsCountBefore = document.querySelectorAll(resultSelector).length;
+      const queryTokens = queryStr
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((t) => t.length >= 2);
+
       searchEl.scrollIntoView({ behavior: "smooth", block: "center" });
       searchEl.focus();
       const proto =
@@ -6300,6 +6383,54 @@ async function executeAction(action, selector, value, options = {}) {
         searchEl.name ||
         searchEl.id ||
         "search";
+
+      // Verify search results actually loaded (URL change or search results DOM change)
+      const waitDeadline = Date.now() + 1200;
+      let resultsLoaded = false;
+      let urlAfter = urlBefore;
+      let verifyReason = "no_navigation_or_results_change";
+      while (Date.now() <= waitDeadline) {
+        urlAfter = window.location.href;
+        if (urlAfter !== urlBefore) {
+          resultsLoaded = true;
+          verifyReason = "url_changed";
+          break;
+        }
+        const bodyTextAfter = document.body?.innerText || "";
+        const resultsCountAfter = document.querySelectorAll(resultSelector).length;
+        const textDelta = Math.abs(bodyTextAfter.length - bodyTextLenBefore);
+        const resultsChanged = resultsCountAfter !== resultsCountBefore && resultsCountAfter > 0;
+        const mainArea = document.querySelector(
+          'main, [role="main"], #search, #rso, .search-results, [data-testid*="results" i]',
+        );
+        const mainText = (mainArea?.innerText || "").toLowerCase();
+        const queryInResults =
+          queryTokens.length > 0 &&
+          mainText.length > 0 &&
+          queryTokens.every((t) => mainText.includes(t));
+        if (resultsChanged || textDelta >= 40 || (queryInResults && (textDelta > 0 || resultsCountAfter > 0))) {
+          resultsLoaded = true;
+          verifyReason = resultsChanged ? "dom_results_updated" : "page_content_updated";
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 100));
+      }
+
+      if (!resultsLoaded) {
+        return {
+          ok: false,
+          verified: false,
+          action: "search_submit",
+          query: queryStr,
+          field: fieldLabel,
+          submittedWith,
+          urlBefore,
+          urlAfter,
+          verifyReason,
+          message: `Submitted "${queryStr}" in ${fieldLabel}, but could not verify that search results loaded.`,
+        };
+      }
+
       return {
         ok: true,
         verified: true,
@@ -6307,7 +6438,10 @@ async function executeAction(action, selector, value, options = {}) {
         query: queryStr,
         field: fieldLabel,
         submittedWith,
-        message: `Searched "${queryStr}" using ${fieldLabel}.`,
+        urlBefore,
+        urlAfter,
+        verifyReason,
+        message: `Searched "${queryStr}" using ${fieldLabel} and verified results loaded.`,
       };
     }
 
@@ -7410,16 +7544,24 @@ async function executeAction(action, selector, value, options = {}) {
   if (!mainResult.ok) {
     // Full-page navigation may destroy the top frame execution context slightly before tab.url updates
     if (
-      !execRun.results?.[0]?.result &&
-      ["click", "click_submit", "submit", "open_link", "open", "press_button", "press"].includes(
-        String(action || "").toLowerCase(),
-      )
+      (!execRun.results?.[0]?.result || mainResult.action === "search_submit") &&
+      [
+        "click",
+        "click_submit",
+        "submit",
+        "open_link",
+        "open",
+        "press_button",
+        "press",
+        "search_submit",
+      ].includes(String(action || "").toLowerCase())
     ) {
       for (let i = 0; i < 8; i++) {
         const updatedTab = await chrome.tabs.get(tab.id).catch(() => null);
         if (updatedTab?.url && updatedTab.url !== tabUrlBefore) {
           finalResult = {
             ok: true,
+            verified: true,
             action: String(action || "").toLowerCase(),
             stateChange: "navigated",
             urlBefore: tabUrlBefore,
@@ -8710,8 +8852,9 @@ async function executePlan(plan, options = {}) {
       return { ok: false, plan: updatedPlan, error: step.error };
     }
 
-    step.status = "completed";
-    step.verified = true;
+    const stepVerified = res.verified !== false;
+    step.status = stepVerified ? "completed" : "unverified";
+    step.verified = stepVerified;
     step.result = res.result;
     if (res.extractedData) {
       step.extractedData = res.extractedData;
@@ -8726,7 +8869,8 @@ async function executePlan(plan, options = {}) {
       type: "PLAN_STEP_PROGRESS",
       planId: plan.id,
       stepIndex: i,
-      stepStatus: "completed",
+      stepStatus: step.status,
+      verified: stepVerified,
       result: step.result,
     });
 
@@ -8734,10 +8878,17 @@ async function executePlan(plan, options = {}) {
     await new Promise((r) => setTimeout(r, 450));
   }
 
-  updatedPlan.status = "completed";
+  const hasUnverifiedSteps = updatedPlan.steps.some(
+    (s) => s.status === "unverified" || (s.status === "completed" && s.verified === false),
+  );
+  updatedPlan.status = hasUnverifiedSteps ? "unverified" : "completed";
   updatedPlan.currentStepIndex = plan.steps.length;
   updatedPlan.extractedData = extractedItems;
-  updatedPlan.completedAt = new Date().toISOString();
+  if (!hasUnverifiedSteps) {
+    updatedPlan.completedAt = new Date().toISOString();
+  } else {
+    delete updatedPlan.completedAt;
+  }
 
-  return { ok: true, plan: updatedPlan };
+  return { ok: !hasUnverifiedSteps, verified: !hasUnverifiedSteps, plan: updatedPlan };
 }

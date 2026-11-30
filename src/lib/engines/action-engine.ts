@@ -50,6 +50,7 @@ export interface ActionExecutionResult {
 
 export type AutonomousStepState =
   | "pending"
+  | "ready"
   | "waiting_for_page_load"
   | "waiting_for_user_assistance"
   | "awaiting_approval"
@@ -239,7 +240,7 @@ export function evaluateStepPrecondition(
 
   return {
     ready: true,
-    state: "ready" as AutonomousStepState,
+    state: "ready",
     guidanceMessage: `Preconditions verified. Ready to execute step "${step.label}".`,
   };
 }

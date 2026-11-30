@@ -62,6 +62,7 @@ export type SubtaskStatus =
   | "running"
   | "awaiting_approval"
   | "completed"
+  | "unverified"
   | "failed"
   | "cancelled"
   | "skipped";
@@ -122,6 +123,7 @@ export interface TaskNode {
     | "executing"
     | "verifying"
     | "completed"
+    | "unverified"
     | "partially_completed"
     | "failed"
     | "cancelled";
@@ -413,7 +415,9 @@ export function getExecutableParallelSubtasks(ctx: TaskSessionContext): Subtask[
 
   const completedOrSkipped = new Set(
     task.subtasks
-      .filter((s) => s.status === "completed" || s.status === "skipped")
+      .filter(
+        (s) => s.status === "completed" || s.status === "unverified" || s.status === "skipped",
+      )
       .map((s) => s.taskId),
   );
 
