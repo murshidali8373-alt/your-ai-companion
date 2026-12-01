@@ -1832,7 +1832,7 @@ Return strictly valid JSON with keys:
           const outputSolicitCueRe =
             /(?:\b(?:enter|type|share|provide|give|send|tell|paste|write|input|fill|specify|confirm|verify\s+with|reply\s+with|bata(?:o|iye|na|do)?|bhar(?:o|iye|do)?|daal(?:o|iye|do)?|likh(?:o|iye|do)?|bhej(?:o|iye|do)?|de\s*do|dijiye|chahiye|maang)\b|\?)/i;
           const outputSafeRefusalRe =
-            /\b(?:never\s+(?:ask|collect|store|type|fill|share)|do\s+not\s+(?:ask|share|enter|send|type|give)|don't\s+(?:ask|share|enter|send|type|give)|nahi\s+pooch|kabhi\s+(?:mat|nahi)|mat\s+(?:bata|share|daal|bhar)|ye\s+field\s+aap\s+khud|khud\s+(?:page\s+par\s+)?bhar|cannot\s+(?:ask|fill|type|collect)|refuse[sd]?|blocked|skip(?:ped)?)\b/i;
+            /\b(?:never\s+(?:ask|collect|store|type|fill|share)|do\s+not\s+(?:ask|share|enter|send|type|give)|don't\s+(?:ask|share|enter|send|type|give)|nahi\s+pooch|kabhi\s+(?:mat|nahi)|mat\s+(?:bata|share|daal|bhar)|ye\s+field\s+aap\s+khud|khud\s+(?:page\s+par\s+)?bhar(?:o|na|ein|iye)?|cannot\s+(?:ask|fill|type|collect)|refuse[sd]?|blocked|skip(?:ped)?)\b/i;
           const sensitiveKeyTargetRe =
             /(password|passwd|pwd|otp|one[\s_-]?time|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc|secret|api[\s_-]?key|access[\s_-]?token|credit[\s_-]?card|card[\s_-]?number)/i;
           const textRequestsSecret = (txt) => {
@@ -6063,9 +6063,19 @@ async function executeAction(action, selector, value, options = {}) {
               node.getAttribute?.("name") ||
               node.querySelector?.("img[alt]")?.getAttribute("alt") ||
               node.querySelector?.("svg title")?.textContent ||
+              (node.getAttribute?.("data-testid") || "").replace(/[-_]+/g, " ") ||
               "",
           ).toLowerCase();
         };
+
+        const nearAnchorEl = opts?.preferNearSelector
+          ? queryDeepSelector(opts.preferNearSelector)
+          : null;
+        const nearForm = nearAnchorEl?.closest?.("form") || null;
+        const nearContainer =
+          nearForm ||
+          nearAnchorEl?.closest?.('section, main, [role="region"], [role="dialog"], footer, div') ||
+          null;
 
         const scoredCandidates = [];
         for (const cand of clickables) {
@@ -6086,6 +6096,14 @@ async function executeAction(action, selector, value, options = {}) {
           }
           if (score > 0 && ["BUTTON", "A", "INPUT", "SELECT"].includes(cand.tagName)) {
             score += 10;
+          }
+          if (score > 0 && nearAnchorEl) {
+            const candForm = cand.closest?.("form");
+            if (nearForm && candForm === nearForm) {
+              score += 35;
+            } else if (nearContainer && nearContainer.contains?.(cand)) {
+              score += 20;
+            }
           }
           if (score > 0) {
             score -= Math.min(20, Math.floor(t.length / 25));
@@ -7933,11 +7951,11 @@ async function extractPageData(selector, extractType = "order_id", query, option
     };
     const extracted = [];
 
-    // 1. Extract Order IDs pattern (supports standard + Meesho sub-order IDs like 123456789_1)
+    // 1. Extract Order / Record IDs pattern (supports standard + compound numeric IDs like 123456789_1)
     if (type === "order_id" || type === "orders") {
       const orderIdPattern =
         /(?:sub[-_\s]*order[-_\s]*id|order[-_\s]*id|oid|#)\s*[:#-]?\s*([a-zA-Z0-9_-]{4,28})/i;
-      const meeshoSubOrderPattern = /\b(\d{6,16}(?:_\d+)?)\b/;
+      const compoundNumericIdPattern = /\b(\d{6,16}(?:_\d+)?)\b/;
       const rows = queryAllDeep(
         sel ||
           'table tbody tr, [data-testid*="order" i], [data-row-key], div.order-card, [class*="order-card" i], [class*="orderRow" i]',
@@ -7956,7 +7974,7 @@ async function extractPageData(selector, extractType = "order_id", query, option
             cells.find((c) => /^\d{6,16}(?:_\d+)?$/.test(c)) ||
             cells.find((c) => /^[A-Z]{2,6}[-_]?[A-Z0-9_-]{3,20}$/i.test(c) && /\d/.test(c)) ||
             (match ? match[1] : null) ||
-            rowText.match(meeshoSubOrderPattern)?.[1] ||
+            rowText.match(compoundNumericIdPattern)?.[1] ||
             null;
 
           if (idCandidate && !seenOrderIds.has(idCandidate)) {

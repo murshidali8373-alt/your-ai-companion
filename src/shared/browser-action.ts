@@ -681,7 +681,7 @@ export function generateMultiActionPlan(
 
   const steps: MultiActionStep[] = [];
 
-  // Specialized workflow 1: Meesho Supplier Panel orders extraction
+  // Optional site plug-in workflow: Meesho Supplier Panel orders extraction
   if (lower.includes("meesho") && (lower.includes("order") || lower.includes("supplier"))) {
     steps.push({
       id: `${planId}_s1`,
@@ -743,6 +743,70 @@ export function generateMultiActionPlan(
       id: `${planId}_s6`,
       stepNumber: 6,
       title: "Prepare verified order list",
+      action: "extract",
+      value: "copy_list",
+      status: "pending",
+      verified: false,
+    });
+  } else if (
+    (lower.includes("portal") ||
+      lower.includes("seller") ||
+      lower.includes("vendor") ||
+      lower.includes("dashboard") ||
+      lower.includes("panel") ||
+      lower.includes("today") ||
+      lower.includes("records")) &&
+    (lower.includes("order") ||
+      lower.includes("orders") ||
+      lower.includes("records") ||
+      lower.includes("entries") ||
+      lower.includes("table")) &&
+    (lower.includes("copy") ||
+      lower.includes("list") ||
+      lower.includes("extract") ||
+      lower.includes("prepare"))
+  ) {
+    // Generic multi-step portal/table extraction working on ANY active page
+    steps.push({
+      id: `${planId}_s1`,
+      stepNumber: 1,
+      title: "Go to Orders / Records section",
+      action: "click",
+      selector: 'a[href*="order"], [role="tab"], nav a',
+      textTarget: "Orders",
+      alternateTargets: ["Orders", "Records", "All Orders", "Dashboard", "List"],
+      status: "pending",
+      verified: false,
+    });
+    if (lower.includes("pending")) {
+      steps.push({
+        id: `${planId}_s2`,
+        stepNumber: 2,
+        title: "Filter pending records",
+        action: "click",
+        selector: '[data-tab="pending"], input[value="pending"], button',
+        textTarget: "Pending",
+        alternateTargets: ["Pending", "Pending Orders", "Open", "Active"],
+        status: "pending",
+        verified: false,
+      });
+    }
+    steps.push({
+      id: `${planId}_s${steps.length + 1}`,
+      stepNumber: steps.length + 1,
+      title: "Extract visible table / record IDs",
+      action: "extract",
+      selector: 'table tbody tr, [data-testid*="order"], [data-testid*="row"], td:first-child',
+      value: lower.includes("order") ? "order_id" : "table",
+      textTarget: lower.includes("order") ? "Order ID" : "Records",
+      statusFilter: lower.includes("pending") ? "pending" : undefined,
+      status: "pending",
+      verified: false,
+    });
+    steps.push({
+      id: `${planId}_s${steps.length + 1}`,
+      stepNumber: steps.length + 1,
+      title: "Prepare verified summary list",
       action: "extract",
       value: "copy_list",
       status: "pending",

@@ -748,7 +748,19 @@ function hideUniversalDraftCard() {
 }
 
 function showUniversalDraftCard(draft, apiRes = null) {
-  if (!draft || !draft.text) return;
+  const fieldsObj =
+    apiRes?.fields && typeof apiRes.fields === "object" && Object.keys(apiRes.fields).length > 0
+      ? apiRes.fields
+      : null;
+  const fallbackText =
+    draft?.text && String(draft.text).trim()
+      ? String(draft.text).trim()
+      : fieldsObj
+        ? Object.entries(fieldsObj)
+            .map(([k, v]) => `${k}: ${String(v ?? "")}`)
+            .join("\n")
+        : "";
+  if (!draft || !fallbackText) return;
   const curUrl = lastPageSnapshot?.url || apiRes?.snapshot?.url || "";
   const ctxType =
     apiRes?.detectedPageContext?.effectiveType ||
@@ -767,18 +779,19 @@ function showUniversalDraftCard(draft, apiRes = null) {
   const sendBtnLabel =
     draft.sendButtonText ||
     (ctxType === "site_app_builder"
-      ? "Generate / Build / Send"
+      ? "Build / Send"
       : ctxType === "chat_email_thread"
         ? "Send"
         : "Send");
 
   pendingUniversalDraft = {
     approvalId: `uapr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-    kind: draft.kind || "prompt",
+    kind: draft.kind || (fieldsObj ? "form_values" : "prompt"),
     scope: "fill_only",
     pageUrl: curUrl,
     contextType: ctxType,
-    draftText: String(draft.text).trim(),
+    draftText: fallbackText,
+    fieldsMap: draft.kind === "form_values" && fieldsObj ? fieldsObj : null,
     targetField,
     targetSelector: apiRes?.targetSelector || apiRes?.highlightSelector || null,
     sendButtonText: sendBtnLabel,
@@ -792,7 +805,11 @@ function showUniversalDraftCard(draft, apiRes = null) {
     $("universalDraftKindBadge").textContent = String(pendingUniversalDraft.kind).toUpperCase();
   }
   if ($("universalDraftTargetInfo")) {
-    $("universalDraftTargetInfo").textContent = `Target: ${targetField} · Context: ${
+    $("universalDraftTargetInfo").textContent = `Target: ${
+      pendingUniversalDraft.fieldsMap
+        ? `${Object.keys(pendingUniversalDraft.fieldsMap).length} fields`
+        : targetField
+    } · Context: ${
       (PAGE_CONTEXT_LABELS_CLIENT[ctxType] || PAGE_CONTEXT_LABELS_CLIENT.unknown).labelEn
     }`;
   }
@@ -819,14 +836,14 @@ function showUniversalDraftCard(draft, apiRes = null) {
 async function executeUniversalDraftFill() {
   if (!pendingUniversalDraft || pendingUniversalDraft.consumed) {
     appendHistory("buddy", "⚠️ Koi active draft pending nahi hai.");
-    return;
+    return false;
   }
   const activeUrl = lastPageSnapshot?.url || pendingUniversalDraft.pageUrl;
   if (crossSiteTransferSource && activeUrl) {
     const guard = checkCrossSiteGuardClient(crossSiteTransferSource, activeUrl, "fill approved draft");
     if (!guard.allowed) {
       appendHistory("buddy", `🛡️ ${guard.reason}`);
-      return;
+      return false;
     }
   }
   pendingUniversalDraft.approvedForExecution = true;
@@ -836,19 +853,29 @@ async function executeUniversalDraftFill() {
   setRigEmotion("working", "Filling…");
   $("statusText").textContent = "Filling & verifying draft in target box…";
 
-  const res = await sendRuntimeMessage({
-    type: "SMART_FILL_FORM",
-    fields: null,
-    options: {
-      overwrite: true,
-      explicitPairs: [
+  const explicitPairs = draftToFill.fieldsMap
+    ? Object.entries(draftToFill.fieldsMap)
+        .filter(([k]) => !/(password|passwd|pwd|otp|cvv|cvc|pin\b)/i.test(k))
+        .map(([target, value]) => ({
+          target,
+          value: String(value ?? ""),
+          overwrite: true,
+        }))
+    : [
         {
           target: draftToFill.targetField || "__CURRENT__",
           selector: draftToFill.targetSelector || undefined,
           value: draftToFill.draftText,
           overwrite: true,
         },
-      ],
+      ];
+
+  const res = await sendRuntimeMessage({
+    type: "SMART_FILL_FORM",
+    fields: null,
+    options: {
+      overwrite: true,
+      explicitPairs,
       explicitUserProvided: true,
       fromChatCommand: true,
       noSubmitPrompt: true,
@@ -856,15 +883,22 @@ async function executeUniversalDraftFill() {
     },
   });
 
-  const filledItem = res?.results?.filled?.[0] || null;
-  const readBackOk = Boolean(
-    res?.ok &&
-      filledItem &&
-      filledItem.verified === true &&
-      typeof filledItem.value === "string" &&
-      normalizeDraftReadback(filledItem.value) ===
-        normalizeDraftReadback(draftToFill.draftText),
-  );
+  const filledList = Array.isArray(res?.results?.filled) ? res.results.filled : [];
+  const filledItem = filledList[0] || null;
+  const readBackOk = draftToFill.fieldsMap
+    ? Boolean(
+        res?.ok &&
+          filledList.length > 0 &&
+          filledList.every((item) => item && item.verified === true),
+      )
+    : Boolean(
+        res?.ok &&
+          filledItem &&
+          filledItem.verified === true &&
+          typeof filledItem.value === "string" &&
+          normalizeDraftReadback(filledItem.value) ===
+            normalizeDraftReadback(draftToFill.draftText),
+      );
 
   if (!readBackOk) {
     setRigEmotion("concerned", "Unverified");
@@ -911,7 +945,10 @@ async function executeUniversalDraftFill() {
   }
 
   setRigEmotion("happy", "Filled!");
-  const okMsg = `✅ "${filledItem.field || draftToFill.targetField}" mein draft fill aur verify kar diya hai (send nahi kiya). Agar bhejna ho to "Bhej Do" press karein ya "send kar do" bolein.`;
+  const filledDesc = draftToFill.fieldsMap
+    ? `${filledList.length} fields`
+    : `"${filledItem.field || draftToFill.targetField}"`;
+  const okMsg = `✅ ${filledDesc} mein draft fill aur verify kar diya hai (send nahi kiya). Agar bhejna ho to "Bhej Do" press karein ya "send kar do" bolein.`;
   $("statusText").textContent = "Draft filled & verified — awaiting send approval.";
   recordSessionAction(okMsg, "confirmed");
   appendHistory("buddy", okMsg);
@@ -953,7 +990,8 @@ async function executeUniversalDraftSend() {
     selector: sendDraft.sendButtonSelector || undefined,
     value: sendDraft.sendButtonText || "Send",
     options: {
-      alternateTargets: ["Send", "Submit", "Generate", "Build", "Post", "Reply"],
+      preferNearSelector: sendDraft.targetSelector || undefined,
+      alternateTargets: ["Build", "Generate", "Send", "Submit", "Create", "Run", "Post", "Reply"],
     },
   });
 
@@ -1304,6 +1342,14 @@ const BuddyStateManager = {
     ensureNonBlankState();
     updateGreetingContext();
     checkPageForErrors();
+    sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }, { silent: true })
+      .then((snapRes) => {
+        if (snapRes?.snapshot) {
+          lastPageSnapshot = snapRes.snapshot;
+          updatePageContextBannerUI(classifyPageContextClient(snapRes.snapshot, userContextOverride));
+        }
+      })
+      .catch(() => {});
     if ($("tabPage") && !$("tabPage").hidden) {
       loadPageContextSummary();
     }
@@ -7821,13 +7867,22 @@ async function sendQuery(question, intent, options = {}) {
       $("statusText").textContent = "Draft cancelled.";
       return;
     }
-    if (/^(?:(?:haan|yes|ok|okay|ab)\s+)?(?:isko\s+)?(?:bhar\s*(?:do|karo)?|fill\s*(?:karo|kar\s*do|it)?|type\s*(?:karo|kar\s*do)?|daal\s*do)[.!?\s]*$/i.test(draftCmd)) {
+    if (
+      /^(?:(?:haan|yes|ok|okay|ab)\s+)?(?:(?:isko|is\s*ko|prompt|reply|message|box\s*mein|input\s*mein|sirf)\s+)*(?:bhar\s*(?:do|karo)?|fill\s*(?:karo|kar\s*do|it)?|type\s*(?:karo|kar\s*do)?|daal\s*do)[.!?\s]*$/i.test(
+        draftCmd,
+      ) &&
+      !/\b(?:bhej|send|submit)\b/i.test(draftCmd)
+    ) {
       appendHistory("user", trimmed);
       $("promptInput").value = "";
       await executeUniversalDraftFill();
       return;
     }
-    if (/^(?:(?:haan|yes|ok|okay|ab)\s+)?(?:isko\s+)?(?:bhej\s*(?:do|karo)?|send\s*(?:karo|kar\s*do|it)?|submit\s*(?:karo|kar\s*do)?)[.!?\s]*$/i.test(draftCmd)) {
+    if (
+      /^(?:(?:haan|yes|ok|okay|ab)\s+)?(?:(?:isko|is\s*ko|now|abhi)\s+)*(?:bhej\s*(?:do|karo)?|send\s*(?:karo|kar\s*do|it|now)?|submit\s*(?:karo|kar\s*do|it)?)[.!?\s]*$/i.test(
+        draftCmd,
+      )
+    ) {
       appendHistory("user", trimmed);
       $("promptInput").value = "";
       await executeUniversalDraftSend();
@@ -8122,7 +8177,7 @@ async function sendQuery(question, intent, options = {}) {
     appendHistory("buddy", currentAnswer);
     recordConversationTurn(trimmed, currentAnswer);
 
-    if (res.draftContent && res.draftContent.text) {
+    if (res.draftContent && (res.draftContent.text || (res.draftContent.kind === "form_values" && res.fields))) {
       showUniversalDraftCard(res.draftContent, res);
     }
 
@@ -9173,6 +9228,62 @@ function buildMultiActionPlan(instruction) {
       id: `${planId}_6`,
       stepNumber: 6,
       title: "Prepare verified order list",
+      action: "extract",
+      value: "copy_list",
+      status: "pending",
+    });
+  } else if (
+    (lower.includes("portal") ||
+      lower.includes("seller") ||
+      lower.includes("vendor") ||
+      lower.includes("dashboard") ||
+      lower.includes("panel") ||
+      lower.includes("today") ||
+      lower.includes("records")) &&
+    (lower.includes("order") ||
+      lower.includes("orders") ||
+      lower.includes("records") ||
+      lower.includes("entries")) &&
+    (lower.includes("copy") ||
+      lower.includes("list") ||
+      lower.includes("extract") ||
+      lower.includes("prepare"))
+  ) {
+    steps.push({
+      id: `${planId}_1`,
+      stepNumber: 1,
+      title: "Navigate to Orders / Records",
+      action: "click",
+      selector: 'a[href*="orders"], [role="tab"]',
+      textTarget: "Orders",
+      alternateTargets: ["Orders", "Records", "All Orders", "Dashboard", "List"],
+      status: "pending",
+    });
+    if (lower.includes("pending")) {
+      steps.push({
+        id: `${planId}_2`,
+        stepNumber: 2,
+        title: "Filter pending records",
+        action: "click",
+        selector: '[data-tab="pending"], input[value="pending"], button',
+        textTarget: "Pending",
+        alternateTargets: ["Pending", "Pending Orders", "Open", "Active"],
+        status: "pending",
+      });
+    }
+    steps.push({
+      id: `${planId}_${steps.length + 1}`,
+      stepNumber: steps.length + 1,
+      title: "Extract visible records",
+      action: "extract",
+      value: lower.includes("order") ? "order_id" : "table",
+      statusFilter: lower.includes("pending") ? "pending" : undefined,
+      status: "pending",
+    });
+    steps.push({
+      id: `${planId}_${steps.length + 1}`,
+      stepNumber: steps.length + 1,
+      title: "Prepare verified summary list",
       action: "extract",
       value: "copy_list",
       status: "pending",

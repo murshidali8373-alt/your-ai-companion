@@ -870,16 +870,248 @@ describe("Universal Computer Operator (Tasks 1-6)", () => {
     });
   });
 
-  // ── Static check: extension/sidepanel.js contains all Task 1-6 UI hooks ────
-  it("verifies extension/sidepanel.js includes context banner, draft approval flow, and model transparency", () => {
-    const spSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sidepanel.js"), "utf8");
-    expect(spSrc).toContain("function classifyPageContextClient");
-    expect(spSrc).toContain("function updatePageContextBannerUI");
-    expect(spSrc).toContain("function showUniversalDraftCard");
-    expect(spSrc).toContain("async function executeUniversalDraftFill");
-    expect(spSrc).toContain("async function executeUniversalDraftSend");
-    expect(spSrc).toContain("OBSERVE_POST_ACTION");
-    expect(spSrc).toContain("Used: ${res.model} (${res.activeProvider || activeProv})");
-    expect(recommendSpecialistBuddy({ question: "general hi", activeSlug: "friendly" })).toBeNull();
+  // ── Static & Behavioral Scenarios B, C, E + Universal Generalization ────────
+  describe("Scenarios B, C, E & Universal Generalization Verification", () => {
+    it("Scenario B end-to-end via askGuest: drafts AI chat question with strict model and gates send behind approval", async () => {
+      process.env.GEMINI_API_KEY = "AIzaSyTestFakeKeyForUnitTestOnly999999";
+      vi.spyOn(providerAdapters, "dispatchModelCall").mockResolvedValue(
+        JSON.stringify({
+          answer: "Maine AI chat ke liye sawal draft kar diya hai. Isko bhar doon / bhej doon?",
+          highlight: "f1",
+          confidence: "high",
+          needs: null,
+          needsClarification: false,
+          clarificationQuestion: null,
+          emotion: "happy",
+          actionType: "draft_for_approval",
+          targetField: "Ask anything",
+          draftContent: {
+            kind: "question",
+            text: "Compare React Server Components vs client hydration with a concise table.",
+            targetField: "Ask anything",
+            sendButtonText: "Send",
+            requiresSendApproval: true,
+          },
+        }),
+      );
+
+      const aiChatSnap = makeSnapshot({
+        url: "https://chat-tool.example/c/123",
+        title: "AI Assistant Chat",
+        forms: [
+          {
+            ref: "f1",
+            role: "textarea",
+            name: "Ask anything",
+            placeholder: "Message assistant...",
+            tag: "textarea",
+            selector: "#chat-prompt-box",
+          },
+        ],
+        controls: [
+          { ref: "c1", role: "button", name: "New chat", tag: "button", selector: "#new-chat" },
+          { ref: "c2", role: "button", name: "Send", tag: "button", selector: "#send-msg" },
+          { ref: "c3", role: "button", name: "Regenerate", tag: "button", selector: "#regen" },
+        ],
+        text: "New chat. Previous reply: Welcome! Ask anything.",
+      });
+
+      const out = await askGuest({
+        question: "Is AI se React Server Components ka comparison poochho",
+        intent: "answer",
+        snapshot: aiChatSnap,
+        source: "extension",
+        preferredProvider: "gemini",
+        preferredModel: "gemini-3.8-flash",
+        autoRouting: false,
+      });
+
+      expect(out.detectedPageContext?.effectiveType).toBe("ai_chat_interface");
+      expect(out.draftContent?.kind).toBe("question");
+      expect(out.draftContent?.requiresSendApproval).toBe(true);
+      expect(out.highlightSelector).toBe("#chat-prompt-box");
+      expect(out.model).toBe("gemini-3.8-flash");
+    });
+
+    it("Scenario C end-to-end via askGuest: reads chat/email thread, drafts reply, and never sends without approval", async () => {
+      process.env.GEMINI_API_KEY = "AIzaSyTestFakeKeyForUnitTestOnly999999";
+      vi.spyOn(providerAdapters, "dispatchModelCall").mockResolvedValue(
+        JSON.stringify({
+          answer: "Thread padh kar reply draft kar diya hai. Isko bhej doon / bhar doon?",
+          highlight: "f_reply",
+          confidence: "high",
+          needs: null,
+          needsClarification: false,
+          clarificationQuestion: null,
+          emotion: "neutral",
+          actionType: "draft_for_approval",
+          targetField: "Reply",
+          draftContent: {
+            kind: "reply",
+            text: "Hi Priya, thanks for sending the updated invoice. We have logged it for Friday's payout.",
+            targetField: "Reply",
+            sendButtonText: "Send",
+            requiresSendApproval: true,
+          },
+        }),
+      );
+
+      const emailSnap = makeSnapshot({
+        url: "https://webmail.example/inbox/thread-44",
+        title: "Inbox — Re: Updated Invoice #441",
+        headings: [{ ref: "h1", role: "heading", name: "Inbox Thread", tag: "h1", selector: "h1" }],
+        forms: [
+          {
+            ref: "f_reply",
+            role: "textarea",
+            name: "Reply",
+            placeholder: "Write a reply...",
+            tag: "textarea",
+            selector: "#email-reply-box",
+          },
+        ],
+        controls: [
+          { ref: "c_send", role: "button", name: "Send", tag: "button", selector: "#email-send" },
+          { ref: "c_fwd", role: "button", name: "Forward", tag: "button", selector: "#email-fwd" },
+        ],
+        text: "Priya: Hi team, please confirm receipt of updated invoice #441 for payout.",
+      });
+
+      const out = await askGuest({
+        question: "Thread padh ke polite reply draft karo",
+        intent: "answer",
+        snapshot: emailSnap,
+        source: "extension",
+        preferredProvider: "gemini",
+        preferredModel: "gemini-3.8-flash",
+      });
+
+      expect(out.detectedPageContext?.effectiveType).toBe("chat_email_thread");
+      expect(out.actionType).toBe("draft_for_approval");
+      expect(out.draftContent?.kind).toBe("reply");
+      expect(out.draftContent?.requiresSendApproval).toBe(true);
+      expect(out.highlightSelector).toBe("#email-reply-box");
+    });
+
+    it("Scenario E end-to-end via askGuest: explains tax/government portal fields, points to element, and pauses on OTP/CAPTCHA", async () => {
+      process.env.GEMINI_API_KEY = "AIzaSyTestFakeKeyForUnitTestOnly999999";
+      vi.spyOn(providerAdapters, "dispatchModelCall").mockResolvedValue(
+        JSON.stringify({
+          answer:
+            "GSTIN field mein apna 15-digit registration number bharein. OTP aur CAPTCHA security step aap khud page par bharo.",
+          highlight: "f_gstin",
+          confidence: "high",
+          needs: null,
+          needsClarification: false,
+          clarificationQuestion: null,
+          emotion: "curious",
+          calloutTitle: "GSTIN Number",
+          calloutDescription: "15-digit taxpayer ID field",
+          actionType: "point",
+          targetField: "GSTIN",
+        }),
+      );
+
+      const gstOtpSnap = makeSnapshot({
+        url: "https://services.taxportal.gov.in/services/login",
+        title: "GST Taxpayer Login & E-Filing",
+        forms: [
+          {
+            ref: "f_gstin",
+            role: "textbox",
+            name: "GSTIN",
+            placeholder: "Enter 15-digit GSTIN",
+            tag: "input",
+            selector: "#gstin-input",
+          },
+          {
+            ref: "f_otp",
+            role: "textbox",
+            name: "Enter OTP",
+            tag: "input",
+            selector: "#otp-input",
+            sensitive: true,
+          },
+        ],
+        controls: [
+          {
+            ref: "c_login",
+            role: "button",
+            name: "Verify OTP",
+            tag: "button",
+            selector: "#verify",
+          },
+        ],
+        text: "Enter GSTIN, Enter OTP, and type CAPTCHA code shown below to continue.",
+      });
+
+      const out = await askGuest({
+        question: "Ye GST portal form samjhao aur GSTIN box dikhao",
+        intent: "answer",
+        snapshot: gstOtpSnap,
+        source: "extension",
+        preferredProvider: "gemini",
+        preferredModel: "gemini-3.8-flash",
+      });
+
+      expect(out.detectedPageContext?.effectiveType).toBe("government_tax_portal");
+      expect(out.detectedPageContext?.hasLoginOrOtpOrCaptcha).toBe(true);
+      expect(out.highlightSelector).toBe("#gstin-input");
+      expect(out.actionType).toBe("point");
+    });
+
+    it("generates multi-action plans generically for any portal/orders/records instruction without site hardcoding", async () => {
+      const { generateMultiActionPlan } = await import("../src/shared/browser-action");
+      const { classifyBrainIntent, executeBuddyBrain } =
+        await import("../src/lib/engines/ai-buddy-brain");
+
+      const genericPortalSnap = makeSnapshot({
+        url: "https://vendor.customstore.example/orders",
+        title: "Vendor Portal — Orders",
+        text: "Orders Pending Dispatch Records",
+      });
+      const genericPlan = generateMultiActionPlan(
+        "Open vendor portal, go to Orders, find pending orders, and copy their order IDs list",
+        genericPortalSnap,
+      );
+      expect(genericPlan.steps.length).toBeGreaterThanOrEqual(4);
+      expect(genericPlan.targetWebsite).toBe("https://vendor.customstore.example/orders");
+      expect(genericPlan.steps.some((s) => s.action === "extract" && s.value === "order_id")).toBe(
+        true,
+      );
+
+      expect(
+        classifyBrainIntent("Compare GST portal table records against spreadsheet audit"),
+      ).toBe("universal_task");
+      const brainRes = await executeBuddyBrain({
+        instruction: "Compare GST portal table records against spreadsheet audit",
+      });
+      expect(
+        brainRes.executionPlan.some((s) => s.action === "access_active_workspace_or_portal"),
+      ).toBe(true);
+    });
+
+    it("contains no hardcoded marketplace bias in default guest memories and includes sidepanel draft/tab enhancements", () => {
+      const memSrc = fs.readFileSync(
+        path.resolve(process.cwd(), "src/routes/api/public/extension/memories.ts"),
+        "utf8",
+      );
+      expect(memSrc).not.toContain('key: "ecommerce_platform"');
+      expect(memSrc).toContain('key: "assistant_mode"');
+
+      const spSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sidepanel.js"), "utf8");
+      expect(spSrc).toContain("function classifyPageContextClient");
+      expect(spSrc).toContain("function updatePageContextBannerUI");
+      expect(spSrc).toContain("function showUniversalDraftCard");
+      expect(spSrc).toContain("async function executeUniversalDraftFill");
+      expect(spSrc).toContain("async function executeUniversalDraftSend");
+      expect(spSrc).toContain("fieldsMap");
+      expect(spSrc).toContain("preferNearSelector");
+      expect(spSrc).toContain("OBSERVE_POST_ACTION");
+      expect(spSrc).toContain("Used: ${res.model} (${res.activeProvider || activeProv})");
+      expect(
+        recommendSpecialistBuddy({ question: "general hi", activeSlug: "friendly" }),
+      ).toBeNull();
+    });
   });
 });

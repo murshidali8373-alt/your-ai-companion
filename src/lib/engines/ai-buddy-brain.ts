@@ -308,18 +308,27 @@ export function classifyBrainIntent(instruction: string, specified?: BrainIntent
 
   const lower = instruction.toLowerCase();
 
-  // Universal compound task (cross-domain e-commerce / portal / comparison / report)
+  // Universal compound task (cross-domain portal / builder / thread / workspace / comparison / report)
   if (
     (lower.includes("seller") ||
       lower.includes("portal") ||
       lower.includes("account") ||
       lower.includes("meesho") ||
-      lower.includes("store")) &&
+      lower.includes("store") ||
+      lower.includes("website") ||
+      lower.includes("builder") ||
+      lower.includes("workspace") ||
+      lower.includes("dashboard") ||
+      lower.includes("tax") ||
+      lower.includes("gst") ||
+      lower.includes("email") ||
+      lower.includes("thread")) &&
     (lower.includes("compare") ||
       lower.includes("spreadsheet") ||
       lower.includes("missing") ||
       lower.includes("difference") ||
-      lower.includes("reconcile"))
+      lower.includes("reconcile") ||
+      lower.includes("audit"))
   ) {
     return "universal_task";
   }
@@ -407,6 +416,8 @@ export function classifyBrainIntent(instruction: string, specified?: BrainIntent
     lower.includes("step") ||
     lower.includes("meesho") ||
     lower.includes("flipkart") ||
+    lower.includes("portal") ||
+    lower.includes("builder") ||
     lower.includes("workflow") ||
     lower.includes("list banao") ||
     lower.includes("pending orders")
@@ -445,12 +456,18 @@ export function determineCollaboratingBuddies(
   const lower = instruction.toLowerCase();
   const contributors: Array<{ slug: string; name: string; role: string }> = [];
 
-  // E-commerce & business workflows
+  // Universal portal, catalog, tax & structured data workflows
   if (
     lower.includes("meesho") ||
     lower.includes("order") ||
     lower.includes("price") ||
-    lower.includes("product")
+    lower.includes("product") ||
+    lower.includes("portal") ||
+    lower.includes("gst") ||
+    lower.includes("tax") ||
+    lower.includes("invoice") ||
+    lower.includes("table") ||
+    lower.includes("spreadsheet")
   ) {
     if (
       primarySlug !== "ca" &&
@@ -464,6 +481,18 @@ export function determineCollaboratingBuddies(
     if (primarySlug !== "data") {
       contributors.push({ slug: "data", name: "Data Buddy", role: "Table & List Deduplication" });
     }
+  }
+
+  // Content, reply & builder prompt drafting tasks
+  if (
+    primarySlug !== "content" &&
+    (lower.includes("reply") ||
+      lower.includes("email") ||
+      lower.includes("thread") ||
+      lower.includes("draft") ||
+      lower.includes("prompt"))
+  ) {
+    contributors.push({ slug: "content", name: "Content Buddy", role: "Clear Messaging & Drafts" });
   }
 
   // Developer & debugging tasks
@@ -868,20 +897,20 @@ export async function executeBuddyBrain(req: BrainRequest): Promise<BrainRespons
     plan.push({
       id: "step_univ_nav",
       engine: "navigation",
-      action: "access_seller_portal",
+      action: "access_active_workspace_or_portal",
       status: "completed",
     });
     plan.push({
       id: "step_univ_extract",
       engine: "page_intelligence",
-      action: "extract_live_orders",
+      action: "extract_live_page_records",
       status: "completed",
       dependsOn: ["step_univ_nav"],
     });
     plan.push({
       id: "step_univ_compare",
       engine: "file_workspace",
-      action: "reconcile_orders_against_spreadsheet",
+      action: "reconcile_records_against_spreadsheet",
       status: "completed",
       dependsOn: ["step_univ_extract"],
     });
@@ -899,8 +928,8 @@ export async function executeBuddyBrain(req: BrainRequest): Promise<BrainRespons
         compareData: req.comparisonData,
         keyField: "id",
         compareFields: ["price", "status"],
-        baseFileName: "Live Orders",
-        compareFileName: "Seller Spreadsheet",
+        baseFileName: "Live Page Records",
+        compareFileName: "Reference Spreadsheet",
       });
     }
   }

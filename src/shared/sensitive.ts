@@ -51,7 +51,7 @@ const OUTPUT_SOLICITATION_CUE_RE =
   /(?:\b(?:enter|type|share|provide|give|send|tell|paste|write|input|fill|specify|confirm|verify\s+with|reply\s+with|bata(?:o|iye|na|do)?|bhar(?:o|iye|do)?|daal(?:o|iye|do)?|likh(?:o|iye|do)?|bhej(?:o|iye|do)?|de\s*do|dijiye|chahiye|maang)\b|\?)/i;
 
 const OUTPUT_REFUSAL_SAFE_CONTEXT_RE =
-  /\b(?:never\s+(?:ask|collect|store|type|fill|share)|do\s+not\s+(?:ask|share|enter|send|type|give)|don't\s+(?:ask|share|enter|send|type|give)|nahi\s+pooch|kabhi\s+(?:mat|nahi)|mat\s+(?:bata|share|daal|bhar)|ye\s+field\s+aap\s+khud|khud\s+(?:page\s+par\s+)?bhar|cannot\s+(?:ask|fill|type|collect)|refuse[sd]?|blocked|skip(?:ped)?)\b/i;
+  /\b(?:never\s+(?:ask|collect|store|type|fill|share)|do\s+not\s+(?:ask|share|enter|send|type|give)|don't\s+(?:ask|share|enter|send|type|give)|nahi\s+pooch|kabhi\s+(?:mat|nahi)|mat\s+(?:bata|share|daal|bhar)|ye\s+field\s+aap\s+khud|khud\s+(?:page\s+par\s+)?bhar(?:o|na|ein|iye)?|cannot\s+(?:ask|fill|type|collect)|refuse[sd]?|blocked|skip(?:ped)?)\b/i;
 
 /**
  * Detects whether model output is asking/prompting the user to provide an OTP,

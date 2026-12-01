@@ -54,9 +54,9 @@ function getDefaultGuestMemories(): StoredGuestMemory[] {
     },
     {
       id: "guest_mem_2",
-      key: "ecommerce_platform",
-      value: "Meesho & Amazon Seller Central",
-      kind: "business_context",
+      key: "assistant_mode",
+      value: "Universal browser companion (works on any webpage)",
+      kind: "communication_preference",
       source: "default",
       scope: "long_term",
       created_at: now,

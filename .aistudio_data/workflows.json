@@ -1,7 +1,7 @@
 {
   "workflows": [
     {
-      "id": "wf_keep_1796119153475",
+      "id": "wf_keep_1796123768769",
       "name": "Keep Auth WF",
       "description": "Auth workflow",
       "origin": "https://example.com",
@@ -19,17 +19,17 @@
       "confidence": 0.9,
       "approvedByUser": false,
       "enabled": false,
-      "createdAt": "2026-12-01T09:59:03.475Z",
+      "createdAt": "2026-12-01T11:15:58.769Z",
       "executionCount": 0,
       "userId": "auth_keep_user_1",
       "schedule": {
         "type": "manual",
         "frequency": "manual"
       },
-      "updatedAt": "2026-12-01T09:59:13.475Z"
+      "updatedAt": "2026-12-01T11:16:08.769Z"
     },
     {
-      "id": "wf_exp_1796119153475",
+      "id": "wf_exp_1796123768767",
       "name": "Expired Guest WF",
       "description": "Test",
       "origin": "https://example.com",
@@ -47,126 +47,14 @@
       "confidence": 0.9,
       "approvedByUser": false,
       "enabled": false,
-      "createdAt": "2026-12-01T09:59:03.475Z",
+      "createdAt": "2026-12-01T11:15:58.767Z",
       "executionCount": 0,
       "userId": "guest_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
       "schedule": {
         "type": "manual",
         "frequency": "manual"
       },
-      "updatedAt": "2026-12-01T09:59:13.475Z"
-    },
-    {
-      "id": "wf_keep_1796119097834",
-      "name": "Keep Auth WF",
-      "description": "Auth workflow",
-      "origin": "https://example.com",
-      "triggerPhrases": [
-        "keep example"
-      ],
-      "steps": [
-        {
-          "id": "s1",
-          "order": 1,
-          "label": "Open",
-          "actionType": "navigate"
-        }
-      ],
-      "confidence": 0.9,
-      "approvedByUser": false,
-      "enabled": false,
-      "createdAt": "2026-12-01T09:58:07.834Z",
-      "executionCount": 0,
-      "userId": "auth_keep_user_1",
-      "schedule": {
-        "type": "manual",
-        "frequency": "manual"
-      },
-      "updatedAt": "2026-12-01T09:58:17.834Z"
-    },
-    {
-      "id": "wf_exp_1796119097834",
-      "name": "Expired Guest WF",
-      "description": "Test",
-      "origin": "https://example.com",
-      "triggerPhrases": [
-        "open example"
-      ],
-      "steps": [
-        {
-          "id": "s1",
-          "order": 1,
-          "label": "Open",
-          "actionType": "navigate"
-        }
-      ],
-      "confidence": 0.9,
-      "approvedByUser": false,
-      "enabled": false,
-      "createdAt": "2026-12-01T09:58:07.834Z",
-      "executionCount": 0,
-      "userId": "guest_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-      "schedule": {
-        "type": "manual",
-        "frequency": "manual"
-      },
-      "updatedAt": "2026-12-01T09:58:17.834Z"
-    },
-    {
-      "id": "wf_keep_1796119022411",
-      "name": "Keep Auth WF",
-      "description": "Auth workflow",
-      "origin": "https://example.com",
-      "triggerPhrases": [
-        "keep example"
-      ],
-      "steps": [
-        {
-          "id": "s1",
-          "order": 1,
-          "label": "Open",
-          "actionType": "navigate"
-        }
-      ],
-      "confidence": 0.9,
-      "approvedByUser": false,
-      "enabled": false,
-      "createdAt": "2026-12-01T09:56:52.411Z",
-      "executionCount": 0,
-      "userId": "auth_keep_user_1",
-      "schedule": {
-        "type": "manual",
-        "frequency": "manual"
-      },
-      "updatedAt": "2026-12-01T09:57:02.411Z"
-    },
-    {
-      "id": "wf_exp_1796119022411",
-      "name": "Expired Guest WF",
-      "description": "Test",
-      "origin": "https://example.com",
-      "triggerPhrases": [
-        "open example"
-      ],
-      "steps": [
-        {
-          "id": "s1",
-          "order": 1,
-          "label": "Open",
-          "actionType": "navigate"
-        }
-      ],
-      "confidence": 0.9,
-      "approvedByUser": false,
-      "enabled": false,
-      "createdAt": "2026-12-01T09:56:52.411Z",
-      "executionCount": 0,
-      "userId": "guest_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-      "schedule": {
-        "type": "manual",
-        "frequency": "manual"
-      },
-      "updatedAt": "2026-12-01T09:57:02.411Z"
+      "updatedAt": "2026-12-01T11:16:08.767Z"
     }
   ],
   "failureNotifications": []

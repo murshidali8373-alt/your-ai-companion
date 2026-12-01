@@ -149,6 +149,39 @@ export function parseCapturedSnapshotJson(rawJson: string): PageSnapshot {
 
 // Built-in sample pages for web dashboard preview (explicitly labeled as Sample Data / Sandbox Fixture)
 const SAMPLE_PAGES: Record<string, PageSnapshot> = {
+  site_builder: {
+    url: "https://builder.example.com/workspace/new",
+    origin: "https://builder.example.com",
+    title: "AI Website Builder — Workspace",
+    capturedAt: "2026-01-01T00:00:00.000Z",
+    headings: [
+      {
+        ref: "h1",
+        role: "heading",
+        name: "Describe your app or website",
+        tag: "h1",
+        selector: "h1",
+        level: 1,
+      },
+    ],
+    forms: [
+      {
+        ref: "f1",
+        role: "textarea",
+        name: "Prompt",
+        placeholder: "Describe what you want to build",
+        tag: "textarea",
+        selector: "#builder-prompt",
+      },
+    ],
+    controls: [
+      { ref: "c1", role: "button", name: "Build", tag: "button", selector: "#btn-build" },
+      { ref: "c2", role: "button", name: "Preview", tag: "button", selector: "#btn-preview" },
+    ],
+    alerts: [],
+    text: "AI Website Builder Workspace. Describe your app or website, review live preview, and publish when ready.",
+    truncated: false,
+  },
   meesho_supplier: {
     url: "https://supplier.meesho.com/panel/orders",
     origin: "https://supplier.meesho.com",
@@ -360,10 +393,10 @@ export function WebpageInspector({
   onHighlightElement?: (selector: string | null) => void;
 }) {
   const runAsk = useServerFn(askBuddy);
-  const [selectedSampleKey, setSelectedSampleKey] = useState<string>("meesho_supplier");
+  const [selectedSampleKey, setSelectedSampleKey] = useState<string>("site_builder");
   const [sourceKind, setSourceKind] = useState<InspectorSourceKind>("sample_data");
   const [currentSnapshot, setCurrentSnapshot] = useState<PageSnapshot>(
-    SAMPLE_PAGES["meesho_supplier"]!,
+    SAMPLE_PAGES["site_builder"]!,
   );
   const [snapshotJsonInput, setSnapshotJsonInput] = useState<string>("");
   const [snapshotJsonError, setSnapshotJsonError] = useState<string | null>(null);
@@ -374,7 +407,7 @@ export function WebpageInspector({
 
   // Multi-Action Browser Operator State (Sandbox Dry-Run on web dashboard)
   const [multiTaskInstruction, setMultiTaskInstruction] = useState<string>(
-    "Open Meesho Supplier Panel, go to Orders, open today's orders, find pending orders, copy their order IDs, and prepare a list of them",
+    "Fill website prompt for a clinic booking app and click Build",
   );
   const [multiActionPlan, setMultiActionPlan] = useState<MultiActionTaskPlan | null>(null);
   const [isExecutingMultiPlan, setIsExecutingMultiPlan] = useState<boolean>(false);
@@ -382,7 +415,7 @@ export function WebpageInspector({
     null,
   );
   const [extractedItems, setExtractedItems] = useState<ExtractedInspectorItem[]>(() =>
-    deriveExtractedItemsFromSnapshot(SAMPLE_PAGES["meesho_supplier"]),
+    deriveExtractedItemsFromSnapshot(SAMPLE_PAGES["site_builder"]),
   );
 
   const handleApplyCapturedSnapshot = () => {
@@ -749,11 +782,15 @@ export function WebpageInspector({
                   setSourceKind("captured_snapshot");
                   return;
                 }
-                const nextSnap = SAMPLE_PAGES[k] ?? SAMPLE_PAGES["meesho_supplier"]!;
+                const nextSnap = SAMPLE_PAGES[k] ?? SAMPLE_PAGES["site_builder"]!;
                 setCurrentSnapshot(nextSnap);
                 setSourceKind("sample_data");
                 setExtractedItems(deriveExtractedItemsFromSnapshot(nextSnap));
-                if (k === "meesho_supplier") {
+                if (k === "site_builder") {
+                  setMultiTaskInstruction(
+                    "Fill website prompt for a clinic booking app and click Build",
+                  );
+                } else if (k === "meesho_supplier") {
                   setMultiTaskInstruction(
                     "Open Meesho Supplier Panel, go to Orders, open today's orders, find pending orders, copy their order IDs, and prepare a list of them",
                   );
@@ -769,7 +806,8 @@ export function WebpageInspector({
               }}
               className="rounded-lg border border-border bg-background px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
-              <option value="meesho_supplier">Sample: Meesho Supplier Panel</option>
+              <option value="site_builder">Sample: AI Website Builder</option>
+              <option value="meesho_supplier">Sample: Seller Orders Panel (Meesho)</option>
               <option value="flight_booking">Sample: Flight Booking Page</option>
               <option value="account_settings">Sample: Account Settings</option>
               <option value="captured_json">Captured Snapshot JSON (Paste)</option>
@@ -884,6 +922,23 @@ export function WebpageInspector({
         {/* Preset Fixture Buttons */}
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[11px] text-muted-foreground">Sample Fixtures:</span>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedSampleKey("site_builder");
+              setSourceKind("sandbox_fixture");
+              const snap = SAMPLE_PAGES["site_builder"]!;
+              setCurrentSnapshot(snap);
+              setExtractedItems(deriveExtractedItemsFromSnapshot(snap));
+              const instr = "Fill website prompt for a clinic booking app and click Build";
+              setMultiTaskInstruction(instr);
+              setMultiActionPlan(createMultiActionPlan(instr, snap));
+              setPendingApprovalMultiStep(null);
+            }}
+            className="rounded-md border border-border/70 bg-card px-2.5 py-1 text-[11px] hover:border-primary transition-colors text-foreground"
+          >
+            Sample: AI Website Builder
+          </button>
           <button
             type="button"
             onClick={() => {
