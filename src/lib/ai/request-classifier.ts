@@ -4,17 +4,22 @@
  * while supporting seamless chat-to-action transitions within the same conversation.
  */
 
+import { classifyPageContext, type PageContextType } from "@/shared/page-context-classifier";
+import type { PageSnapshot } from "@/shared/page-snapshot";
+
 export type RequestCategory =
   "general_chat" | "page_analysis" | "browser_action" | "mixed_reason_and_action";
 
 export interface ClassifyRequestContext {
-  snapshot?: { url?: string; title?: string } | null;
+  snapshot?: { url?: string; title?: string } | PageSnapshot | null;
   history?: Array<{ role: string; content: string }> | null;
   intentHint?: string | null;
   detachPage?: boolean;
   hasPendingSlot?: boolean;
   hasPendingDisambiguation?: boolean;
   hasActiveFormSession?: boolean;
+  hasPendingApproval?: boolean;
+  detectedContextType?: PageContextType | null;
 }
 
 export interface RequestClassification {
@@ -24,10 +29,10 @@ export interface RequestClassification {
 }
 
 const EXPLICIT_ACTION_RE =
-  /(?:\b(?:click|press|tap|dabao|daba\s*do|open|kholo|khol\s*do|find|locate|where\s+is|kahan\s+hai|kaha\s+hai|kidhar|point\s+(?:to|at|karo)|highlight|fill|bharo|bhar\s*do|daalo|daal\s*do|dalo|type\s+(?:karo|kro|in|into|here)|likho|likh\s*do|scroll|neeche\s+jao|upar\s+jao|download|select|choose|tick|check|uncheck|submit|navigate|go\s+to|search\s+(?:on|par|pe|for)|dhundo|dhoondho|next\s+field|agla\s+field|doosre\s+wale|dusre\s+wale|alternate\s+method|doosre\s+method|dusre\s+method)\b)/i;
+  /(?:\b(?:click|press|tap|dabao|daba\s*do|open|kholo|khol\s*do|find|locate|where\s+is|kahan\s+hai|kaha\s+hai|kidhar|point\s+(?:to|at|karo)|highlight|fill|bharo|bhar\s*do|daalo|daal\s*do|dalo|type\s+(?:karo|kro|in|into|here)|likho|likh\s*do|scroll|neeche\s+jao|upar\s+jao|download|select|choose|tick|check|uncheck|submit|send|bhej\s*do|bhejo|navigate|go\s+to|search\s+(?:on|par|pe|for)|dhundo|dhoondho|next\s+field|agla\s+field|doosre\s+wale|dusre\s+wale|alternate\s+method|doosre\s+method|dusre\s+method)\b)/i;
 
 const EXPLICIT_PAGE_REF_RE =
-  /(?:\b(?:this\s+page|current\s+page|active\s+page|this\s+webpage|webpage|website\s+par|is\s+page|ye\s+page|yeh\s+page|page\s+(?:par|pe|pr|mein|me|kya|explain|summary|summarize|overview|errors?|issues?|alerts?|headings?|links?|buttons?|forms?|tables?)|on\s+this\s+screen|screen\s+(?:par|pe)|visible\s+(?:here|on\s+page)|is\s+form|ye\s+form|this\s+form|these\s+products?|this\s+product|ye\s+product|in\s+dono|compare\s+these|these\s+items|is\s+table|this\s+table|duplicate\s+entries|rto\s+orders?|orders?\s+tab|is\s+button|this\s+button|is\s+field|ismein|isme|isko|yahan|yaha|here\s+on|ord-\d+)\b)/i;
+  /(?:\b(?:this\s+page|current\s+page|active\s+page|this\s+webpage|webpage|website\s+par|is\s+page|ye\s+page|yeh\s+page|page\s+(?:par|pe|pr|mein|me|kya|explain|summary|summarize|overview|errors?|issues?|alerts?|headings?|links?|buttons?|forms?|tables?)|on\s+this\s+screen|screen\s+(?:par|pe)|visible\s+(?:here|on\s+page)|is\s+form|ye\s+form|this\s+form|these\s+products?|this\s+product|ye\s+product|in\s+dono|compare\s+these|these\s+items|is\s+table|this\s+table|duplicate\s+entries|rto\s+orders?|orders?\s+tab|is\s+button|this\s+button|is\s+field|ismein|isme|isko|yahan|yaha|here\s+on|ord-\d+|is\s+thread|this\s+thread|this\s+email|ye\s+email|is\s+portal|this\s+portal|this\s+builder|ye\s+builder)\b)/i;
 
 const GENERAL_KNOWLEDGE_RE =
   /^(?:hi+|hello+|hey+|namaste|pranam|hola|what\s+is|who\s+(?:is|was|are|were)|explain|define|tell\s+me\s+about|write\s+(?:a|an|me)?|draft\s+(?:a|an)?|give\s+me|suggest|compare\s+(?!these\b|this\b)|difference\s+between|how\s+(?:does|do|to|can\s+i)|why\s+(?:is|do|does|are)|translate|summarize\s+(?!this\s+page|the\s+page)|matlab\s+kya|kya\s+hota\s+hai|kya\s+hai\b)/i;
@@ -47,7 +52,12 @@ export function classifyUserRequest(
     };
   }
 
-  if (ctx.hasPendingSlot || ctx.hasPendingDisambiguation || ctx.hasActiveFormSession) {
+  if (
+    ctx.hasPendingSlot ||
+    ctx.hasPendingDisambiguation ||
+    ctx.hasActiveFormSession ||
+    ctx.hasPendingApproval
+  ) {
     return {
       category: "browser_action",
       includePageContext: true,
@@ -76,8 +86,45 @@ export function classifyUserRequest(
     };
   }
 
+  const effectiveContext: PageContextType =
+    ctx.detectedContextType ??
+    (ctx.snapshot && "forms" in ctx.snapshot
+      ? classifyPageContext(ctx.snapshot as PageSnapshot).effectiveType
+      : "unknown");
+
   const hasExplicitAction = EXPLICIT_ACTION_RE.test(qLower);
   const hasExplicitPageRef = EXPLICIT_PAGE_REF_RE.test(qLower);
+
+  // Context-grounded Scenario A-E requests on live interactive work surfaces must NOT drop snapshot!
+  const isWorkSurfaceGoal =
+    effectiveContext !== "unknown" &&
+    ((effectiveContext === "site_app_builder" &&
+      /\b(?:website|app|prompt|build|create|banwani|banao|design|preview|generate|iska|isko)\b/i.test(
+        qLower,
+      )) ||
+      (effectiveContext === "ai_chat_interface" &&
+        /\b(?:ask|prompt|question|pooch|puch|send|bhej|likh|summarize|samjhao|jawab|answer|reply)\b/i.test(
+          qLower,
+        )) ||
+      (effectiveContext === "chat_email_thread" &&
+        /\b(?:reply|draft|email|message|thread|mail|jawab|bhej|likh|summarize|read|padho)\b/i.test(
+          qLower,
+        )) ||
+      ((effectiveContext === "government_tax_portal" ||
+        effectiveContext === "seller_listing_panel" ||
+        effectiveContext === "code_editor" ||
+        effectiveContext === "generic_form") &&
+        /\b(?:field|form|next|step|otp|captcha|login|gst|aadhaar|pan|listing|order|sku|file|code|pr|error|explain|guide|batao|samjhao|check|review)\b/i.test(
+          qLower,
+        )));
+
+  if (isWorkSurfaceGoal) {
+    return {
+      category: "mixed_reason_and_action",
+      includePageContext: true,
+      reason: `context_grounded_${effectiveContext}`,
+    };
+  }
 
   // Mixed queries: e.g., "Compare these two products and pick the better one" or "Explain this error and fix the field"
   if (
@@ -97,7 +144,11 @@ export function classifyUserRequest(
     const isCreativeWritingOnly =
       /\b(?:write|draft|compose)\s+(?:a|an|me)?\s*(?:professional\s+)?(?:email|letter|essay|poem|story|post|caption|code|script|sql|function|message|reply|bio)\b/i.test(
         qLower,
-      ) && !hasExplicitPageRef;
+      ) &&
+      !hasExplicitPageRef &&
+      effectiveContext !== "chat_email_thread" &&
+      effectiveContext !== "site_app_builder" &&
+      effectiveContext !== "ai_chat_interface";
     if (!isCreativeWritingOnly) {
       return {
         category: "browser_action",

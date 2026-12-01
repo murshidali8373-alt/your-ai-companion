@@ -1,0 +1,343 @@
+/**
+ * UNIVERSAL GOAL -> PLAN -> PER-ACTION APPROVAL -> VERIFY LIFECYCLE (Task 2 & Task 5)
+ *
+ * Enforces:
+ * 1. Draft preview before action ("Isko bhej doon / bhar doon?").
+ * 2. Strict per-action approval: approving Fill NEVER auto-approves Send/Submit.
+ * 3. Single-use approval consumption ("Send kar do" approves THAT ONE send only).
+ * 4. Honest post-action verification: if read-back or DOM/outcome observation cannot confirm,
+ *    status MUST be "unverified" (never fake "sent"/"done").
+ * 5. Cross-tab / cross-site transfer guard: never copy data between origins unless explicitly requested.
+ */
+
+import type { PageContextType } from "./page-context-classifier";
+
+export type UniversalDraftKind = "prompt" | "reply" | "question" | "form_values" | "action";
+export type ApprovalScope =
+  "fill_only" | "send_only" | "fill_and_send" | "submit" | "execute_action";
+export type ApprovalActionType = "fill" | "send" | "submit" | "execute";
+
+export interface UniversalPendingApproval {
+  approvalId: string;
+  kind: UniversalDraftKind;
+  scope: ApprovalScope;
+  pageUrl: string;
+  contextType: PageContextType;
+  summaryText: string;
+  draftText?: string | undefined;
+  targetField?: string | null | undefined;
+  targetSelector?: string | null | undefined;
+  sendButtonText?: string | null | undefined;
+  sendButtonSelector?: string | null | undefined;
+  fields?: Record<string, string> | null | undefined;
+  createdAt: string;
+  approvedForExecution: boolean;
+  consumed: boolean;
+}
+
+export interface ApprovalTransitionResult {
+  pending: UniversalPendingApproval;
+  allowed: boolean;
+  reason?: string;
+}
+
+export type VerificationStatus = "verified" | "unverified" | "failed";
+
+export interface ActionVerificationResult {
+  status: VerificationStatus;
+  verified: boolean;
+  detail: string;
+  expectedValue?: string;
+  actualValue?: string;
+}
+
+export interface CrossTabGuardResult {
+  allowed: boolean;
+  crossOrigin: boolean;
+  reason?: string;
+}
+
+export function createUniversalPendingApproval(params: {
+  kind: UniversalDraftKind;
+  scope?: ApprovalScope;
+  pageUrl: string;
+  contextType: PageContextType;
+  summaryText: string;
+  draftText?: string;
+  targetField?: string | null;
+  targetSelector?: string | null;
+  sendButtonText?: string | null;
+  sendButtonSelector?: string | null;
+  fields?: Record<string, string> | null;
+}): UniversalPendingApproval {
+  return {
+    approvalId: `apr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    kind: params.kind,
+    scope: params.scope ?? "fill_only",
+    pageUrl: params.pageUrl,
+    contextType: params.contextType,
+    summaryText: params.summaryText,
+    draftText: params.draftText,
+    targetField: params.targetField ?? null,
+    targetSelector: params.targetSelector ?? null,
+    sendButtonText: params.sendButtonText ?? null,
+    sendButtonSelector: params.sendButtonSelector ?? null,
+    fields: params.fields ?? null,
+    createdAt: new Date().toISOString(),
+    approvedForExecution: false,
+    consumed: false,
+  };
+}
+
+/**
+ * Grants explicit user approval for the current pending item.
+ * Approving "fill" sets scope="fill_only" (cannot send).
+ * Approving "send" or "fill_and_send" requires explicit choice.
+ */
+export function grantApprovalDecision(
+  pending: UniversalPendingApproval,
+  decision: "approve_fill" | "approve_send" | "approve_fill_and_send" | "approve_action",
+): UniversalPendingApproval {
+  if (pending.consumed) {
+    throw new Error(
+      "Cannot approve an already consumed approval token. Create a new pending action.",
+    );
+  }
+  let nextScope: ApprovalScope = pending.scope;
+  if (decision === "approve_fill") nextScope = "fill_only";
+  else if (decision === "approve_send") nextScope = "send_only";
+  else if (decision === "approve_fill_and_send") nextScope = "fill_and_send";
+  else if (decision === "approve_action") {
+    nextScope = pending.scope === "submit" ? "submit" : "execute_action";
+  }
+
+  return {
+    ...pending,
+    scope: nextScope,
+    approvedForExecution: true,
+  };
+}
+
+/**
+ * Consumes a pending approval for ONE single execution.
+ * Guarantees per-action approval: once consumed, any future send/fill MUST request fresh approval.
+ */
+export function consumeSingleUseApproval(
+  pending: UniversalPendingApproval | null | undefined,
+  requestedAction: ApprovalActionType,
+  currentPageUrl?: string,
+): ApprovalTransitionResult {
+  if (!pending) {
+    return {
+      pending: createUniversalPendingApproval({
+        kind: "action",
+        scope: "fill_only",
+        pageUrl: currentPageUrl || "",
+        contextType: "unknown",
+        summaryText: "No pending approval",
+      }),
+      allowed: false,
+      reason: "No pending user approval exists for this action.",
+    };
+  }
+  if (!pending.approvedForExecution) {
+    return {
+      pending,
+      allowed: false,
+      reason: "Action has not been explicitly approved by the user yet.",
+    };
+  }
+  if (pending.consumed) {
+    return {
+      pending,
+      allowed: false,
+      reason:
+        "Approval was already used for a single action. Request fresh approval for another action.",
+    };
+  }
+  if (
+    currentPageUrl &&
+    pending.pageUrl &&
+    safeOrigin(currentPageUrl) &&
+    safeOrigin(pending.pageUrl) &&
+    safeOrigin(currentPageUrl) !== safeOrigin(pending.pageUrl)
+  ) {
+    return {
+      pending,
+      allowed: false,
+      reason: "Page origin changed since approval was drafted; fresh approval is required.",
+    };
+  }
+
+  // Enforce scope boundaries strictly
+  if (requestedAction === "send" || requestedAction === "submit") {
+    const canSend =
+      pending.scope === "send_only" ||
+      pending.scope === "fill_and_send" ||
+      pending.scope === "submit";
+    if (!canSend) {
+      return {
+        pending,
+        allowed: false,
+        reason: `Current approval only covers "${pending.scope}". Explicit approval is required before sending/submitting.`,
+      };
+    }
+  } else if (requestedAction === "fill") {
+    const canFill = pending.scope === "fill_only" || pending.scope === "fill_and_send";
+    if (!canFill) {
+      return {
+        pending,
+        allowed: false,
+        reason: `Current approval scope "${pending.scope}" does not authorize filling.`,
+      };
+    }
+  }
+
+  return {
+    pending: {
+      ...pending,
+      consumed: true,
+    },
+    allowed: true,
+  };
+}
+
+/**
+ * Transitions from verified fill into a fresh unapproved send prompt.
+ */
+export function createFollowUpSendApproval(
+  previousFill: UniversalPendingApproval,
+): UniversalPendingApproval {
+  return createUniversalPendingApproval({
+    kind: previousFill.kind,
+    scope: "send_only",
+    pageUrl: previousFill.pageUrl,
+    contextType: previousFill.contextType,
+    summaryText: `Value filled and verified. Send via "${previousFill.sendButtonText || "Send / Submit"}"?`,
+    draftText: previousFill.draftText,
+    targetField: previousFill.targetField,
+    targetSelector: previousFill.targetSelector,
+    sendButtonText: previousFill.sendButtonText,
+    sendButtonSelector: previousFill.sendButtonSelector,
+  });
+}
+
+function normalizeForReadback(val: unknown): string {
+  return String(val ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function evaluateFillVerification(params: {
+  expectedValue: string;
+  actualValue: string | null | undefined;
+  readBackAvailable: boolean;
+}): ActionVerificationResult {
+  if (
+    !params.readBackAvailable ||
+    params.actualValue === undefined ||
+    params.actualValue === null
+  ) {
+    return {
+      status: "unverified",
+      verified: false,
+      detail:
+        "Field write attempted, but read-back verification could not confirm the live value (unverified).",
+      expectedValue: params.expectedValue,
+    };
+  }
+  const exp = normalizeForReadback(params.expectedValue);
+  const act = normalizeForReadback(params.actualValue);
+  if (exp === act) {
+    return {
+      status: "verified",
+      verified: true,
+      detail: "Field value verified via DOM read-back.",
+      expectedValue: params.expectedValue,
+      actualValue: params.actualValue,
+    };
+  }
+  return {
+    status: "unverified",
+    verified: false,
+    detail: `Read-back mismatch (expected "${exp.slice(0, 60)}", got "${act.slice(0, 60)}") — unverified.`,
+    expectedValue: params.expectedValue,
+    actualValue: params.actualValue,
+  };
+}
+
+export function evaluateSendOrSubmitVerification(params: {
+  clickSucceeded: boolean;
+  urlChanged?: boolean;
+  domMutated?: boolean;
+  inputCleared?: boolean;
+  newResponseText?: string | null;
+  errorFeedback?: string | null;
+}): ActionVerificationResult {
+  if (!params.clickSucceeded) {
+    return {
+      status: "failed",
+      verified: false,
+      detail: params.errorFeedback || "Send/Submit click did not execute.",
+    };
+  }
+  if (params.errorFeedback) {
+    return {
+      status: "unverified",
+      verified: false,
+      detail: `Page reported warning/error after click: ${params.errorFeedback} (unverified).`,
+    };
+  }
+  const hasObservedOutcome = Boolean(
+    params.urlChanged ||
+    params.domMutated ||
+    params.inputCleared ||
+    (params.newResponseText && params.newResponseText.trim().length > 0),
+  );
+  if (!hasObservedOutcome) {
+    return {
+      status: "unverified",
+      verified: false,
+      detail:
+        "Clicked Send/Submit, but no page change, message append, or input clear could be confirmed (unverified).",
+    };
+  }
+  return {
+    status: "verified",
+    verified: true,
+    detail: "Send/Submit confirmed via observed page state change.",
+  };
+}
+
+function safeOrigin(url: string): string {
+  try {
+    return new URL(url).origin.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Cross-tab / cross-site data transfer guard (Task 5).
+ * Blocks copying data from one site/tab to another unless user explicitly requested cross-site transfer.
+ */
+export function checkCrossTabTransferGuard(params: {
+  sourceUrl?: string | null;
+  targetUrl?: string | null;
+  userRequestedTransfer?: boolean;
+}): CrossTabGuardResult {
+  const srcOrigin = params.sourceUrl ? safeOrigin(params.sourceUrl) : "";
+  const dstOrigin = params.targetUrl ? safeOrigin(params.targetUrl) : "";
+  if (!srcOrigin || !dstOrigin || srcOrigin === dstOrigin) {
+    return { allowed: true, crossOrigin: false };
+  }
+  if (params.userRequestedTransfer) {
+    return { allowed: true, crossOrigin: true };
+  }
+  return {
+    allowed: false,
+    crossOrigin: true,
+    reason: `Cross-site data guard: Blocked copying data from ${srcOrigin} to ${dstOrigin} without explicit user request.`,
+  };
+}

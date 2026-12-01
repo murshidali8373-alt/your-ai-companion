@@ -22,17 +22,17 @@ export const AI_BUDDY_SPECIALIST_ROSTER = [
 
 export const AI_BUDDY_CAPABILITIES = {
   available: [
-    "Answer conversation requests through the server's configured language-model provider.",
-    "When the browser extension supplies a bounded page snapshot, explain its visible text, controls, forms, and reported errors.",
-    "Return a page element reference for the extension to highlight or scroll to when the reference is present in the supplied snapshot.",
-    "Use browser-native speech recognition and speech synthesis where the existing interface supports them.",
-    "Use only the authenticated user's saved memories when the existing memory settings allow them and the prompt provides them.",
+    "Operate as a universal companion across any webpage (seller panels, government/tax portals, chat/email threads, AI chat interfaces, website/app builders, code editors, and forms).",
+    "Read bounded live page snapshots (visible text, headings, controls, forms, thread context, and errors) and highlight or point to elements accurately.",
+    "Draft prompts, replies, questions, or form field values in the side panel for explicit user review and per-action approval before filling or sending.",
+    "Execute approved browser actions (fill, verify read-back, click, scroll, open links) and report honest verified or unverified outcomes.",
+    "Use browser-native speech recognition and speech synthesis where supported, plus authenticated user memories when privacy mode permits.",
   ],
   unavailable: [
-    "Do not claim screenshot or image understanding; the current chat pipelines do not send page screenshots to the model.",
-    "Do not claim unrestricted access to browser tabs, protected browser pages, inaccessible frames, or page data that was not supplied.",
-    "Do not claim reliable autonomous clicking, form filling, submission, purchasing, or other website actions; the current Buddy request flow provides guidance and optional highlighting, not a general-purpose action tool.",
-    "Do not claim web research, external services, or other tools unless a specific result is supplied by the application.",
+    "Do not claim screenshot understanding unless a visual screenshot input was supplied in this request.",
+    "Do not claim unrestricted access to protected browser pages (chrome://), inaccessible cross-origin iframes, or unsupplied tab data.",
+    "Never submit forms, send messages/emails, publish, pay, or delete records without explicit per-action user approval; never assume fill approval grants send approval.",
+    "Do not claim an action succeeded unless verification confirmed it; if unconfirmed, explicitly say it is unverified.",
   ],
 } as const;
 

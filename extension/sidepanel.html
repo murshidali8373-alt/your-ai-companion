@@ -1641,6 +1641,55 @@
           </div>
         </div>
 
+        <!-- DETECTED PAGE CONTEXT BANNER (TASK 1) -->
+        <div
+          id="pageContextBannerBar"
+          style="
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 6px 10px;
+            margin-bottom: 6px;
+            border-radius: 8px;
+            background: rgba(14, 165, 233, 0.1);
+            border: 1px solid rgba(14, 165, 233, 0.28);
+            font-size: 11px;
+            color: var(--text);
+          "
+        >
+          <span
+            id="pageContextBannerText"
+            style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+          >
+            🧭 Main yeh page general webpage jaisa samajh raha hoon
+          </span>
+          <select
+            id="pageContextOverrideSelect"
+            aria-label="Correct detected page context"
+            title="Change detected page context"
+            style="
+              max-width: 122px;
+              font-size: 10px;
+              padding: 2px 6px;
+              border-radius: 6px;
+              border: 1px solid var(--border);
+              background: var(--bg-inset);
+              color: var(--text);
+            "
+          >
+            <option value="">Auto-detected</option>
+            <option value="seller_listing_panel">Seller / Listing</option>
+            <option value="government_tax_portal">Gov / Tax Portal</option>
+            <option value="chat_email_thread">Chat / Email</option>
+            <option value="ai_chat_interface">AI Chat</option>
+            <option value="site_app_builder">Site / App Builder</option>
+            <option value="code_editor">Code / Repo</option>
+            <option value="generic_form">Form</option>
+            <option value="unknown">General</option>
+          </select>
+        </div>
+
         <!-- CONVERSATION HISTORY -->
         <div class="history-container">
           <div id="historyBox" class="history-box">
@@ -1668,6 +1717,88 @@
           <span class="mode-pill" data-mode="research">🔍 Research</span>
           <span class="mode-pill" data-mode="file">📑 Files</span>
           <span class="mode-pill" data-mode="workflow">🔄 Workflow</span>
+        </div>
+
+        <!-- UNIVERSAL DRAFT APPROVAL CARD (TASK 2) -->
+        <div id="universalDraftCard" class="confirm-card" style="margin-bottom: 6px" hidden>
+          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px">
+            <h4 style="font-size: 11px; color: var(--accent-cyan); margin: 0">
+              📝 Draft Ready for Approval
+            </h4>
+            <span
+              id="universalDraftKindBadge"
+              style="font-size: 10px; color: var(--text-muted); font-weight: 600"
+            >
+              draft
+            </span>
+          </div>
+          <div
+            id="universalDraftTargetInfo"
+            style="font-size: 10px; color: var(--text-muted); margin-bottom: 4px"
+          ></div>
+          <pre
+            id="universalDraftText"
+            style="
+              margin: 0 0 6px;
+              padding: 7px 8px;
+              max-height: 115px;
+              overflow-y: auto;
+              white-space: pre-wrap;
+              word-break: break-word;
+              font-family: inherit;
+              font-size: 11px;
+              line-height: 1.4;
+              background: var(--bg-inset);
+              border: 1px solid var(--border);
+              border-radius: var(--radius-sm);
+              color: var(--text);
+            "
+          ></pre>
+          <p id="universalDraftQuestion" style="font-size: 11px; color: var(--warning); margin: 0 0 6px">
+            Isko bhej doon / bhar doon?
+          </p>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap">
+            <button
+              type="button"
+              id="draftApproveFillBtn"
+              style="
+                padding: 4px 10px;
+                font-size: 11px;
+                background: var(--accent);
+                color: white;
+                border: none;
+                border-radius: var(--radius-sm);
+                font-weight: 600;
+                cursor: pointer;
+              "
+            >
+              Bhar Do (Fill &amp; Verify)
+            </button>
+            <button
+              type="button"
+              id="draftApproveSendBtn"
+              style="
+                padding: 4px 10px;
+                font-size: 11px;
+                background: #0284c7;
+                color: white;
+                border: none;
+                border-radius: var(--radius-sm);
+                font-weight: 600;
+                cursor: pointer;
+              "
+            >
+              Bhej Do (Send)
+            </button>
+            <button
+              type="button"
+              id="draftCancelBtn"
+              class="ghost"
+              style="padding: 4px 10px; font-size: 11px"
+            >
+              Cancel
+            </button>
+          </div>
         </div>
 
         <!-- PREMIUM COMMAND COMPOSER -->
@@ -1716,7 +1847,7 @@
             class="composer-input"
             rows="2"
             aria-label="Ask AI Buddy or enter a browser task"
-            placeholder="Ask anything... or command: 'Check pending Meesho orders'"
+            placeholder="Ask anything... on any webpage, form, chat, builder, or portal"
           ></textarea>
           <div class="composer-footer">
             <div class="composer-tools">

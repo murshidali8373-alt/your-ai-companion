@@ -106,6 +106,20 @@ const bodySchema = z.object({
     .optional(),
   sessionContext: z.record(z.unknown()).nullable().optional(),
   activeTabId: z.number().int().nullable().optional(),
+  pageContextOverride: z
+    .enum([
+      "seller_listing_panel",
+      "government_tax_portal",
+      "chat_email_thread",
+      "ai_chat_interface",
+      "site_app_builder",
+      "code_editor",
+      "generic_form",
+      "unknown",
+    ])
+    .nullable()
+    .optional(),
+  hasPendingApproval: z.boolean().optional(),
   idempotencyKey: z.string().max(120).optional(),
   correlationId: z.string().max(80).optional(),
 });
@@ -206,6 +220,8 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               actionContext: parsed.actionContext,
               sessionContext: (parsed.sessionContext ?? null) as never,
               activeTabId: parsed.activeTabId ?? null,
+              pageContextOverride: parsed.pageContextOverride ?? null,
+              hasPendingApproval: parsed.hasPendingApproval ?? false,
             });
             const payload = { ...result, correlationId: span.correlationId };
             completeIdempotencyLock(idem.lockKey, payload);
@@ -231,6 +247,8 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               actionContext: parsed.actionContext,
               sessionContext: (parsed.sessionContext ?? null) as never,
               activeTabId: parsed.activeTabId ?? null,
+              pageContextOverride: parsed.pageContextOverride ?? null,
+              hasPendingApproval: parsed.hasPendingApproval ?? false,
             });
             const payload = { ...result, guest: true, correlationId: span.correlationId };
             completeIdempotencyLock(idem.lockKey, payload);

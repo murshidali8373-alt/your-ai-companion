@@ -16,9 +16,15 @@ import {
   buildSystemPrompt,
   parseBuddyReply,
   type BuddyActionType,
+  type BuddyDraftContent,
   type BuddyReply,
   type PlannedActionStep,
 } from "./ai/prompt";
+import {
+  classifyPageContext,
+  type DetectedPageContext,
+  type PageContextType,
+} from "@/shared/page-context-classifier";
 import { getBuddyPreset } from "./ai/buddy-personas";
 import { recommendSpecialistBuddy, type BuddyModeRecommendation } from "./ai/mode-recommendations";
 import {
@@ -91,6 +97,8 @@ export interface AskInput {
   } | null;
   sessionContext?: TaskSessionContext | null;
   activeTabId?: number | null;
+  pageContextOverride?: PageContextType | null;
+  hasPendingApproval?: boolean;
 }
 
 function sanitizeTextForPrompt(raw: string): string {
@@ -234,6 +242,9 @@ export interface AskOutput {
   proactiveSuggestions?: ProactiveSuggestion[] | null;
   workflowDraft?: ParsedNaturalWorkflow | null;
   costTelemetry?: TaskSessionContext["costTelemetry"] | null;
+  detectedPageContext?: DetectedPageContext | null;
+  draftContent?: BuddyDraftContent | null;
+  untrustedContentWarning?: string | null;
   selfHealing?: {
     reportId: string;
     fingerprint: string;
@@ -1192,11 +1203,17 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     void err;
   }
 
+  const detectedPageContext = classifyPageContext(
+    input.snapshot ?? null,
+    input.pageContextOverride ?? null,
+  );
   const requestClass = classifyUserRequest(question, {
     snapshot: input.snapshot,
     history: input.history,
     intentHint: input.intent,
     hasPendingSlot: Boolean(input.actionContext?.pendingSlotType),
+    hasPendingApproval: Boolean(input.hasPendingApproval),
+    detectedContextType: detectedPageContext.effectiveType,
   });
   const isGeneralChat = requestClass.category === "general_chat" || input.intent === "general";
 
@@ -1213,10 +1230,11 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     : safeSnapshot
       ? buildPageContext(safeSnapshot)
       : "No page context available.";
-  const pageContext =
+  const pageWrap =
     !isGeneralChat && safeSnapshot
-      ? wrapUntrustedContent("active_webpage", rawPageContext, correlationId).wrapped
-      : rawPageContext;
+      ? wrapUntrustedContent("active_webpage", rawPageContext, correlationId)
+      : null;
+  const pageContext = pageWrap ? pageWrap.wrapped : rawPageContext;
   const system = buildSystemPrompt({
     persona: {
       name: persona.name,
@@ -1234,13 +1252,25 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     providerDisclosure: "Google Gemini",
     interpretMode: input.intent === "interpret_command",
     chatMode: isGeneralChat ? "general" : "page",
+    detectedPageContext: isGeneralChat ? null : detectedPageContext,
   });
   const rawDocSummary = input.uploadedDocumentSummary
     ? `UPLOADED DOCUMENT IN SESSION:\nFile: ${input.uploadedDocumentSummary.fileName} (Type: ${input.uploadedDocumentSummary.documentType})\nAvailable extracted fields: ${input.uploadedDocumentSummary.availableFields.join(", ") || "none"}`
     : "";
-  const docSummaryBlock = rawDocSummary
-    ? `\n\n${wrapUntrustedContent("uploaded_document", rawDocSummary, correlationId).wrapped}`
-    : "";
+  const docWrap = rawDocSummary
+    ? wrapUntrustedContent("uploaded_document", rawDocSummary, correlationId)
+    : null;
+  const docSummaryBlock = docWrap ? `\n\n${docWrap.wrapped}` : "";
+  const flaggedSignals = [
+    ...(pageWrap?.scan.flagged ? pageWrap.scan.signals : []),
+    ...(docWrap?.scan.flagged ? docWrap.scan.signals : []),
+  ];
+  const untrustedContentWarning =
+    flaggedSignals.length > 0
+      ? persona.language === "english"
+        ? `Security Notice: Embedded instruction-like content (${Array.from(new Set(flaggedSignals)).join(", ")}) was detected inside the webpage/message and safely ignored.`
+        : `Security Notice: Page/message content mein instruction-like text (${Array.from(new Set(flaggedSignals)).join(", ")}) mila jise maine ignore kar diya hai.`
+      : null;
   const ctxParts: string[] = [];
   if (!isGeneralChat) {
     if (input.actionContext?.lastTargetField) {
@@ -1280,6 +1310,8 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     sessionContext: input.sessionContext,
     uploadedDocumentSummary: input.uploadedDocumentSummary,
     actionContext: input.actionContext,
+    pageContextOverride: input.pageContextOverride,
+    hasPendingApproval: input.hasPendingApproval,
     userMemories: memories.map((m, idx) => ({
       id: `mem_${idx}`,
       kind: "long_term_fact" as const,
@@ -1315,14 +1347,25 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     question,
     activeSlug: persona.slug,
     language: persona.language,
+    contextType: detectedPageContext.effectiveType,
   });
 
   const autoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
   const hasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
   const strictSelection = !autoRoutingEnabled;
 
+  const taskAwareIntent: TaskIntent = isGeneralChat
+    ? "general"
+    : autoRoutingEnabled &&
+        input.intent === "answer" &&
+        (detectedPageContext.effectiveType === "site_app_builder" ||
+          detectedPageContext.effectiveType === "code_editor" ||
+          detectedPageContext.effectiveType === "chat_email_thread")
+      ? "plan"
+      : input.intent;
+
   const routingParams = {
-    intent: isGeneralChat ? ("general" as TaskIntent) : input.intent,
+    intent: taskAwareIntent,
     needsVision: !isGeneralChat && Boolean(input.screenshotBase64),
     contextTokens: estimateTokens(system + user) + 1200,
     latencySensitive: input.intent === "locate_element",
@@ -1377,7 +1420,7 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
             screenshotBase64: input.screenshotBase64,
             userApiKey: input.userApiKey,
             preferredModel: input.preferredModel,
-            strictModel: hasExplicitModel,
+            strictModel: hasExplicitModel || strictSelection,
           })
         : null;
 
@@ -1405,9 +1448,12 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
           customBaseUrl: input.customBaseUrl ?? undefined,
           userProvider: routingDecision.effectiveProvider,
           allowProviderFallback: !strictSelection,
-          allowModelFailover: !hasExplicitModel,
+          allowModelFailover: !hasExplicitModel && !strictSelection,
         });
     const reply = parseBuddyReply(result.text);
+    if (untrustedContentWarning && !reply.answer.includes("Security Notice")) {
+      reply.answer = `⚠️ ${untrustedContentWarning}\n\n${reply.answer}`;
+    }
 
     let highlightSelector: string | null = null;
     let targetRect: SnapshotElement["rect"] | null = null;
@@ -1503,6 +1549,7 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       targetField: reply.targetField ?? null,
       targetValue: reply.targetValue ?? null,
       fields: reply.fields ?? null,
+      draftContent: reply.draftContent ?? null,
       scrollDirection: reply.scrollDirection ?? null,
       scrollTarget: reply.scrollTarget ?? null,
       steps: reply.steps ?? null,
@@ -1524,6 +1571,8 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       workflowDraft: unifiedResult.workflowDraft ?? null,
       costTelemetry:
         unifiedResult.costTelemetry ?? unifiedResult.sessionContext.costTelemetry ?? null,
+      detectedPageContext,
+      untrustedContentWarning,
     };
   } catch (error) {
     const aiError =
@@ -1676,11 +1725,17 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     }
   }
 
+  const detectedPageContext = classifyPageContext(
+    input.snapshot ?? null,
+    input.pageContextOverride ?? null,
+  );
   const requestClass = classifyUserRequest(question, {
     snapshot: input.snapshot,
     history: input.history,
     intentHint: input.intent,
     hasPendingSlot: Boolean(input.actionContext?.pendingSlotType),
+    hasPendingApproval: Boolean(input.hasPendingApproval),
+    detectedContextType: detectedPageContext.effectiveType,
   });
   const isGeneralChat = requestClass.category === "general_chat" || input.intent === "general";
 
@@ -1697,10 +1752,11 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     : safeSnapshot
       ? buildPageContext(safeSnapshot)
       : "No page context available.";
-  const pageContext =
+  const pageWrap =
     !isGeneralChat && safeSnapshot
-      ? wrapUntrustedContent("active_webpage", rawPageContext, guestCorrelationId).wrapped
-      : rawPageContext;
+      ? wrapUntrustedContent("active_webpage", rawPageContext, guestCorrelationId)
+      : null;
+  const pageContext = pageWrap ? pageWrap.wrapped : rawPageContext;
   const system = buildSystemPrompt({
     persona: {
       name: persona.name,
@@ -1718,13 +1774,25 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     providerDisclosure: "Google Gemini",
     interpretMode: input.intent === "interpret_command",
     chatMode: isGeneralChat ? "general" : "page",
+    detectedPageContext: isGeneralChat ? null : detectedPageContext,
   });
   const rawDocSummary = input.uploadedDocumentSummary
     ? `UPLOADED DOCUMENT IN SESSION:\nFile: ${input.uploadedDocumentSummary.fileName} (Type: ${input.uploadedDocumentSummary.documentType})\nAvailable extracted fields: ${input.uploadedDocumentSummary.availableFields.join(", ") || "none"}`
     : "";
-  const docSummaryBlock = rawDocSummary
-    ? `\n\n${wrapUntrustedContent("uploaded_document", rawDocSummary, guestCorrelationId).wrapped}`
-    : "";
+  const docWrap = rawDocSummary
+    ? wrapUntrustedContent("uploaded_document", rawDocSummary, guestCorrelationId)
+    : null;
+  const docSummaryBlock = docWrap ? `\n\n${docWrap.wrapped}` : "";
+  const guestFlaggedSignals = [
+    ...(pageWrap?.scan.flagged ? pageWrap.scan.signals : []),
+    ...(docWrap?.scan.flagged ? docWrap.scan.signals : []),
+  ];
+  const untrustedContentWarning =
+    guestFlaggedSignals.length > 0
+      ? persona.default_language === "english"
+        ? `Security Notice: Embedded instruction-like content (${Array.from(new Set(guestFlaggedSignals)).join(", ")}) was detected inside the webpage/message and safely ignored.`
+        : `Security Notice: Page/message content mein instruction-like text (${Array.from(new Set(guestFlaggedSignals)).join(", ")}) mila jise maine ignore kar diya hai.`
+      : null;
   const ctxParts: string[] = [];
   if (!isGeneralChat) {
     if (input.actionContext?.lastTargetField) {
@@ -1764,6 +1832,8 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     sessionContext: input.sessionContext,
     uploadedDocumentSummary: input.uploadedDocumentSummary,
     actionContext: input.actionContext,
+    pageContextOverride: input.pageContextOverride,
+    hasPendingApproval: input.hasPendingApproval,
     hasVision: !isGeneralChat && Boolean(input.screenshotBase64),
   });
 
@@ -1784,14 +1854,25 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     question,
     activeSlug: persona.slug,
     language: persona.default_language,
+    contextType: detectedPageContext.effectiveType,
   });
 
   const autoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
   const hasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
   const strictSelection = !autoRoutingEnabled;
 
+  const taskAwareIntent: TaskIntent = isGeneralChat
+    ? "general"
+    : autoRoutingEnabled &&
+        input.intent === "answer" &&
+        (detectedPageContext.effectiveType === "site_app_builder" ||
+          detectedPageContext.effectiveType === "code_editor" ||
+          detectedPageContext.effectiveType === "chat_email_thread")
+      ? "plan"
+      : input.intent;
+
   const routingParams = {
-    intent: isGeneralChat ? ("general" as TaskIntent) : input.intent,
+    intent: taskAwareIntent,
     needsVision: !isGeneralChat && Boolean(input.screenshotBase64),
     contextTokens: estimateTokens(system + user) + 1200,
     latencySensitive: input.intent === "locate_element",
@@ -1846,7 +1927,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
             screenshotBase64: input.screenshotBase64,
             userApiKey: input.userApiKey,
             preferredModel: input.preferredModel,
-            strictModel: hasExplicitModel,
+            strictModel: hasExplicitModel || strictSelection,
           })
         : null;
 
@@ -1874,10 +1955,13 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
           customBaseUrl: input.customBaseUrl ?? undefined,
           userProvider: routingDecision.effectiveProvider,
           allowProviderFallback: !strictSelection,
-          allowModelFailover: !hasExplicitModel,
+          allowModelFailover: !hasExplicitModel && !strictSelection,
         });
 
     const reply = parseBuddyReply(result.text);
+    if (untrustedContentWarning && !reply.answer.includes("Security Notice")) {
+      reply.answer = `⚠️ ${untrustedContentWarning}\n\n${reply.answer}`;
+    }
     let highlightSelector: string | null = null;
     let targetRect: SnapshotElement["rect"] | null = null;
     let resolved: SnapshotElement | null = null;
@@ -1937,6 +2021,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       targetField: reply.targetField ?? null,
       targetValue: reply.targetValue ?? null,
       fields: reply.fields ?? null,
+      draftContent: reply.draftContent ?? null,
       scrollDirection: reply.scrollDirection ?? null,
       scrollTarget: reply.scrollTarget ?? null,
       steps: reply.steps ?? null,
@@ -1958,6 +2043,8 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       workflowDraft: unifiedResult.workflowDraft ?? null,
       costTelemetry:
         unifiedResult.costTelemetry ?? unifiedResult.sessionContext.costTelemetry ?? null,
+      detectedPageContext,
+      untrustedContentWarning,
     };
   } catch (error) {
     const aiError =

@@ -503,6 +503,7 @@ let cachedProviderStatuses = {};
 let cachedModelDiscovery = {};
 const warnedMissingProviders = new Set();
 const recommendedModesShown = new Set();
+const recommendedTaskKeys = new Set();
 
 const DEFAULT_PROVIDER_META = {
   auto: {
@@ -593,6 +594,428 @@ let currentTrackedOriginPath = "";
 let lastExecutionAttempt = null;
 let pendingAutoListenAfterSpeech = false;
 let pendingAutoMicRequest = null;
+let userContextOverride = null;
+let lastDetectedPageContext = null;
+let lastPageSnapshot = null;
+let pendingUniversalDraft = null;
+let crossSiteTransferSource = null;
+
+const PAGE_CONTEXT_LABELS_CLIENT = {
+  seller_listing_panel: { labelEn: "Seller / Listing Panel", labelHi: "seller / listing panel" },
+  government_tax_portal: { labelEn: "Government / Tax Portal", labelHi: "government / tax portal" },
+  chat_email_thread: { labelEn: "Chat / Email Thread", labelHi: "chat / email thread" },
+  ai_chat_interface: { labelEn: "AI Chat Interface", labelHi: "AI chat interface" },
+  site_app_builder: { labelEn: "Website / App Builder", labelHi: "website / app builder" },
+  code_editor: { labelEn: "Code Editor / Repository", labelHi: "code editor / repository" },
+  generic_form: { labelEn: "Generic Form", labelHi: "form page" },
+  unknown: { labelEn: "General Webpage", labelHi: "general webpage" },
+};
+
+function classifyPageContextClient(snapshot, overrideVal = userContextOverride) {
+  const validOverride =
+    overrideVal && Object.prototype.hasOwnProperty.call(PAGE_CONTEXT_LABELS_CLIENT, overrideVal)
+      ? overrideVal
+      : null;
+  if (!snapshot) {
+    const eff = validOverride || "unknown";
+    const info = PAGE_CONTEXT_LABELS_CLIENT[eff] || PAGE_CONTEXT_LABELS_CLIENT.unknown;
+    return {
+      detectedType: "unknown",
+      effectiveType: eff,
+      overriddenByUser: Boolean(validOverride),
+      labelEn: info.labelEn,
+      labelHi: info.labelHi,
+      hasLoginOrOtpOrCaptcha: false,
+    };
+  }
+  const url = String(snapshot.url || "").toLowerCase();
+  const title = String(snapshot.title || "").toLowerCase();
+  const text = String(snapshot.text || "").slice(0, 3500).toLowerCase();
+  const headings = (snapshot.headings || []).map((h) => h.name || "").join(" ").toLowerCase();
+  const forms = snapshot.forms || [];
+  const controls = snapshot.controls || [];
+  const formText = forms
+    .map((f) => [f.name, f.placeholder, f.ariaLabel, f.role, f.tag].filter(Boolean).join(" "))
+    .join(" ")
+    .toLowerCase();
+  const controlText = controls
+    .map((c) => [c.name, c.ariaLabel, c.role, c.tag, c.title].filter(Boolean).join(" "))
+    .join(" ")
+    .toLowerCase();
+  const combined = `${url}\n${title}\n${headings}\n${formText}\n${controlText}\n${text}`;
+  const hasRichInput = forms.some(
+    (f) => f.role === "textarea" || f.tag === "textarea" || f.controlFramework === "contenteditable",
+  );
+  const hasSendCtrl = controls.some((c) =>
+    /\b(?:send|submit|post|reply|bhejo|run|generate|build|ask)\b/i.test(
+      `${c.name || ""} ${c.ariaLabel || ""} ${c.title || ""}`,
+    ),
+  );
+  const hasEmailHeaders = /\b(?:subject|inbox|sent\s+mail|drafts|reply\s+all|forward|compose|cc\b|bcc\b|recipient)\b/i.test(
+    `${formText} ${controlText} ${headings}`,
+  );
+  const scores = {
+    government_tax_portal:
+      (/\.gov(?:\.[a-z]{2})?\b|\/e-?filing\b|\/taxpayer\b/i.test(url) ? 3 : 0) +
+      (/\b(?:gstin|gstr[-\s]?\d|taxpayer|challan|aadhaar|uidai|pan\s*number|tan\b|e-?way\s*bill)\b/i.test(combined) ? 3 : 0),
+    seller_listing_panel:
+      (/\b(?:sku|catalog|catalogue|inventory|sub[-\s]?order|shipment|ready\s+to\s+ship|return\s+rate|rto|hsn\s*code|listing\s*(?:id|price|status))\b/i.test(combined) ? 3 : 0) +
+      (/\b(?:seller\s*(?:panel|dashboard|hub|central)|supplier\s*panel|add\s*product|orders?\s*tab|pending\s*orders?)\b/i.test(combined) ? 2 : 0),
+    site_app_builder:
+      (forms.some((f) => /\b(?:describe\s+(?:your\s+)?(?:app|website|site|ui|project)|build\s+(?:an?\s+)?app|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(`${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`)) ? 4 : 0) +
+      (/\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|ui|code)|export\s+code)\b/i.test(`${controlText} ${headings} ${title}`) && (hasRichInput || hasSendCtrl) ? 3 : 0),
+    chat_email_thread:
+      (hasEmailHeaders ? 3 : 0) +
+      (/\b(?:reply|replied|thread|unread|last\s+seen|message\s+history|conversation)\b/i.test(combined) && hasRichInput ? 2 : 0),
+    ai_chat_interface:
+      (!hasEmailHeaders && forms.some((f) => /\b(?:ask\s+anything|ask\s+(?:me|a\s+question)|message\s+assistant|prompt|type\s+your\s+question|chat\s+input)\b/i.test(`${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`)) ? 3 : 0) +
+      (!hasEmailHeaders && /\b(?:new\s+chat|regenerate|stop\s+generating|copy\s+response|reasoning|thinking|choose\s+model)\b/i.test(`${controlText} ${headings} ${title}`) && (hasRichInput || hasSendCtrl) ? 3 : 0),
+    code_editor:
+      (/\b(?:pull\s+request|commits?|branch(?:es)?|diff|repository|code\s+review|terminal|package\.json|tsconfig)\b/i.test(`${controlText} ${headings} ${title} ${text.slice(0, 1200)}`) ? 3 : 0) +
+      (/\/(?:blob|tree|pull|commit|issues|editor|workspace)\b/i.test(url) ? 2 : 0),
+  };
+  let detectedType = "unknown";
+  let best = 0;
+  for (const [k, v] of Object.entries(scores)) {
+    if (v > best) {
+      best = v;
+      detectedType = k;
+    }
+  }
+  if (best < 2 && forms.length >= 1) detectedType = "generic_form";
+  const effectiveType = validOverride || detectedType;
+  const info = PAGE_CONTEXT_LABELS_CLIENT[effectiveType] || PAGE_CONTEXT_LABELS_CLIENT.unknown;
+  const hasLoginOrOtpOrCaptcha =
+    forms.some((f) => f.sensitive || /\b(?:password|passwd|otp|pin|cvv|captcha)\b/i.test(`${f.name || ""} ${f.placeholder || ""}`)) ||
+    /\b(?:enter\s+otp|verify\s+otp|resend\s+otp|captcha|security\s+code|login\s+with\s+otp)\b/i.test(combined);
+  return {
+    detectedType,
+    effectiveType,
+    overriddenByUser: Boolean(validOverride && validOverride !== detectedType),
+    labelEn: info.labelEn,
+    labelHi: info.labelHi,
+    hasLoginOrOtpOrCaptcha,
+  };
+}
+
+function updatePageContextBannerUI(ctxInfo) {
+  if (!ctxInfo) return;
+  lastDetectedPageContext = ctxInfo;
+  const info = PAGE_CONTEXT_LABELS_CLIENT[ctxInfo.effectiveType] || PAGE_CONTEXT_LABELS_CLIENT.unknown;
+  const active = typeof getActiveBuddy === "function" ? getActiveBuddy() : null;
+  const isEnglish = active?.defaultLanguage === "english";
+  const bannerEl = $("pageContextBannerText");
+  if (bannerEl) {
+    const lockTag = ctxInfo.hasLoginOrOtpOrCaptcha ? " 🔒 Login/OTP/CAPTCHA" : "";
+    bannerEl.textContent = isEnglish
+      ? `🧭 I understand this page as ${info.labelEn}${lockTag}`
+      : `🧭 Main yeh page ${info.labelHi} jaisa samajh raha hoon${lockTag}`;
+  }
+  const selEl = $("pageContextOverrideSelect");
+  if (selEl) {
+    selEl.value = userContextOverride || "";
+  }
+}
+
+function normalizeDraftReadback(val) {
+  return String(val ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function checkCrossSiteGuardClient(sourceUrl, targetUrl, userPromptText = "") {
+  try {
+    if (!sourceUrl || !targetUrl) return { allowed: true };
+    const srcOrigin = new URL(sourceUrl).origin.toLowerCase();
+    const dstOrigin = new URL(targetUrl).origin.toLowerCase();
+    if (!srcOrigin || !dstOrigin || srcOrigin === dstOrigin) return { allowed: true };
+    const explicitTransfer = /\b(?:copy|paste|transfer|move|send|share|bhej|daal)\b.*\b(?:to|from|across|other\s+tab|doosre\s+tab|another\s+site)\b/i.test(
+      String(userPromptText || ""),
+    );
+    if (explicitTransfer) return { allowed: true };
+    return {
+      allowed: false,
+      reason: `Cross-site data guard: ${srcOrigin} ka data bina aapke explicit transfer instruction ke ${dstOrigin} par copy nahi kiya jayega.`,
+    };
+  } catch {
+    return { allowed: true };
+  }
+}
+
+function hideUniversalDraftCard() {
+  if ($("universalDraftCard")) $("universalDraftCard").hidden = true;
+}
+
+function showUniversalDraftCard(draft, apiRes = null) {
+  if (!draft || !draft.text) return;
+  const curUrl = lastPageSnapshot?.url || apiRes?.snapshot?.url || "";
+  const ctxType =
+    apiRes?.detectedPageContext?.effectiveType ||
+    lastDetectedPageContext?.effectiveType ||
+    "unknown";
+  const targetField =
+    draft.targetField ||
+    apiRes?.targetField ||
+    (ctxType === "site_app_builder"
+      ? "prompt"
+      : ctxType === "ai_chat_interface"
+        ? "message"
+        : ctxType === "chat_email_thread"
+          ? "reply"
+          : "__CURRENT__");
+  const sendBtnLabel =
+    draft.sendButtonText ||
+    (ctxType === "site_app_builder"
+      ? "Generate / Build / Send"
+      : ctxType === "chat_email_thread"
+        ? "Send"
+        : "Send");
+
+  pendingUniversalDraft = {
+    approvalId: `uapr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    kind: draft.kind || "prompt",
+    scope: "fill_only",
+    pageUrl: curUrl,
+    contextType: ctxType,
+    draftText: String(draft.text).trim(),
+    targetField,
+    targetSelector: apiRes?.targetSelector || apiRes?.highlightSelector || null,
+    sendButtonText: sendBtnLabel,
+    sendButtonSelector: null,
+    fillVerified: false,
+    approvedForExecution: false,
+    consumed: false,
+  };
+
+  if ($("universalDraftKindBadge")) {
+    $("universalDraftKindBadge").textContent = String(pendingUniversalDraft.kind).toUpperCase();
+  }
+  if ($("universalDraftTargetInfo")) {
+    $("universalDraftTargetInfo").textContent = `Target: ${targetField} · Context: ${
+      (PAGE_CONTEXT_LABELS_CLIENT[ctxType] || PAGE_CONTEXT_LABELS_CLIENT.unknown).labelEn
+    }`;
+  }
+  if ($("universalDraftText")) {
+    $("universalDraftText").textContent = pendingUniversalDraft.draftText;
+  }
+  if ($("universalDraftQuestion")) {
+    $("universalDraftQuestion").textContent = "Isko bhej doon / bhar doon?";
+  }
+  if ($("draftApproveFillBtn")) {
+    $("draftApproveFillBtn").hidden = false;
+    $("draftApproveFillBtn").disabled = false;
+  }
+  if ($("draftApproveSendBtn")) {
+    $("draftApproveSendBtn").hidden = false;
+    $("draftApproveSendBtn").disabled = false;
+    $("draftApproveSendBtn").textContent = `Bhej Do (${sendBtnLabel})`;
+  }
+  if ($("universalDraftCard")) {
+    $("universalDraftCard").hidden = false;
+  }
+}
+
+async function executeUniversalDraftFill() {
+  if (!pendingUniversalDraft || pendingUniversalDraft.consumed) {
+    appendHistory("buddy", "⚠️ Koi active draft pending nahi hai.");
+    return;
+  }
+  const activeUrl = lastPageSnapshot?.url || pendingUniversalDraft.pageUrl;
+  if (crossSiteTransferSource && activeUrl) {
+    const guard = checkCrossSiteGuardClient(crossSiteTransferSource, activeUrl, "fill approved draft");
+    if (!guard.allowed) {
+      appendHistory("buddy", `🛡️ ${guard.reason}`);
+      return;
+    }
+  }
+  pendingUniversalDraft.approvedForExecution = true;
+  pendingUniversalDraft.consumed = true;
+  const draftToFill = pendingUniversalDraft;
+
+  setRigEmotion("working", "Filling…");
+  $("statusText").textContent = "Filling & verifying draft in target box…";
+
+  const res = await sendRuntimeMessage({
+    type: "SMART_FILL_FORM",
+    fields: null,
+    options: {
+      overwrite: true,
+      explicitPairs: [
+        {
+          target: draftToFill.targetField || "__CURRENT__",
+          selector: draftToFill.targetSelector || undefined,
+          value: draftToFill.draftText,
+          overwrite: true,
+        },
+      ],
+      explicitUserProvided: true,
+      fromChatCommand: true,
+      noSubmitPrompt: true,
+      fallbackSelector: draftToFill.targetSelector || lastHighlightSelector || undefined,
+    },
+  });
+
+  const filledItem = res?.results?.filled?.[0] || null;
+  const readBackOk = Boolean(
+    res?.ok &&
+      filledItem &&
+      filledItem.verified === true &&
+      typeof filledItem.value === "string" &&
+      normalizeDraftReadback(filledItem.value) ===
+        normalizeDraftReadback(draftToFill.draftText),
+  );
+
+  if (!readBackOk) {
+    setRigEmotion("concerned", "Unverified");
+    const errDetail =
+      res?.results?.errors?.[0]?.error ||
+      res?.message ||
+      "Target input mein value write/read-back confirm nahi ho payi.";
+    const unverifiedMsg = `⚠️ Fill unverified: ${errDetail}`;
+    $("statusText").textContent = unverifiedMsg;
+    recordSessionAction(unverifiedMsg, "unconfirmed");
+    appendHistory("buddy", unverifiedMsg);
+    // Keep pending draft unconsumed on fresh object so user can retry or inspect
+    pendingUniversalDraft = {
+      ...draftToFill,
+      approvalId: `uapr_${Date.now().toString(36)}`,
+      approvedForExecution: false,
+      consumed: false,
+      fillVerified: false,
+    };
+    return false;
+  }
+
+  lastHighlightSelector = filledItem.selector || draftToFill.targetSelector || lastHighlightSelector;
+  // Transition to a fresh UNAPPROVED send_only state (per-action approval rule!)
+  pendingUniversalDraft = {
+    ...draftToFill,
+    approvalId: `uapr_send_${Date.now().toString(36)}`,
+    scope: "send_only",
+    targetSelector: filledItem.selector || draftToFill.targetSelector,
+    approvedForExecution: false,
+    consumed: false,
+    fillVerified: true,
+  };
+
+  if ($("universalDraftQuestion")) {
+    $("universalDraftQuestion").textContent =
+      `✅ Input mein bhar kar verify ho gaya. Ab "${draftToFill.sendButtonText}" par bhejein?`;
+  }
+  if ($("draftApproveFillBtn")) {
+    $("draftApproveFillBtn").hidden = true;
+  }
+  if ($("universalDraftCard")) {
+    $("universalDraftCard").hidden = false;
+  }
+
+  setRigEmotion("happy", "Filled!");
+  const okMsg = `✅ "${filledItem.field || draftToFill.targetField}" mein draft fill aur verify kar diya hai (send nahi kiya). Agar bhejna ho to "Bhej Do" press karein ya "send kar do" bolein.`;
+  $("statusText").textContent = "Draft filled & verified — awaiting send approval.";
+  recordSessionAction(okMsg, "confirmed");
+  appendHistory("buddy", okMsg);
+  return true;
+}
+
+async function executeUniversalDraftSend() {
+  if (!pendingUniversalDraft || pendingUniversalDraft.consumed) {
+    appendHistory("buddy", "⚠️ Is action ke liye koi pending approval nahi hai. Pehle fresh confirmation dein.");
+    return;
+  }
+  // If not filled yet, first fill & verify; only proceed to Send if read-back passes
+  if (!pendingUniversalDraft.fillVerified) {
+    const filledOk = await executeUniversalDraftFill();
+    if (!filledOk || !pendingUniversalDraft) {
+      return;
+    }
+  }
+
+  // Consume this ONE single-use send approval immediately so it can NEVER trigger another send
+  const sendDraft = pendingUniversalDraft;
+  sendDraft.approvedForExecution = true;
+  sendDraft.consumed = true;
+  pendingUniversalDraft = null;
+  hideUniversalDraftCard();
+
+  setRigEmotion("working", "Sending…");
+  $("statusText").textContent = `Executing "${sendDraft.sendButtonText}"…`;
+
+  const preSnapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }, { silent: true }).catch(
+    () => null,
+  );
+  const preUrl = preSnapRes?.snapshot?.url || sendDraft.pageUrl || "";
+  const preTextLen = String(preSnapRes?.snapshot?.text || "").trim().length;
+
+  const clickRes = await sendRuntimeMessage({
+    type: "EXECUTE_ACTION",
+    action: "click",
+    selector: sendDraft.sendButtonSelector || undefined,
+    value: sendDraft.sendButtonText || "Send",
+    options: {
+      alternateTargets: ["Send", "Submit", "Generate", "Build", "Post", "Reply"],
+    },
+  });
+
+  if (!clickRes?.ok) {
+    setRigEmotion("concerned", "Unverified");
+    const failMsg = `⚠️ Send unverified: ${clickRes?.message || "Send/Submit button execute nahi ho paya."}`;
+    $("statusText").textContent = failMsg;
+    recordSessionAction(failMsg, "failed");
+    appendHistory("buddy", failMsg);
+    return;
+  }
+
+  const obs = await sendRuntimeMessage({
+    type: "OBSERVE_POST_ACTION",
+    options: {
+      delayMs: sendDraft.contextType === "ai_chat_interface" ? 1400 : 900,
+      targetSelector: sendDraft.targetSelector || null,
+      previousUrl: preUrl,
+      previousTextLength: preTextLen,
+    },
+  }).catch(() => null);
+
+  if (obs?.errorFeedback) {
+    setRigEmotion("concerned", "Page Alert");
+    const warnMsg = `⚠️ Send ke baad page ne alert diya: "${obs.errorFeedback}" (unverified).`;
+    $("statusText").textContent = warnMsg;
+    recordSessionAction(warnMsg, "unconfirmed");
+    appendHistory("buddy", warnMsg);
+    return;
+  }
+
+  const confirmedChange = Boolean(
+    obs?.urlChanged ||
+      obs?.inputCleared ||
+      obs?.domMutated ||
+      obs?.latestReplyText ||
+      clickRes.stateChange === "navigated" ||
+      clickRes.stateChange === "modal_opened",
+  );
+
+  if (!confirmedChange) {
+    setRigEmotion("concerned", "Unverified");
+    const unvMsg =
+      "⚠️ Send button par click kiya gaya, lekin page par state change, input clear, ya reply confirm nahi ho paya (unverified).";
+    $("statusText").textContent = unvMsg;
+    recordSessionAction(unvMsg, "unconfirmed");
+    appendHistory("buddy", unvMsg);
+    return;
+  }
+
+  setRigEmotion("happy", "Sent!");
+  let doneMsg = `✅ "${clickRes.text || sendDraft.sendButtonText}" bhej diya aur page par response/change verify ho gaya hai!`;
+  if (sendDraft.contextType === "ai_chat_interface" && obs?.latestReplyText) {
+    doneMsg += `\n\n🤖 **AI Site Response Preview:**\n${obs.latestReplyText.slice(0, 1200)}`;
+  } else if (sendDraft.contextType === "site_app_builder" && obs?.pageTextSnippet) {
+    doneMsg += `\n\n🛠️ **Builder Progress:** Page updated (${obs.textLength || 0} chars visible).`;
+  }
+  $("statusText").textContent = "Sent & verified on page.";
+  recordSessionAction(doneMsg, "confirmed");
+  appendHistory("buddy", doneMsg);
+  speakResponse(doneMsg, "happy");
+}
 
 function extractOriginPath(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") return "";
@@ -844,6 +1267,11 @@ const BuddyStateManager = {
           isSameOriginPath),
     );
 
+    const isOriginChanged = Boolean(
+      incomingOriginPath &&
+        currentTrackedOriginPath &&
+        incomingOriginPath !== currentTrackedOriginPath,
+    );
     if (tabId !== undefined && tabId !== null) {
       currentTrackedTabId = tabId;
     }
@@ -860,6 +1288,12 @@ const BuddyStateManager = {
     if (!preserveFormSession) {
       pendingSlot = null;
       activeFormSession = null;
+    }
+    if (meta?.isTabSwitch || isOriginChanged) {
+      userContextOverride = null;
+      pendingUniversalDraft = null;
+      hideUniversalDraftCard();
+      if ($("pageContextOverrideSelect")) $("pageContextOverrideSelect").value = "";
     }
     pendingAutoListenAfterSpeech = false;
     pendingAutoMicRequest = null;
@@ -2227,19 +2661,30 @@ function appendProviderWarningNotice(warning, providerFailure = null) {
   BuddyChatScroll.afterAppend();
 }
 
-function getLocalModeRecommendation(question, activeSlug, language) {
+function getLocalModeRecommendation(question, activeSlug, language, contextType = null) {
   const q = String(question || "").trim();
+  const ctxType = contextType || lastDetectedPageContext?.effectiveType || "unknown";
   if (
-    q.length < 12 ||
-    /^(?:hi+|hello+|hey+|namaste|pranam|scroll\s+(?:up|down)|neeche\s+scroll|upar\s+scroll|page\s+ko\s+(?:neeche|upar)|click\s+|point\s+)/i.test(
-      q,
-    )
+    ctxType === "unknown" &&
+    (q.length < 12 ||
+      /^(?:hi+|hello+|hey+|namaste|pranam|scroll\s+(?:up|down)|neeche\s+scroll|upar\s+scroll|page\s+ko\s+(?:neeche|upar)|click\s+|point\s+)/i.test(
+        q,
+      ))
   ) {
     return null;
   }
   const normalizedActive = String(activeSlug || "friendly")
     .toLowerCase()
     .replace(/^custom:/, "");
+  const aliasResolvedActive =
+    normalizedActive === "dev" || normalizedActive === "coder"
+      ? "developer"
+      : normalizedActive === "tax"
+        ? "ca"
+        : normalizedActive === "ecom"
+          ? "ecommerce"
+          : normalizedActive;
+
   const rules = [
     {
       slug: "ecommerce",
@@ -2284,27 +2729,59 @@ function getLocalModeRecommendation(question, activeSlug, language) {
       re: /\b(?:ad\s*copy|roas|ctr|meta\s*ads|google\s*ads|campaign\s*strategy|funnel|seo\s*keywords|marketing\s*copy)\b/i,
     },
   ];
+  let matched = null;
   for (const r of rules) {
-    if (!r.re.test(q) || normalizedActive === r.slug) continue;
-    const isEnglish = language === "english";
-    const reason = isEnglish ? r.reasonEn : r.reasonHi;
-    return {
-      slug: r.slug,
-      name: r.name,
-      reason,
-      suggestionText: isEnglish
-        ? `I can help with this, though ${r.name} is specialized for ${reason}. Would you like to select it?`
-        : `Main ye kaam kar sakta hoon. Lekin detailed ${reason} ke liye ${r.name} better rahega. Kya aap use select karna chahenge?`,
-    };
+    if (q && r.re.test(q)) {
+      matched = r;
+      break;
+    }
   }
-  return null;
+  if (!matched) {
+    if (ctxType === "seller_listing_panel") {
+      matched = { slug: "ecommerce", name: "E-commerce Buddy", reasonHi: "seller panel aur listings", reasonEn: "seller panel and listings" };
+    } else if (ctxType === "government_tax_portal") {
+      matched = /\b(?:gst|gstr|tax|itr|pan|tan|challan|return)\b/i.test(q)
+        ? { slug: "ca", name: "CA Buddy", reasonHi: "GST, tax aur filing", reasonEn: "GST, tax, and filing" }
+        : { slug: "operations", name: "Operations Buddy", reasonHi: "step-by-step portal workflows", reasonEn: "step-by-step portal workflows" };
+    } else if (ctxType === "site_app_builder") {
+      matched = /\b(?:ui|ux|design|layout|theme|color|logo)\b/i.test(q)
+        ? { slug: "design", name: "Design Buddy", reasonHi: "website design prompts", reasonEn: "website design prompts" }
+        : { slug: "developer", name: "Developer Buddy", reasonHi: "website/app builder prompts", reasonEn: "website/app builder prompts" };
+    } else if (ctxType === "code_editor") {
+      matched = { slug: "developer", name: "Developer Buddy", reasonHi: "code aur repository workflows", reasonEn: "code and repository workflows" };
+    } else if (ctxType === "chat_email_thread") {
+      matched = /\b(?:client|deal|proposal|quote|sales|vendor)\b/i.test(q)
+        ? { slug: "business", name: "Business Buddy", reasonHi: "business email replies", reasonEn: "business email replies" }
+        : { slug: "content", name: "Content Buddy", reasonHi: "clear aur natural replies", reasonEn: "clear and natural replies" };
+    }
+  }
+  if (!matched || aliasResolvedActive === matched.slug) return null;
+  const isEnglish = language === "english";
+  const reason = isEnglish ? matched.reasonEn : matched.reasonHi;
+  return {
+    slug: matched.slug,
+    name: matched.name,
+    reason,
+    taskKey: `${ctxType}:${matched.slug}:${q.toLowerCase().slice(0, 32)}`,
+    suggestionText: isEnglish
+      ? `${matched.name} would be a better fit for this - should I switch, or should I handle it?`
+      : `Iske liye ${matched.name} behtar rahega - switch karun, ya main hi kar doon?`,
+  };
 }
 
 function appendModeRecommendationNotice(rec) {
-  if (!rec || !rec.slug || rec.slug === selectedBuddySlug || recommendedModesShown.has(rec.slug)) {
+  const dedupKey = rec?.taskKey || `${lastDetectedPageContext?.effectiveType || "unknown"}:${rec?.slug || ""}`;
+  if (
+    !rec ||
+    !rec.slug ||
+    rec.slug === selectedBuddySlug ||
+    recommendedModesShown.has(rec.slug) ||
+    recommendedTaskKeys.has(dedupKey)
+  ) {
     return;
   }
   recommendedModesShown.add(rec.slug);
+  recommendedTaskKeys.add(dedupKey);
   const box = $("historyBox");
   if (!box) return;
 
@@ -2318,18 +2795,31 @@ function appendModeRecommendationNotice(rec) {
   wrap.appendChild(textEl);
 
   const btnRow = document.createElement("div");
-  btnRow.style.cssText = "display: flex; gap: 6px;";
+  btnRow.style.cssText = "display: flex; gap: 6px; flex-wrap: wrap;";
   const switchBtn = document.createElement("button");
   switchBtn.className = "ghost";
   switchBtn.style.cssText =
     "padding: 3px 8px; font-size: 10px; border-color: rgba(6, 182, 212, 0.45); color: var(--accent-cyan); font-weight: 600;";
-  switchBtn.textContent = `Select ${rec.name}`;
+  switchBtn.textContent = `Switch to ${rec.name}`;
+
+  const stayBtn = document.createElement("button");
+  stayBtn.className = "ghost";
+  stayBtn.style.cssText = "padding: 3px 8px; font-size: 10px; color: var(--text-muted);";
+  stayBtn.textContent = "Aap hi karo";
+
   switchBtn.onclick = () => {
     switchBuddy(rec.slug);
     switchBtn.disabled = true;
-    switchBtn.textContent = `✓ Selected ${rec.name}`;
+    stayBtn.disabled = true;
+    switchBtn.textContent = `✓ Switched to ${rec.name} (task preserved)`;
   };
-  btnRow.appendChild(switchBtn);
+  stayBtn.onclick = () => {
+    switchBtn.disabled = true;
+    stayBtn.disabled = true;
+    stayBtn.textContent = "✓ Continuing with current Buddy";
+  };
+
+  btnRow.append(switchBtn, stayBtn);
   wrap.appendChild(btnRow);
 
   box.appendChild(wrap);
@@ -2954,7 +3444,12 @@ async function checkPageForErrors() {
   try {
     const res = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }, { silent: true });
     const snapshot = res?.snapshot;
-    if (!snapshot) return;
+    if (!snapshot) {
+      updatePageContextBannerUI(classifyPageContextClient(null, userContextOverride));
+      return;
+    }
+    lastPageSnapshot = snapshot;
+    updatePageContextBannerUI(classifyPageContextClient(snapshot, userContextOverride));
 
     const rt = window.Buddy3DRuntime;
     const focusedPassword = (snapshot.forms || []).some(
@@ -5921,8 +6416,8 @@ async function executeNaturalBrowserAction(intent, trimmed) {
     $("promptInput").value = "";
     setRigEmotion("happy", "Ready");
     const helpMsg = isHindi
-      ? `Main aapka ${active.name} hoon! Aap mujhe seedhe chat mein koi bhi action bol sakte hain:\n• Point: "address field par point karo"\n• Click: "submit button click karo"\n• Fill: "is form mein naam fill kar do"\n• Scroll: "neeche scroll karo" ya "page ke last mein jao"\n• Multi-step: "Meesho dashboard open karo, pending orders find karo..."`
-      : `I am ${active.name}, your browser action companion! Just tell me what to do:\n• Point: "Point to address field" (highlights without clicking)\n• Click: "Click submit button"\n• Fill: "Fill this form"\n• Scroll: "Scroll down" / "Scroll to footer"\n• Multi-step: Chain steps in one message`;
+      ? `Main aapka ${active.name} hoon! Aap mujhe seedhe chat mein koi bhi action bol sakte hain:\n• Point: "address field par point karo"\n• Click: "submit button click karo"\n• Fill: "is form mein naam fill kar do"\n• Draft & Send: "reply draft karo" / "website prompt banao"\n• Scroll: "neeche scroll karo" ya "page ke last mein jao"`
+      : `I am ${active.name}, your universal browser companion! Tell me what to do:\n• Point: "Point to address field" (highlights without clicking)\n• Click: "Click submit button"\n• Fill: "Fill this form"\n• Draft & Send: "Draft a reply" / "Create website prompt"\n• Scroll: "Scroll down" / "Scroll to footer"`;
     appendHistory("buddy", helpMsg);
     $("statusText").textContent = `Capabilities of ${active.name}.`;
     speakResponse(helpMsg, "happy");
@@ -7313,8 +7808,43 @@ async function sendQuery(question, intent, options = {}) {
     interruptBuddySpeech({ resumeListening: false });
   }
 
-  // Always dismiss any existing confirmation cards unless confirming them
+  // Always intercept explicit draft fill/send/cancel commands when a universal draft is awaiting per-action approval
   const trimmed = question.trim();
+  if (pendingUniversalDraft && !pendingUniversalDraft.consumed) {
+    const draftCmd = trimmed.toLowerCase();
+    if (/^(?:cancel|mat\s+(?:bhej|bhar)[a-z]*|rehne\s+do|dismiss|no|nahi|nhi)[.!?\s]*$/i.test(draftCmd)) {
+      appendHistory("user", trimmed);
+      $("promptInput").value = "";
+      pendingUniversalDraft = null;
+      hideUniversalDraftCard();
+      appendHistory("buddy", "Theek hai, draft cancel kar diya hai.");
+      $("statusText").textContent = "Draft cancelled.";
+      return;
+    }
+    if (/^(?:(?:haan|yes|ok|okay|ab)\s+)?(?:isko\s+)?(?:bhar\s*(?:do|karo)?|fill\s*(?:karo|kar\s*do|it)?|type\s*(?:karo|kar\s*do)?|daal\s*do)[.!?\s]*$/i.test(draftCmd)) {
+      appendHistory("user", trimmed);
+      $("promptInput").value = "";
+      await executeUniversalDraftFill();
+      return;
+    }
+    if (/^(?:(?:haan|yes|ok|okay|ab)\s+)?(?:isko\s+)?(?:bhej\s*(?:do|karo)?|send\s*(?:karo|kar\s*do|it)?|submit\s*(?:karo|kar\s*do)?)[.!?\s]*$/i.test(draftCmd)) {
+      appendHistory("user", trimmed);
+      $("promptInput").value = "";
+      await executeUniversalDraftSend();
+      return;
+    }
+    if (/^(?:haan|yes|ok|okay|theek\s+hai|kar\s+do|proceed)[.!?\s]*$/i.test(draftCmd)) {
+      appendHistory("user", trimmed);
+      $("promptInput").value = "";
+      if (pendingUniversalDraft.fillVerified) {
+        await executeUniversalDraftSend();
+      } else {
+        await executeUniversalDraftFill();
+      }
+      return;
+    }
+  }
+
   const parserCtx = {
     pendingSlot,
     pendingDisambiguation,
@@ -7476,10 +8006,21 @@ async function sendQuery(question, intent, options = {}) {
         trimmed,
       );
     const isActionCmd = isLikelyActionCommand(trimmed);
+    const hasWorkSurfaceContext = Boolean(
+      lastDetectedPageContext?.effectiveType &&
+        lastDetectedPageContext.effectiveType !== "unknown",
+    );
+    const hasWorkSurfaceGoal =
+      hasWorkSurfaceContext &&
+      /\b(?:prompt|website|web\s*site|app|site|build|banao|banwani|reply|email|mail|thread|chat|message|question|sawaa?l|explain|samjhao|guide|gst|aadhaar|aadhar|pan|otp|captcha|order|listing|sku|code|error|form|field|bhej|bhar|likh|draft)\b/i.test(
+        trimmed,
+      );
     const isCreativeGeneralWriting =
       /\b(?:write|draft|compose)\s+(?:a|an|me)?\s*(?:professional\s+)?(?:email|letter|essay|poem|story|post|caption|code|script|sql|function|message|reply|bio)\b/i.test(
         trimmed,
-      ) && !hasExplicitPageRef;
+      ) &&
+      !hasExplicitPageRef &&
+      !hasWorkSurfaceGoal;
     const lastAssistantMsg = historyPayload.length
       ? [...historyPayload].reverse().find((h) => h.role === "assistant")?.content || ""
       : "";
@@ -7496,6 +8037,7 @@ async function sendQuery(question, intent, options = {}) {
         !hasActiveTaskState &&
         !hasExplicitPageRef &&
         !isPageFollowUp &&
+        !hasWorkSurfaceGoal &&
         (isCreativeGeneralWriting || !isActionCmd));
 
     const shouldInterpretWithGemini =
@@ -7527,6 +8069,8 @@ async function sendQuery(question, intent, options = {}) {
       question: trimmed,
       intent: finalIntent,
       actionContext: actionContextPayload,
+      pageContextOverride: userContextOverride || undefined,
+      hasPendingApproval: Boolean(pendingUniversalDraft || pendingAction),
       history: historyPayload,
       uploadedDocumentSummary,
       buddySlug: active.slug,
@@ -7561,6 +8105,15 @@ async function sendQuery(question, intent, options = {}) {
       return;
     }
 
+    if (res.snapshot) {
+      lastPageSnapshot = res.snapshot;
+    }
+    if (res.detectedPageContext) {
+      updatePageContextBannerUI(res.detectedPageContext);
+    } else if (res.snapshot) {
+      updatePageContextBannerUI(classifyPageContextClient(res.snapshot, userContextOverride));
+    }
+
     currentAnswer =
       res.clarificationQuestion ||
       res.reply?.clarificationQuestion ||
@@ -7568,6 +8121,10 @@ async function sendQuery(question, intent, options = {}) {
       "I am ready to help!";
     appendHistory("buddy", currentAnswer);
     recordConversationTurn(trimmed, currentAnswer);
+
+    if (res.draftContent && res.draftContent.text) {
+      showUniversalDraftCard(res.draftContent, res);
+    }
 
     if (res.orchestration || res.sessionContext || res.costTelemetry) {
       updateLiveOrchestrationState(
@@ -7597,7 +8154,12 @@ async function sendQuery(question, intent, options = {}) {
 
     const modeRec =
       res.recommendedMode ||
-      getLocalModeRecommendation(trimmed, active.slug, active.defaultLanguage);
+      getLocalModeRecommendation(
+        trimmed,
+        active.slug,
+        active.defaultLanguage,
+        res.detectedPageContext?.effectiveType || lastDetectedPageContext?.effectiveType,
+      );
     if (modeRec) {
       appendModeRecommendationNotice(modeRec);
     }
@@ -8032,9 +8594,12 @@ async function sendQuery(question, intent, options = {}) {
             ? `Local Helper Mode — ${failureReason}`
             : "Local Helper Mode (AI provider unavailable)";
         } else {
+          const modelUsedBadge = res.model
+            ? ` · Used: ${res.model} (${res.activeProvider || activeProv})`
+            : "";
           $("statusText").textContent = res.pageReadable
-            ? `Grounded on active page (${active.name}).`
-            : "Answered using specialist knowledge.";
+            ? `Grounded on active page (${active.name})${modelUsedBadge}.`
+            : `Answered using specialist knowledge${modelUsedBadge}.`;
         }
       }
     }
@@ -9667,12 +10232,12 @@ function handleInFlightControlCommand(text) {
 // Smart Mode & Placeholders Registry
 let currentActiveMode = "auto";
 const NATURAL_PLACEHOLDERS = [
-  "Ask anything about this page or type a task…",
-  "Compare options from this page in a spreadsheet…",
-  "Find all prices and product names…",
-  "Fill in this checkout/signup form safely…",
-  "Summarize key takeaways with verified citations…",
-  "Find duplicate entries in open files…",
+  "Ask anything about this page, form, chat, or builder…",
+  "Draft a website prompt, email reply, or question on this page…",
+  "Explain this page or guide me step by step…",
+  "Fill in this form safely without auto-submitting…",
+  "Compare options or extract table rows cleanly…",
+  "Find duplicate entries or check page errors…",
 ];
 let naturalPlaceholderTimer = null;
 let placeholderIdx = 0;
@@ -10006,6 +10571,32 @@ if ($("pageContextToggle")) {
     const nextEnabled =
       el.type === "checkbox" ? Boolean(el.checked) : !el.classList.contains("active");
     syncPageContextUi(nextEnabled);
+  };
+}
+
+if ($("pageContextOverrideSelect")) {
+  $("pageContextOverrideSelect").onchange = (e) => {
+    const chosen = String(e.target.value || "").trim();
+    userContextOverride = chosen || null;
+    updatePageContextBannerUI(classifyPageContextClient(lastPageSnapshot, userContextOverride));
+  };
+}
+
+if ($("draftApproveFillBtn")) {
+  $("draftApproveFillBtn").onclick = () => {
+    executeUniversalDraftFill();
+  };
+}
+if ($("draftApproveSendBtn")) {
+  $("draftApproveSendBtn").onclick = () => {
+    executeUniversalDraftSend();
+  };
+}
+if ($("draftCancelBtn")) {
+  $("draftCancelBtn").onclick = () => {
+    pendingUniversalDraft = null;
+    hideUniversalDraftCard();
+    $("statusText").textContent = "Draft cancelled.";
   };
 }
 
@@ -10902,7 +11493,7 @@ async function getLocalMemoriesStore() {
   } catch {}
   return [
     { key: "preferred_language", value: "Hinglish / English friendly mix", kind: "preference" },
-    { key: "ecommerce_platform", value: "Meesho & Amazon Seller Central", kind: "workflow" },
+    { key: "assistant_mode", value: "Universal browser companion (works on any webpage)", kind: "workflow" },
   ];
 }
 

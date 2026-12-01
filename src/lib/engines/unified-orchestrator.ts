@@ -14,6 +14,11 @@
  * - `multi_agent_path`: complex workflows, ecommerce portals, spreadsheets, research, forms, multi-step tasks
  */
 
+import {
+  classifyPageContext,
+  type DetectedPageContext,
+  type PageContextType,
+} from "@/shared/page-context-classifier";
 import { type PageSnapshot } from "@/shared/page-snapshot";
 import { type PermissionLevel } from "@/shared/permissions";
 import { canExecuteCapability, getCapability } from "@/shared/capability-registry";
@@ -135,6 +140,8 @@ export interface UnifiedOrchestratorInput {
     recentFields?: string[];
   } | null;
   hasVision?: boolean;
+  pageContextOverride?: PageContextType | null;
+  hasPendingApproval?: boolean;
 }
 
 export interface SubtaskDetailView {
@@ -203,6 +210,7 @@ export interface UnifiedOrchestratorResult {
   proactiveSuggestions?: ProactiveSuggestion[];
   workflowDraft?: ParsedNaturalWorkflow;
   costTelemetry?: TaskSessionContext["costTelemetry"];
+  detectedPageContext?: DetectedPageContext;
   blockedByCapability?: { capabilityId: string; reason: string } | null;
   recoveredErrors: Array<{
     report: SanitizedDiagnosticReport;
@@ -421,6 +429,8 @@ export function decideExecutionPath(
     hasResearch?: boolean;
     hasUploadedDoc?: boolean;
     hasVision?: boolean;
+    hasPendingApproval?: boolean;
+    detectedContextType?: PageContextType | null;
   } = {},
 ): ExecutionPathDecision {
   const requestClassification = classifyUserRequest(instruction, {
@@ -428,6 +438,8 @@ export function decideExecutionPath(
     history: opts.history,
     intentHint: opts.intentHint,
     hasPendingSlot: opts.hasPendingSlot,
+    hasPendingApproval: opts.hasPendingApproval,
+    detectedContextType: opts.detectedContextType,
   });
 
   const taskControl = parseTaskControlCommand(instruction);
@@ -862,6 +874,7 @@ export async function runUnifiedOrchestrator(
   input: UnifiedOrchestratorInput,
 ): Promise<UnifiedOrchestratorResult> {
   const permissionLevel: PermissionLevel = input.permissionLevel ?? "explain";
+  const detectedPageContext = classifyPageContext(input.snapshot, input.pageContextOverride);
   const decision = decideExecutionPath(input.instruction, {
     intentHint: input.intentHint,
     snapshot: input.snapshot,
@@ -873,6 +886,8 @@ export async function runUnifiedOrchestrator(
     hasResearch: Boolean(input.researchSources?.length),
     hasUploadedDoc: Boolean(input.uploadedDocumentSummary),
     hasVision: input.hasVision,
+    hasPendingApproval: input.hasPendingApproval,
+    detectedContextType: detectedPageContext.effectiveType,
   });
 
   // Restore or initialize shared TaskSessionContext with strict user isolation
@@ -1012,6 +1027,16 @@ export async function runUnifiedOrchestrator(
   const insightLines: string[] = [];
 
   if (input.snapshot && decision.requestClassification.includePageContext) {
+    if (detectedPageContext.effectiveType !== "unknown") {
+      insightLines.push(
+        `Detected Page Context: ${detectedPageContext.labelEn} (${detectedPageContext.effectiveType})`,
+      );
+    }
+    if (detectedPageContext.hasLoginOrOtpOrCaptcha) {
+      insightLines.push(
+        "Auth/OTP/CAPTCHA detected: pause before login/OTP/CAPTCHA and let the user complete sensitive verification directly on the page.",
+      );
+    }
     try {
       structuredPage = analyzePageIntelligence(input.snapshot);
       const pagination = evaluatePagination(input.snapshot);
@@ -1150,6 +1175,7 @@ export async function runUnifiedOrchestrator(
       engineInsightsBlock: insightLines.length > 0 ? insightLines.join("\n") : undefined,
       proactiveSuggestions,
       costTelemetry: telemetry,
+      detectedPageContext,
       blockedByCapability,
       recoveredErrors,
     };
@@ -1375,6 +1401,7 @@ export async function runUnifiedOrchestrator(
     proactiveSuggestions,
     workflowDraft,
     costTelemetry: telemetry,
+    detectedPageContext,
     blockedByCapability,
     recoveredErrors,
   };

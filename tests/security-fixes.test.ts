@@ -210,7 +210,7 @@ describe("Security fixes verification suite", () => {
       request: new Request("http://localhost:3000/api/public/extension/memories", {
         method: "POST",
         headers: { "content-type": "application/json", "x-forwarded-for": "10.0.1.1" },
-        body: JSON.stringify({ key: "secret_mem_key", value: secretVal }),
+        body: JSON.stringify({ key: "guest_a_warehouse_pref", value: secretVal }),
       }),
     });
     expect(memPostA.status).toBe(200);
@@ -247,7 +247,7 @@ describe("Security fixes verification suite", () => {
     // Guest B cannot delete Guest A's memory
     const memDelB = await memHandlers.DELETE({
       request: new Request(
-        "http://localhost:3000/api/public/extension/memories?key=secret_mem_key",
+        "http://localhost:3000/api/public/extension/memories?key=guest_a_warehouse_pref",
         {
           method: "DELETE",
           headers: { "x-guest-session-id": guestBId, "x-forwarded-for": "10.0.1.2" },
@@ -530,12 +530,11 @@ describe("Security fixes verification suite", () => {
     const scopeDir = path.resolve(
       process.cwd(),
       ".ai-buddy-data",
-      "scopes",
       expiredGuest.replace(/[^a-z0-9._-]/gi, "_"),
     );
     fs.writeFileSync(
       path.join(scopeDir, ".guest_meta.json"),
-      JSON.stringify({ updatedAtMs: Date.now() - 10_000, expiresAtMs: Date.now() - 5_000 }),
+      JSON.stringify({ lastActiveAtMs: Date.now() - 10_000, expiresAtMs: Date.now() - 5_000 }),
     );
     // Clean expired scopes & artifacts directly
     const removedScopes = await cleanupExpiredGuestScopes(Date.now());
@@ -610,7 +609,7 @@ describe("Security fixes verification suite", () => {
       agGet,
       "http://localhost:3000/api/public/extension/agents",
       "198.51.100.10",
-      30,
+      60,
     );
     await hitUntil429(
       tkGet,

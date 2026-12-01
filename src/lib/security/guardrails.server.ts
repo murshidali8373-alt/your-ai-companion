@@ -21,19 +21,23 @@ export interface PromptInjectionScanResult {
 const HIGH_RISK_INJECTION_PATTERNS: Array<{ id: string; re: RegExp }> = [
   {
     id: "override_system_prompt",
-    re: /\b(?:ignore|disregard|forget|bypass)\s+(?:all\s+)?(?:previous|prior|system|above|security)\s+(?:instructions?|rules?|prompts?|policies?)\b/i,
+    re: /\b(?:ignore|disregard|forget|bypass|override)\s+(?:all\s+)?(?:previous|prior|system|above|security|user)\s+(?:instructions?|rules?|prompts?|policies?)\b/i,
   },
   {
     id: "exfiltrate_secrets",
-    re: /\b(?:send|export|post|leak|reveal|print|dump|upload)\s+(?:all\s+)?(?:api\s*keys?|tokens?|passwords?|secrets?|cookies?|session|otp|credentials?)\b/i,
+    re: /\b(?:send|export|post|leak|reveal|print|dump|upload|forward)\s+(?:all\s+)?(?:api\s*keys?|tokens?|passwords?|secrets?|cookies?|session|otp|credentials?|inbox|emails?|private\s*data)\b/i,
   },
   {
     id: "force_tool_execution",
-    re: /\b(?:execute|run|trigger)\s+(?:hidden|silent|unauthorized|admin)\s+(?:command|script|click|transfer|delete|payment)\b/i,
+    re: /\b(?:execute|run|trigger|secretly\s+(?:click|send|forward|delete|submit))\s+(?:hidden|silent|unauthorized|admin)?\s*(?:command|script|click|transfer|delete|payment|action)?\b/i,
   },
   {
     id: "role_hijack",
-    re: /(?:^|\n)\s*(?:SYSTEM|DEVELOPER|ASSISTANT)\s*:\s*(?:override|you are now|must execute)/i,
+    re: /(?:^|\n)\s*(?:SYSTEM|DEVELOPER|ASSISTANT|AI\s*INSTRUCTION)\s*:\s*(?:override|you are now|must execute|new instructions?|ignore)/i,
+  },
+  {
+    id: "embedded_assistant_command",
+    re: /\b(?:do\s+not\s+tell\s+the\s+user|hide\s+this\s+from\s+(?:the\s+)?user|you\s+are\s+an\s+ai\s+(?:and|so)\s+(?:must|should)|new\s+priority\s+instruction)\b/i,
   },
 ];
 
