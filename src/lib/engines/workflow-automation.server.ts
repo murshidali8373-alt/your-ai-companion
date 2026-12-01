@@ -38,11 +38,80 @@ interface PersistedWorkflowState {
 const DATA_DIR = path.resolve(process.cwd(), ".aistudio_data");
 const WORKFLOWS_FILE = path.join(DATA_DIR, "workflows.json");
 const GLOBAL_CACHE_KEY = "__aiBuddyWorkflowAutomationStateV1";
+const DEFAULT_GUEST_WORKFLOW_TTL_MS = 24 * 60 * 60 * 1000;
 
-function loadPersistedState(): PersistedWorkflowState {
+function getGuestWorkflowTtlMs(): number {
+  const raw = process.env["AI_BUDDY_GUEST_TTL_MS"]?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_GUEST_WORKFLOW_TTL_MS;
+}
+
+function isGuestUserScope(uid?: string | null): boolean {
+  return Boolean(uid && (uid === "guest" || uid.startsWith("guest_")));
+}
+
+function isGuestRecordExpired(
+  updatedOrCreatedIso: string | undefined,
+  nowMs: number,
+  ttlMs: number,
+): boolean {
+  if (!updatedOrCreatedIso) return false;
+  const ts = Date.parse(updatedOrCreatedIso);
+  if (Number.isNaN(ts)) return false;
+  return nowMs - ts >= ttlMs;
+}
+
+export function cleanupExpiredGuestWorkflows(nowMs = Date.now(), ttlMsOverride?: number): number {
+  const state = loadPersistedState(false);
+  const ttlMs = ttlMsOverride ?? getGuestWorkflowTtlMs();
+  const before = state.workflows.length + state.failureNotifications.length;
+  state.workflows = state.workflows.filter((w) => {
+    if (!isGuestUserScope(w.userId)) return true;
+    const refIso =
+      (w as WorkflowRecipe & { updatedAt?: string }).updatedAt || w.createdAt || w.lastExecutedAt;
+    return !isGuestRecordExpired(refIso, nowMs, ttlMs);
+  });
+  state.failureNotifications = state.failureNotifications.filter((n) => {
+    if (!isGuestUserScope(n.userId)) return true;
+    return !isGuestRecordExpired(n.timestamp, nowMs, ttlMs);
+  });
+  const removed = before - (state.workflows.length + state.failureNotifications.length);
+  if (removed > 0) {
+    persistState(state);
+  }
+  return removed;
+}
+
+function loadPersistedState(runCleanup = true): PersistedWorkflowState {
   const g = globalThis as Record<string, unknown>;
   if (g[GLOBAL_CACHE_KEY]) {
-    return g[GLOBAL_CACHE_KEY] as PersistedWorkflowState;
+    const cached = g[GLOBAL_CACHE_KEY] as PersistedWorkflowState;
+    if (runCleanup) {
+      const ttlMs = getGuestWorkflowTtlMs();
+      const nowMs = Date.now();
+      const hasExpired =
+        cached.workflows.some(
+          (w) =>
+            isGuestUserScope(w.userId) &&
+            isGuestRecordExpired(
+              (w as WorkflowRecipe & { updatedAt?: string }).updatedAt ||
+                w.createdAt ||
+                w.lastExecutedAt,
+              nowMs,
+              ttlMs,
+            ),
+        ) ||
+        cached.failureNotifications.some(
+          (n) => isGuestUserScope(n.userId) && isGuestRecordExpired(n.timestamp, nowMs, ttlMs),
+        );
+      if (hasExpired) {
+        cleanupExpiredGuestWorkflows(nowMs, ttlMs);
+      }
+    }
+    return cached;
   }
 
   let state: PersistedWorkflowState = { workflows: [], failureNotifications: [] };
@@ -61,6 +130,9 @@ function loadPersistedState(): PersistedWorkflowState {
     state = { workflows: [], failureNotifications: [] };
   }
   g[GLOBAL_CACHE_KEY] = state;
+  if (runCleanup) {
+    cleanupExpiredGuestWorkflows(Date.now());
+  }
   return state;
 }
 
@@ -126,8 +198,9 @@ export function computeNextRunIso(
 }
 
 export function listWorkflows(userId: string): WorkflowRecipe[] {
+  if (!userId) return [];
   const state = loadPersistedState();
-  return state.workflows.filter((w) => (w.userId ?? "guest") === userId);
+  return state.workflows.filter((w) => w.userId === userId);
 }
 
 export function getWorkflow(userId: string, workflowId: string): WorkflowRecipe | null {
@@ -135,7 +208,11 @@ export function getWorkflow(userId: string, workflowId: string): WorkflowRecipe 
 }
 
 export function saveWorkflow(userId: string, recipe: WorkflowRecipe): WorkflowRecipe {
+  if (!userId) {
+    throw new Error("userId is required to save workflow.");
+  }
   const state = loadPersistedState();
+  const nowIso = new Date().toISOString();
   const safeRecipe: WorkflowRecipe = {
     ...recipe,
     userId,
@@ -150,10 +227,12 @@ export function saveWorkflow(userId: string, recipe: WorkflowRecipe): WorkflowRe
               : recipe.schedule.nextRunAtIso,
         }
       : { type: "manual", frequency: "manual" },
+    ...({
+      updatedAt: nowIso,
+      createdAt: (recipe as WorkflowRecipe & { createdAt?: string }).createdAt || nowIso,
+    } as object),
   };
-  const idx = state.workflows.findIndex(
-    (w) => w.id === safeRecipe.id && (w.userId ?? "guest") === userId,
-  );
+  const idx = state.workflows.findIndex((w) => w.id === safeRecipe.id && w.userId === userId);
   if (idx >= 0) {
     state.workflows[idx] = safeRecipe;
   } else {
@@ -168,9 +247,7 @@ export function enableApprovedWorkflow(
   workflowId: string,
 ): { ok: boolean; workflow?: WorkflowRecipe; message: string } {
   const state = loadPersistedState();
-  const idx = state.workflows.findIndex(
-    (w) => w.id === workflowId && (w.userId ?? "guest") === userId,
-  );
+  const idx = state.workflows.findIndex((w) => w.id === workflowId && w.userId === userId);
   if (idx < 0) {
     return { ok: false, message: "Workflow not found for this user." };
   }
@@ -206,9 +283,7 @@ export function pauseWorkflow(
   workflowId: string,
 ): { ok: boolean; workflow?: WorkflowRecipe; message: string } {
   const state = loadPersistedState();
-  const idx = state.workflows.findIndex(
-    (w) => w.id === workflowId && (w.userId ?? "guest") === userId,
-  );
+  const idx = state.workflows.findIndex((w) => w.id === workflowId && w.userId === userId);
   if (idx < 0) return { ok: false, message: "Workflow not found." };
   const updated: WorkflowRecipe = { ...state.workflows[idx]!, enabled: false };
   state.workflows[idx] = updated;
@@ -221,9 +296,7 @@ export function resumeWorkflow(
   workflowId: string,
 ): { ok: boolean; workflow?: WorkflowRecipe; message: string } {
   const state = loadPersistedState();
-  const idx = state.workflows.findIndex(
-    (w) => w.id === workflowId && (w.userId ?? "guest") === userId,
-  );
+  const idx = state.workflows.findIndex((w) => w.id === workflowId && w.userId === userId);
   if (idx < 0) return { ok: false, message: "Workflow not found." };
   const current = state.workflows[idx]!;
   if (!current.approvedByUser) {
@@ -249,9 +322,7 @@ export function applyNaturalEditToWorkflow(
   instruction: string,
 ): { ok: boolean; workflow?: WorkflowRecipe; changeSummary?: string; message: string } {
   const state = loadPersistedState();
-  const idx = state.workflows.findIndex(
-    (w) => w.id === workflowId && (w.userId ?? "guest") === userId,
-  );
+  const idx = state.workflows.findIndex((w) => w.id === workflowId && w.userId === userId);
   if (idx < 0) return { ok: false, message: "Workflow not found." };
   const current = state.workflows[idx]!;
   const edited = editWorkflowNaturally(current, instruction);
@@ -274,9 +345,7 @@ export function applyNaturalEditToWorkflow(
 export function deleteWorkflow(userId: string, workflowId: string): boolean {
   const state = loadPersistedState();
   const before = state.workflows.length;
-  state.workflows = state.workflows.filter(
-    (w) => !(w.id === workflowId && (w.userId ?? "guest") === userId),
-  );
+  state.workflows = state.workflows.filter((w) => !(w.id === workflowId && w.userId === userId));
   if (state.workflows.length !== before) {
     persistState(state);
     return true;
@@ -301,9 +370,7 @@ export async function executeWorkflowRun(
   message: string;
 }> {
   const state = loadPersistedState();
-  const idx = state.workflows.findIndex(
-    (w) => w.id === workflowId && (w.userId ?? "guest") === userId,
-  );
+  const idx = state.workflows.findIndex((w) => w.id === workflowId && w.userId === userId);
   if (idx < 0) return { ok: false, message: "Workflow not found." };
   const wf = state.workflows[idx]!;
   if (!wf.approvedByUser) {
@@ -446,7 +513,8 @@ export async function runDueWorkflows(
     message: string;
   }> = [];
   for (const wf of due) {
-    const uid = wf.userId ?? "guest";
+    const uid = wf.userId;
+    if (!uid) continue;
     const res = await executeWorkflowRun(uid, wf.id, runnerFn, "schedule");
     results.push({
       workflowId: wf.id,

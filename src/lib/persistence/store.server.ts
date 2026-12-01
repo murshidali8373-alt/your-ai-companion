@@ -17,10 +17,129 @@ export function getDataRootDir(): string {
   return path.resolve(configured || path.join(process.cwd(), ".ai-buddy-data"));
 }
 
+const GUEST_META_FILENAME = ".guest_meta.json";
+const DEFAULT_GUEST_SCOPE_TTL_MS = 24 * 60 * 60 * 1000;
+
+export function isGuestScopeId(scopeId?: string | null): boolean {
+  if (!scopeId) return false;
+  const clean = scopeId.trim();
+  return clean === "guest" || clean.startsWith("guest_");
+}
+
+function getEffectiveGuestTtlMs(overrideMs?: number): number {
+  if (typeof overrideMs === "number" && Number.isFinite(overrideMs) && overrideMs > 0) {
+    return overrideMs;
+  }
+  const envVal = process.env["AI_BUDDY_GUEST_TTL_MS"]?.trim();
+  if (envVal) {
+    const parsed = Number(envVal);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_GUEST_SCOPE_TTL_MS;
+}
+
 export function sanitizeScopeId(userId?: string | null): string {
-  const raw = (userId || "guest").trim();
+  const raw = (userId || "").trim();
+  if (!raw) {
+    throw new Error("Scope ID is required.");
+  }
   const safe = raw.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 96);
-  return safe || "guest";
+  if (!safe || safe === "." || safe === "..") {
+    throw new Error("Invalid scope ID.");
+  }
+  return safe;
+}
+
+export function touchGuestScopeMetadata(scopeId: string, ttlMs?: number, nowMs = Date.now()): void {
+  const safe = sanitizeScopeId(scopeId);
+  if (!isGuestScopeId(safe)) return;
+  const effectiveTtl = getEffectiveGuestTtlMs(ttlMs);
+  const scopeDir = path.resolve(getDataRootDir(), safe);
+  const metaPath = path.join(scopeDir, GUEST_META_FILENAME);
+  try {
+    fs.mkdirSync(scopeDir, { recursive: true });
+    let createdAtMs = nowMs;
+    if (fs.existsSync(metaPath)) {
+      try {
+        const prev = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { createdAtMs?: number };
+        if (typeof prev.createdAtMs === "number") createdAtMs = prev.createdAtMs;
+      } catch {
+        // overwrite corrupt meta
+      }
+    }
+    const meta = {
+      scopeId: safe,
+      createdAtMs,
+      lastActiveAtMs: nowMs,
+      expiresAtMs: nowMs + effectiveTtl,
+    };
+    const tmpPath = `${metaPath}.${process.pid}.${nowMs}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(meta), "utf8");
+    fs.renameSync(tmpPath, metaPath);
+  } catch {
+    // non-fatal
+  }
+}
+
+export function isGuestScopeExpiredSync(scopeId: string, nowMs = Date.now()): boolean {
+  const safe = sanitizeScopeId(scopeId);
+  if (!isGuestScopeId(safe)) return false;
+  const scopeDir = path.resolve(getDataRootDir(), safe);
+  if (!fs.existsSync(scopeDir)) return false;
+  const metaPath = path.join(scopeDir, GUEST_META_FILENAME);
+  try {
+    if (fs.existsSync(metaPath)) {
+      const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as { expiresAtMs?: number };
+      if (typeof meta.expiresAtMs === "number") {
+        return nowMs >= meta.expiresAtMs;
+      }
+    }
+    const st = fs.statSync(scopeDir);
+    return nowMs - st.mtimeMs >= getEffectiveGuestTtlMs();
+  } catch {
+    return false;
+  }
+}
+
+export function cleanupExpiredGuestScopes(nowMs = Date.now(), ttlMs?: number): number {
+  const rootDir = getDataRootDir();
+  if (!fs.existsSync(rootDir)) return 0;
+  const effectiveTtl = getEffectiveGuestTtlMs(ttlMs);
+  let removed = 0;
+  try {
+    const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+    for (const ent of entries) {
+      if (!ent.isDirectory() || !isGuestScopeId(ent.name)) continue;
+      const scopeDir = path.join(rootDir, ent.name);
+      const metaPath = path.join(scopeDir, GUEST_META_FILENAME);
+      let expired = false;
+      try {
+        if (fs.existsSync(metaPath)) {
+          const meta = JSON.parse(fs.readFileSync(metaPath, "utf8")) as {
+            expiresAtMs?: number;
+            lastActiveAtMs?: number;
+          };
+          if (typeof meta.expiresAtMs === "number") {
+            expired = nowMs >= meta.expiresAtMs;
+          } else if (typeof meta.lastActiveAtMs === "number") {
+            expired = nowMs - meta.lastActiveAtMs >= effectiveTtl;
+          }
+        } else {
+          const st = fs.statSync(scopeDir);
+          expired = nowMs - st.mtimeMs >= effectiveTtl;
+        }
+      } catch {
+        expired = false;
+      }
+      if (expired) {
+        fs.rmSync(scopeDir, { recursive: true, force: true });
+        removed += 1;
+      }
+    }
+  } catch {
+    return removed;
+  }
+  return removed;
 }
 
 /**
@@ -120,6 +239,15 @@ export async function readScopedCollection<T>(
   collectionName: string,
   fallback: T,
 ): Promise<T> {
+  if (isGuestScopeId(scopeId) && isGuestScopeExpiredSync(scopeId)) {
+    const expiredDir = path.resolve(getDataRootDir(), sanitizeScopeId(scopeId));
+    try {
+      fs.rmSync(expiredDir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    return fallback;
+  }
   const filePath = resolveSafeWorkspacePath(scopeId, "collections", `${collectionName}.json`);
   try {
     const raw = await fsp.readFile(filePath, "utf8");
@@ -139,13 +267,17 @@ export async function writeScopedCollection<T>(
 ): Promise<T> {
   const filePath = resolveSafeWorkspacePath(scopeId, "collections", `${collectionName}.json`);
   const clean = redactSensitiveFields(data);
-  return enqueueFileOp(filePath, async () => {
+  const res = await enqueueFileOp(filePath, async () => {
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
     const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
     await fsp.writeFile(tmpPath, JSON.stringify(clean, null, 2), "utf8");
     await fsp.rename(tmpPath, filePath);
     return clean;
   });
+  if (isGuestScopeId(scopeId)) {
+    touchGuestScopeMetadata(scopeId);
+  }
+  return res;
 }
 
 export async function updateScopedCollection<T>(
@@ -155,13 +287,15 @@ export async function updateScopedCollection<T>(
   updater: (current: T) => T | Promise<T>,
 ): Promise<T> {
   const filePath = resolveSafeWorkspacePath(scopeId, "collections", `${collectionName}.json`);
-  return enqueueFileOp(filePath, async () => {
+  const res = await enqueueFileOp(filePath, async () => {
     let current = fallback;
-    try {
-      const raw = await fsp.readFile(filePath, "utf8");
-      current = JSON.parse(raw) as T;
-    } catch {
-      current = fallback;
+    if (!(isGuestScopeId(scopeId) && isGuestScopeExpiredSync(scopeId))) {
+      try {
+        const raw = await fsp.readFile(filePath, "utf8");
+        current = JSON.parse(raw) as T;
+      } catch {
+        current = fallback;
+      }
     }
     const updated = redactSensitiveFields(await updater(current));
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
@@ -170,6 +304,10 @@ export async function updateScopedCollection<T>(
     await fsp.rename(tmpPath, filePath);
     return updated;
   });
+  if (isGuestScopeId(scopeId)) {
+    touchGuestScopeMetadata(scopeId);
+  }
+  return res;
 }
 
 export async function saveWorkspaceBinaryFile(

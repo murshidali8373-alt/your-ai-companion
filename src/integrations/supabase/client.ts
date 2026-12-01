@@ -65,9 +65,9 @@ function createFallbackClient(): ReturnType<typeof createClient<Database>> {
       return { data: { user: session?.user ?? null }, error: null };
     },
     signInWithPassword: async ({ email }: { email: string; password?: string }) => {
-      const safeEmail = (email || "user@example.com").trim().toLowerCase();
+      const safeEmail = (email || "local@localhost.invalid").trim().toLowerCase();
       const user = {
-        id: "usr_demo_" + Math.random().toString(36).slice(2, 10),
+        id: "usr_local_preview_" + Math.random().toString(36).slice(2, 10),
         email: safeEmail,
         user_metadata: { display_name: safeEmail.split("@")[0] },
         app_metadata: { provider: "email" },
@@ -75,8 +75,9 @@ function createFallbackClient(): ReturnType<typeof createClient<Database>> {
         created_at: new Date().toISOString(),
       };
       const session = {
-        access_token: "demo_token_" + Math.random().toString(36).slice(2) + Date.now().toString(36),
-        refresh_token: "demo_refresh_" + Math.random().toString(36).slice(2),
+        access_token:
+          "local_preview_token_" + Math.random().toString(36).slice(2) + Date.now().toString(36),
+        refresh_token: "local_preview_refresh_" + Math.random().toString(36).slice(2),
         expires_at: Math.floor(Date.now() / 1000) + 86400 * 14,
         expires_in: 86400 * 14,
         token_type: "bearer",
@@ -100,9 +101,9 @@ function createFallbackClient(): ReturnType<typeof createClient<Database>> {
       password?: string;
       options?: { data?: { display_name?: string } };
     }) => {
-      const safeEmail = (email || "user@example.com").trim().toLowerCase();
+      const safeEmail = (email || "local@localhost.invalid").trim().toLowerCase();
       const user = {
-        id: "usr_demo_" + Math.random().toString(36).slice(2, 10),
+        id: "usr_local_preview_" + Math.random().toString(36).slice(2, 10),
         email: safeEmail,
         user_metadata: { display_name: options?.data?.display_name || safeEmail.split("@")[0] },
         app_metadata: { provider: "email" },
@@ -110,8 +111,9 @@ function createFallbackClient(): ReturnType<typeof createClient<Database>> {
         created_at: new Date().toISOString(),
       };
       const session = {
-        access_token: "demo_token_" + Math.random().toString(36).slice(2) + Date.now().toString(36),
-        refresh_token: "demo_refresh_" + Math.random().toString(36).slice(2),
+        access_token:
+          "local_preview_token_" + Math.random().toString(36).slice(2) + Date.now().toString(36),
+        refresh_token: "local_preview_refresh_" + Math.random().toString(36).slice(2),
         expires_at: Math.floor(Date.now() / 1000) + 86400 * 14,
         expires_in: 86400 * 14,
         token_type: "bearer",
@@ -166,9 +168,9 @@ function createFallbackClient(): ReturnType<typeof createClient<Database>> {
         expires_in: 86400 * 14,
         token_type: "bearer",
         user: {
-          id: "usr_demo_oauth",
-          email: "user@example.com",
-          user_metadata: { display_name: "Google User" },
+          id: "usr_local_preview_oauth",
+          email: "local@localhost.invalid",
+          user_metadata: { display_name: "Signed-in User" },
           aud: "authenticated",
           created_at: new Date().toISOString(),
         },
@@ -189,7 +191,7 @@ function createFallbackClient(): ReturnType<typeof createClient<Database>> {
     const chain: Record<string, unknown> = {};
     const defaultData =
       tableName === "profiles"
-        ? { id: "usr_demo_user", display_name: "AI Buddy User", selected_buddy_slug: "buddy" }
+        ? { id: "usr_local_preview", display_name: "AI Buddy User", selected_buddy_slug: "buddy" }
         : tableName === "subscriptions"
           ? {
               status: "trialing",

@@ -221,31 +221,7 @@ function AuthPage() {
               <Button
                 type="button"
                 variant="outline"
-                className="w-full gap-2 border-primary/40 text-primary hover:bg-primary/10"
-                onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const { error } = await supabase.auth.signInWithPassword({
-                      email: "demo@example.com",
-                      password: "password123",
-                    });
-                    if (error) throw error;
-                    toast.success("Welcome! Signed in as Demo User.");
-                    navigate({ to: next, replace: true });
-                  } catch {
-                    toast.error("Could not sign in as demo.");
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-                disabled={busy}
-              >
-                ⚡ Quick Demo Sign-In (Instant Access)
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                className="w-full text-xs text-muted-foreground"
+                className="w-full"
                 onClick={handleGoogle}
                 disabled={busy}
               >

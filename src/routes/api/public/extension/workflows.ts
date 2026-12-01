@@ -13,7 +13,10 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
-import { verifyBearer } from "@/lib/supabase-bearer.server";
+import {
+  getGuestHeaders,
+  resolveExtensionScope,
+} from "@/lib/guest-session.server";
 import {
   parseNaturalLanguageWorkflow,
 } from "@/lib/engines/workflow-recipe-engine";
@@ -79,30 +82,47 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
 
       GET: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const userId = auth?.userId ?? "guest";
-        return extensionJsonResponse(request, {
-          ok: true,
-          isGuest: !auth,
-          workflows: listWorkflows(userId),
-          failureNotifications: listFailureNotifications(userId),
-          schedulerInfrastructure: getSchedulerInfrastructureReport(),
+        const scope = await resolveExtensionScope(request);
+        const userId = scope.scopeId;
+        const callerKey = extractCallerKey(request, userId);
+        const rate = checkApiRateLimit("extension_workflows", callerKey, {
+          maxRequests: 60,
+          windowMs: 60_000,
         });
+        if (!rate.allowed) {
+          return extensionJsonResponse(
+            request,
+            {
+              ok: false,
+              error: "rate_limited",
+              message: `Too many workflow requests. Retry after ${rate.retryAfterSeconds}s.`,
+              retryAfterSeconds: rate.retryAfterSeconds,
+            },
+            429,
+          );
+        }
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+        return extensionJsonResponse(
+          request,
+          {
+            ok: true,
+            isGuest: scope.isGuest,
+            ...guestPayload,
+            workflows: listWorkflows(userId),
+            failureNotifications: listFailureNotifications(userId),
+            schedulerInfrastructure: getSchedulerInfrastructureReport(),
+          },
+          200,
+          guestHeaders,
+        );
       },
 
       POST: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const userId = auth?.userId ?? "guest";
+        const scope = await resolveExtensionScope(request);
+        const userId = scope.scopeId;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
         const callerKey = extractCallerKey(request, userId);
         const rate = checkApiRateLimit("extension_workflows", callerKey, {
           maxRequests: 60,
@@ -122,8 +142,10 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
               error: "rate_limited",
               message: `Too many workflow requests. Retry after ${rate.retryAfterSeconds}s.`,
               retryAfterSeconds: rate.retryAfterSeconds,
+              ...guestPayload,
             },
             429,
+            guestHeaders,
           );
         }
 
@@ -150,7 +172,7 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
             availableConnectors: body.availableConnectors,
           });
           span.finish("ok", "Parsed workflow draft");
-          return extensionJsonResponse(request, { ok: true, draft });
+          return extensionJsonResponse(request, { ok: true, draft, ...guestPayload }, 200, guestHeaders);
         }
 
         if (body.action === "create") {
@@ -160,36 +182,42 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
           });
           const saved = saveWorkflow(userId, draft.recipe);
           span.finish("ok", `Created workflow ${saved.id}`);
-          return extensionJsonResponse(request, {
-            ok: true,
-            draft,
-            workflow: saved,
-            requiresApproval: true,
-          });
+          return extensionJsonResponse(
+            request,
+            {
+              ok: true,
+              draft,
+              workflow: saved,
+              requiresApproval: true,
+              ...guestPayload,
+            },
+            200,
+            guestHeaders,
+          );
         }
 
         if (body.action === "approve") {
           const res = enableApprovedWorkflow(userId, body.workflowId);
           span.finish(res.ok ? "ok" : "error", `Approve workflow ${body.workflowId}`);
-          return extensionJsonResponse(request, res, res.ok ? 200 : 400);
+          return extensionJsonResponse(request, { ...res, ...guestPayload }, res.ok ? 200 : 400, guestHeaders);
         }
 
         if (body.action === "edit") {
           const res = applyNaturalEditToWorkflow(userId, body.workflowId, body.instruction);
           span.finish(res.ok ? "ok" : "error", `Edit workflow ${body.workflowId}`);
-          return extensionJsonResponse(request, res, res.ok ? 200 : 404);
+          return extensionJsonResponse(request, { ...res, ...guestPayload }, res.ok ? 200 : 404, guestHeaders);
         }
 
         if (body.action === "pause") {
           const res = pauseWorkflow(userId, body.workflowId);
           span.finish(res.ok ? "ok" : "error", `Pause workflow ${body.workflowId}`);
-          return extensionJsonResponse(request, res, res.ok ? 200 : 404);
+          return extensionJsonResponse(request, { ...res, ...guestPayload }, res.ok ? 200 : 404, guestHeaders);
         }
 
         if (body.action === "resume") {
           const res = resumeWorkflow(userId, body.workflowId);
           span.finish(res.ok ? "ok" : "error", `Resume workflow ${body.workflowId}`);
-          return extensionJsonResponse(request, res, res.ok ? 200 : 400);
+          return extensionJsonResponse(request, { ...res, ...guestPayload }, res.ok ? 200 : 400, guestHeaders);
         }
 
         if (body.action === "run_now") {
@@ -202,8 +230,10 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
               ...res,
               status,
               reason: res.reason ?? res.run?.error,
+              ...guestPayload,
             },
             res.ok ? 200 : status === "not_executed" ? 422 : 400,
+            guestHeaders,
           );
         }
 
@@ -267,20 +297,28 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
       },
 
       DELETE: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const userId = auth?.userId ?? "guest";
+        const scope = await resolveExtensionScope(request);
+        const userId = scope.scopeId;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+
         const url = new URL(request.url);
         const workflowId = url.searchParams.get("workflowId");
         if (!workflowId) {
-          return extensionJsonResponse(request, { ok: false, message: "Missing workflowId." }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, message: "Missing workflowId.", ...guestPayload },
+            400,
+            guestHeaders,
+          );
         }
         const deleted = deleteWorkflow(userId, workflowId);
-        return extensionJsonResponse(request, { ok: deleted, deleted });
+        return extensionJsonResponse(
+          request,
+          { ok: deleted, deleted, ...guestPayload },
+          200,
+          guestHeaders,
+        );
       },
     },
   },

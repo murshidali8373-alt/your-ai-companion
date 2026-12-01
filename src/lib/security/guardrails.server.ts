@@ -107,7 +107,7 @@ function getRateMap(): Map<string, RateBucket> {
 }
 
 export function extractCallerKey(request: Request, userId?: string | null): string {
-  if (userId && userId !== "guest") return `usr:${userId}`;
+  if (userId && userId !== "guest" && !userId.startsWith("guest_")) return `usr:${userId}`;
   const fwd = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
   const realIp = request.headers.get("x-real-ip")?.trim();
   return `ip:${fwd || realIp || "local"}`;

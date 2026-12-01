@@ -148,22 +148,8 @@ function Connect() {
         return;
       }
 
-      // 2. Try demo user login
-      const demoRes = await supabase.auth.signInWithPassword({
-        email: "demo@example.com",
-        password: "password123",
-      });
-
-      if (demoRes.data?.session) {
-        setUserEmail(demoRes.data.session.user.email ?? "demo@example.com");
-        sendSessionToExtension(demoRes.data.session);
-        toast.success(`Connected as ${demoRes.data.session.user.email}!`);
-        setStatus("syncing");
-      } else {
-        // 3. Fallback: Pair as Guest (sync server URL to extension without account)
-        handleGuestConnect();
-      }
-      pingExtension();
+      // 2. Fallback: Pair as Guest (sync server URL to extension without hardcoded credentials)
+      handleGuestConnect();
     } catch {
       handleGuestConnect();
     } finally {

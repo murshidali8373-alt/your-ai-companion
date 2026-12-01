@@ -712,17 +712,21 @@ describe("Phase 2 — Honesty and Safety Fixes (12 Required Items)", () => {
         handlers: { POST: (ctx: { request: Request }) => Promise<Response> };
       }
     ).handlers.POST;
-    const guestWf = saveWorkflow("guest", {
+    const guestSessionId = `guest_${"b".repeat(48)}`;
+    const guestWf = saveWorkflow(guestSessionId, {
       ...draft.recipe,
       id: `wf_guest_${Date.now()}`,
       approvedByUser: true,
       enabled: true,
     });
-    createdWorkflowIds.push({ userId: "guest", id: guestWf.id });
+    createdWorkflowIds.push({ userId: guestSessionId, id: guestWf.id });
     const apiResp = await postWorkflows({
       request: new Request("http://localhost/api/public/extension/workflows", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "x-guest-session-id": guestSessionId,
+        },
         body: JSON.stringify({ action: "run_now", workflowId: guestWf.id }),
       }),
     });

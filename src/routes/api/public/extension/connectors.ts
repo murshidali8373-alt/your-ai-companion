@@ -9,7 +9,10 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
-import { verifyBearer } from "@/lib/supabase-bearer.server";
+import {
+  getGuestHeaders,
+  resolveExtensionScope,
+} from "@/lib/guest-session.server";
 import {
   disconnectConnectorToken,
   executeConnectorAction,
@@ -50,29 +53,29 @@ export const Route = createFileRoute("/api/public/extension/connectors")({
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
 
       GET: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const userId = auth?.userId ?? "guest";
-        return extensionJsonResponse(request, {
-          ok: true,
-          isGuest: !auth,
-          connectors: listConnectorsForUser(userId),
-          auditLog: listConnectorAuditLog(userId),
-        });
+        const scope = await resolveExtensionScope(request);
+        const userId = scope.scopeId;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+        return extensionJsonResponse(
+          request,
+          {
+            ok: true,
+            isGuest: scope.isGuest,
+            ...guestPayload,
+            connectors: listConnectorsForUser(userId),
+            auditLog: listConnectorAuditLog(userId),
+          },
+          200,
+          guestHeaders,
+        );
       },
 
       POST: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const userId = auth?.userId ?? "guest";
+        const scope = await resolveExtensionScope(request);
+        const userId = scope.scopeId;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
         const callerKey = extractCallerKey(request, userId);
         const rate = checkApiRateLimit("extension_connectors", callerKey, {
           maxRequests: 60,
@@ -167,20 +170,27 @@ export const Route = createFileRoute("/api/public/extension/connectors")({
       },
 
       DELETE: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const userId = auth?.userId ?? "guest";
+        const scope = await resolveExtensionScope(request);
+        const userId = scope.scopeId;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
         const url = new URL(request.url);
         const connectorId = url.searchParams.get("connectorId");
         if (!connectorId) {
-          return extensionJsonResponse(request, { ok: false, message: "Missing connectorId." }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, message: "Missing connectorId.", ...guestPayload },
+            400,
+            guestHeaders,
+          );
         }
         const deleted = disconnectConnectorToken(userId, connectorId);
-        return extensionJsonResponse(request, { ok: true, disconnected: deleted });
+        return extensionJsonResponse(
+          request,
+          { ok: true, disconnected: deleted, ...guestPayload },
+          200,
+          guestHeaders,
+        );
       },
     },
   },

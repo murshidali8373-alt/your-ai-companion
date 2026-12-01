@@ -14,7 +14,10 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
-import { verifyBearer } from "@/lib/supabase-bearer.server";
+import {
+  getGuestHeaders,
+  resolveExtensionScope,
+} from "@/lib/guest-session.server";
 import {
   compareXlsxBuffers,
   createDocxBuffer,
@@ -22,6 +25,7 @@ import {
   createXlsxBuffer,
   deleteWorkspaceArtifact,
   getWorkspaceArtifact,
+  getWorkspaceArtifactMeta,
   listWorkspaceArtifacts,
   parseWorkspaceBuffer,
   storeWorkspaceArtifact,
@@ -95,26 +99,57 @@ function decodeBase64Payload(raw: string): Buffer {
   return Buffer.from(cleaned, "base64");
 }
 
+function checkWorkspaceRateLimit(request: Request, scopeId: string): Response | null {
+  const callerKey = extractCallerKey(request, scopeId);
+  const rate = checkApiRateLimit("extension_workspace", callerKey, {
+    maxRequests: 80,
+    windowMs: 60_000,
+  });
+  if (rate.allowed) return null;
+  recordTelemetry({
+    type: "security.block",
+    outcome: "blocked",
+    userId: scopeId,
+    detail: `Rate limit exceeded on /api/public/extension/workspace (${callerKey})`,
+  });
+  return extensionJsonResponse(
+    request,
+    {
+      ok: false,
+      error: "rate_limited",
+      message: `Too many workspace requests. Retry after ${rate.retryAfterSeconds}s.`,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    },
+    429,
+  );
+}
+
 export const Route = createFileRoute("/api/public/extension/workspace")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
 
       GET: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const ownerId = auth?.userId ?? "guest";
+        const scope = await resolveExtensionScope(request);
+        const limited = checkWorkspaceRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
+        const ownerId = scope.scopeId;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+
         const url = new URL(request.url);
         const downloadId = url.searchParams.get("downloadId");
 
         if (downloadId) {
           const art = getWorkspaceArtifact(downloadId, ownerId);
           if (!art) {
-            return extensionJsonResponse(request, { ok: false, message: "Artifact not found." }, 404);
+            return extensionJsonResponse(
+              request,
+              { ok: false, message: "Artifact not found.", ...guestPayload },
+              404,
+              guestHeaders,
+            );
           }
           const safeFilename = sanitizeContentDispositionFilename(art.filename);
           return new Response(new Uint8Array(art.buffer), {
@@ -125,70 +160,67 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
               "X-Content-Type-Options": "nosniff",
               "Cache-Control": "no-store",
               ...buildExtensionCorsHeaders(request),
+              ...guestHeaders,
             },
           });
         }
 
         const inspectId = url.searchParams.get("inspectId");
         if (inspectId) {
-          const art = getWorkspaceArtifact(inspectId, ownerId);
+          const art = getWorkspaceArtifactMeta(inspectId, ownerId);
           if (!art) {
-            return extensionJsonResponse(request, { ok: false, message: "Artifact not found." }, 404);
+            return extensionJsonResponse(
+              request,
+              { ok: false, message: "Artifact not found.", ...guestPayload },
+              404,
+              guestHeaders,
+            );
           }
-          return extensionJsonResponse(request, {
-            ok: true,
-            artifact: {
-              artifactId: art.artifactId,
-              filename: art.filename,
-              extension: art.extension,
-              mimeType: art.mimeType,
-              sizeBytes: art.sizeBytes,
-              summary: art.summary,
-              parsedPreview: art.parsedPreview,
-              verified: art.verified,
-              createdAt: art.createdAt,
-            },
-          });
-        }
-
-        return extensionJsonResponse(request, {
-          ok: true,
-          supportedFormats: SUPPORTED_WORKSPACE_EXTENSIONS,
-          artifacts: listWorkspaceArtifacts(ownerId),
-        });
-      },
-
-      POST: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const ownerId = auth?.userId ?? "guest";
-        const callerKey = extractCallerKey(request, ownerId);
-        const rate = checkApiRateLimit("extension_workspace", callerKey, {
-          maxRequests: 80,
-          windowMs: 60_000,
-        });
-        if (!rate.allowed) {
-          recordTelemetry({
-            type: "security.block",
-            outcome: "blocked",
-            userId: ownerId,
-            detail: `Rate limit exceeded on /api/public/extension/workspace (${callerKey})`,
-          });
           return extensionJsonResponse(
             request,
             {
-              ok: false,
-              error: "rate_limited",
-              message: `Too many workspace requests. Retry after ${rate.retryAfterSeconds}s.`,
-              retryAfterSeconds: rate.retryAfterSeconds,
+              ok: true,
+              ...guestPayload,
+              artifact: {
+                artifactId: art.artifactId,
+                filename: art.filename,
+                extension: art.extension,
+                mimeType: art.mimeType,
+                sizeBytes: art.sizeBytes,
+                bytesRetained: art.bytesRetained !== false,
+                summary: art.summary,
+                parsedPreview: art.parsedPreview,
+                verified: art.verified,
+                createdAt: art.createdAt,
+              },
             },
-            429,
+            200,
+            guestHeaders,
           );
         }
+
+        return extensionJsonResponse(
+          request,
+          {
+            ok: true,
+            isGuest: scope.isGuest,
+            ...guestPayload,
+            supportedFormats: SUPPORTED_WORKSPACE_EXTENSIONS,
+            artifacts: listWorkspaceArtifacts(ownerId),
+          },
+          200,
+          guestHeaders,
+        );
+      },
+
+      POST: async ({ request }) => {
+        const scope = await resolveExtensionScope(request);
+        const limited = checkWorkspaceRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
+        const ownerId = scope.scopeId;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
 
         let rawBody: Record<string, unknown>;
         try {
@@ -237,6 +269,7 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
               filename: safeName,
               mimeType: parsedReq.mimeType || "application/octet-stream",
               buffer,
+              keepBytes: !scope.isGuest,
               summary: parsed.summary,
               verified: true,
               parsedPreview: {
@@ -260,14 +293,21 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
             });
 
             span.finish("ok", `Uploaded workspace artifact ${artifact.filename}`);
-            return extensionJsonResponse(request, {
-              ok: true,
-              artifactId: artifact.artifactId,
-              filename: artifact.filename,
-              extension: artifact.extension,
-              summary: artifact.summary,
-              preview: artifact.parsedPreview,
-            });
+            return extensionJsonResponse(
+              request,
+              {
+                ok: true,
+                artifactId: artifact.artifactId,
+                filename: artifact.filename,
+                extension: artifact.extension,
+                bytesRetained: artifact.bytesRetained !== false,
+                summary: artifact.summary,
+                preview: artifact.parsedPreview,
+                ...guestPayload,
+              },
+              200,
+              guestHeaders,
+            );
           }
 
           if (action === "compare") {
@@ -391,13 +431,19 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
               verified,
             });
             span.finish("ok", `Generated ${req.format.toUpperCase()} artifact ${artifact.filename}`);
-            return extensionJsonResponse(request, {
-              ok: true,
-              artifactId: artifact.artifactId,
-              filename: artifact.filename,
-              summary: artifact.summary,
-              verified: artifact.verified,
-            });
+            return extensionJsonResponse(
+              request,
+              {
+                ok: true,
+                artifactId: artifact.artifactId,
+                filename: artifact.filename,
+                summary: artifact.summary,
+                verified: artifact.verified,
+                ...guestPayload,
+              },
+              200,
+              guestHeaders,
+            );
           }
 
           if (action === "update") {
@@ -405,7 +451,12 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
             const source = getWorkspaceArtifact(req.artifactId, ownerId);
             if (!source) {
               span.finish("blocked", "Source artifact not found for update");
-              return extensionJsonResponse(request, { ok: false, message: "Source artifact not found." }, 404);
+              return extensionJsonResponse(
+                request,
+                { ok: false, message: "Source artifact not found.", ...guestPayload },
+                404,
+                guestHeaders,
+              );
             }
             if (source.extension === "xlsx") {
               const res = await updateXlsxBufferNonDestructively({
@@ -422,13 +473,19 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
                 verified: true,
               });
               span.finish("ok", `Updated XLSX artifact ${artifact.filename}`);
-              return extensionJsonResponse(request, {
-                ok: true,
-                artifactId: artifact.artifactId,
-                filename: artifact.filename,
-                modifiedCount: res.modifiedCount,
-                auditTrail: res.auditTrail,
-              });
+              return extensionJsonResponse(
+                request,
+                {
+                  ok: true,
+                  artifactId: artifact.artifactId,
+                  filename: artifact.filename,
+                  modifiedCount: res.modifiedCount,
+                  auditTrail: res.auditTrail,
+                  ...guestPayload,
+                },
+                200,
+                guestHeaders,
+              );
             }
             if (source.extension === "docx") {
               const res = await updateDocxBufferNonDestructively({
@@ -446,49 +503,81 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
                 verified: true,
               });
               span.finish("ok", `Updated DOCX artifact ${artifact.filename}`);
-              return extensionJsonResponse(request, {
-                ok: true,
-                artifactId: artifact.artifactId,
-                filename: artifact.filename,
-                replacementsApplied: res.replacementsApplied,
-                appendedCount: res.appendedCount,
-              });
+              return extensionJsonResponse(
+                request,
+                {
+                  ok: true,
+                  artifactId: artifact.artifactId,
+                  filename: artifact.filename,
+                  replacementsApplied: res.replacementsApplied,
+                  appendedCount: res.appendedCount,
+                  ...guestPayload,
+                },
+                200,
+                guestHeaders,
+              );
             }
             span.finish("blocked", `Unsupported update extension: ${source.extension}`);
             return extensionJsonResponse(
               request,
-              { ok: false, message: `Non-destructive binary update is implemented for XLSX and DOCX.` },
+              {
+                ok: false,
+                message: `Non-destructive binary update is implemented for XLSX and DOCX.`,
+                ...guestPayload,
+              },
               400,
+              guestHeaders,
             );
           }
 
           span.finish("blocked", `Unsupported workspace action "${action}"`);
-          return extensionJsonResponse(request, { ok: false, message: `Unsupported workspace action "${action}".` }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, message: `Unsupported workspace action "${action}".`, ...guestPayload },
+            400,
+            guestHeaders,
+          );
         } catch (err) {
           span.finish("error", err instanceof Error ? err.message : "Workspace processing error.");
           return extensionJsonResponse(
             request,
-            { ok: false, message: err instanceof Error ? err.message : "Workspace processing error." },
+            {
+              ok: false,
+              message: err instanceof Error ? err.message : "Workspace processing error.",
+              ...guestPayload,
+            },
             400,
+            guestHeaders,
           );
         }
       },
 
       DELETE: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
-        const ownerId = auth?.userId ?? "guest";
+        const scope = await resolveExtensionScope(request);
+        const limited = checkWorkspaceRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
+        const ownerId = scope.scopeId;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+
         const url = new URL(request.url);
         const id = url.searchParams.get("artifactId");
         if (!id) {
-          return extensionJsonResponse(request, { ok: false, message: "Missing artifactId." }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, message: "Missing artifactId.", ...guestPayload },
+            400,
+            guestHeaders,
+          );
         }
         const deleted = deleteWorkspaceArtifact(id, ownerId);
-        return extensionJsonResponse(request, { ok: deleted, deleted });
+        return extensionJsonResponse(
+          request,
+          { ok: deleted, deleted, ...guestPayload },
+          200,
+          guestHeaders,
+        );
       },
     },
   },

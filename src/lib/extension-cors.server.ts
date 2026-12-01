@@ -6,8 +6,10 @@ export function buildExtensionCorsHeadersForOrigin(
 ): Record<string, string> {
   const origin = rawOrigin?.trim() || "";
   const headers: Record<string, string> = {
-    "access-control-allow-methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "access-control-allow-headers": "content-type, authorization, x-requested-with",
+    "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    "access-control-allow-headers":
+      "content-type, authorization, x-requested-with, x-guest-session-id",
+    "access-control-expose-headers": "x-guest-session-id",
     "access-control-max-age": "86400",
     vary: "Origin, Access-Control-Request-Headers",
   };
@@ -37,13 +39,25 @@ export function extensionJsonResponse(
   request: Request | null | undefined,
   body: unknown,
   status = 200,
+  extraHeaders?: Record<string, string>,
 ): Response {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    ...buildExtensionCorsHeaders(request),
+    ...(extraHeaders ?? {}),
+  };
+  if (
+    !headers["x-guest-session-id"] &&
+    body &&
+    typeof body === "object" &&
+    "guestSessionId" in body &&
+    typeof (body as Record<string, unknown>)["guestSessionId"] === "string"
+  ) {
+    headers["x-guest-session-id"] = String((body as Record<string, unknown>)["guestSessionId"]);
+  }
   return new Response(JSON.stringify(body), {
     status,
-    headers: {
-      "content-type": "application/json",
-      "cache-control": "no-store",
-      ...buildExtensionCorsHeaders(request),
-    },
+    headers,
   });
 }

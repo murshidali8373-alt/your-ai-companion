@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ExcelJS from "exceljs";
 import {
+  isGuestScopeId,
   redactSensitiveFields,
   resolveSafeWorkspacePath,
   sanitizeScopeId,
@@ -98,15 +99,27 @@ export interface WorkspaceArtifact {
   mimeType: string;
   sizeBytes: number;
   buffer: Buffer;
+  bytesRetained?: boolean;
   summary: string;
   parsedPreview?: Record<string, unknown>;
   verified: boolean;
   createdAt: string;
+  expiresAtMs?: number;
 }
 
 const ARTIFACT_STORE_KEY = "__aiBuddyWorkspaceArtifactsV1";
 const MAX_ARTIFACTS_PER_OWNER = 40;
 const WORKSPACE_ARTIFACTS_META = "workspace_artifacts_meta.json";
+const DEFAULT_GUEST_ARTIFACT_TTL_MS = 24 * 60 * 60 * 1000;
+
+function getGuestArtifactTtlMs(): number {
+  const raw = process.env["AI_BUDDY_GUEST_TTL_MS"]?.trim();
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_GUEST_ARTIFACT_TTL_MS;
+}
 
 type WorkspaceArtifactMeta = Omit<WorkspaceArtifact, "buffer">;
 
@@ -185,6 +198,23 @@ export function detectSupportedExtension(filename: string): SupportedWorkspaceEx
   return null;
 }
 
+export function cleanupExpiredGuestArtifacts(nowMs = Date.now()): number {
+  const store = getArtifactStore();
+  let removed = 0;
+  for (const [id, art] of store.entries()) {
+    if (
+      isGuestScopeId(art.ownerId) &&
+      typeof art.expiresAtMs === "number" &&
+      nowMs >= art.expiresAtMs
+    ) {
+      store.delete(id);
+      deleteArtifactBinSync(art.ownerId, id);
+      removed += 1;
+    }
+  }
+  return removed;
+}
+
 export function storeWorkspaceArtifact(params: {
   ownerId?: string | null;
   filename: string;
@@ -193,6 +223,7 @@ export function storeWorkspaceArtifact(params: {
   summary: string;
   parsedPreview?: Record<string, unknown>;
   verified?: boolean;
+  keepBytes?: boolean;
 }): WorkspaceArtifact {
   if (params.buffer.byteLength > MAX_FILE_BYTES) {
     throw new Error(
@@ -202,18 +233,24 @@ export function storeWorkspaceArtifact(params: {
   const ownerScope = sanitizeScopeId(params.ownerId);
   const safeName = sanitizeWorkspaceFilename(params.filename);
   const ext = detectSupportedExtension(safeName) ?? "txt";
+  const keepBytes = params.keepBytes !== false;
+  const nowMs = Date.now();
+  const expiresAtMs = isGuestScopeId(ownerScope) ? nowMs + getGuestArtifactTtlMs() : undefined;
+
   const artifact: WorkspaceArtifact = {
-    artifactId: `art_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    artifactId: `art_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     ownerId: ownerScope,
     filename: safeName,
     extension: ext,
     mimeType: params.mimeType,
     sizeBytes: params.buffer.byteLength,
-    buffer: params.buffer,
+    buffer: keepBytes ? params.buffer : Buffer.alloc(0),
+    bytesRetained: keepBytes,
     summary: params.summary,
     parsedPreview: params.parsedPreview,
     verified: params.verified ?? true,
-    createdAt: new Date().toISOString(),
+    createdAt: new Date(nowMs).toISOString(),
+    expiresAtMs,
   };
 
   const store = getArtifactStore();
@@ -228,7 +265,9 @@ export function storeWorkspaceArtifact(params: {
   }
 
   try {
-    writeArtifactBinSync(ownerScope, artifact.artifactId, params.buffer);
+    if (keepBytes) {
+      writeArtifactBinSync(ownerScope, artifact.artifactId, params.buffer);
+    }
     const { buffer: _buf, ...meta } = artifact;
     const existingMeta = readOwnerMetaSync(ownerScope).filter(
       (m) => m.artifactId !== artifact.artifactId,
@@ -248,19 +287,59 @@ export function storeWorkspaceArtifact(params: {
   return artifact;
 }
 
+export function getWorkspaceArtifactMeta(
+  artifactId: string,
+  ownerId?: string | null,
+): WorkspaceArtifactMeta | null {
+  const targetOwner = sanitizeScopeId(ownerId);
+  const nowMs = Date.now();
+  const cached = getArtifactStore().get(artifactId);
+  if (cached) {
+    if (cached.ownerId !== targetOwner) return null;
+    if (typeof cached.expiresAtMs === "number" && nowMs >= cached.expiresAtMs) {
+      getArtifactStore().delete(artifactId);
+      deleteArtifactBinSync(targetOwner, artifactId);
+      return null;
+    }
+    const { buffer: _buf, ...meta } = cached;
+    return meta;
+  }
+  const metaList = readOwnerMetaSync(targetOwner);
+  const meta = metaList.find((m) => m.artifactId === artifactId && m.ownerId === targetOwner);
+  if (!meta) return null;
+  if (typeof meta.expiresAtMs === "number" && nowMs >= meta.expiresAtMs) {
+    deleteArtifactBinSync(targetOwner, artifactId);
+    return null;
+  }
+  return meta;
+}
+
 export function getWorkspaceArtifact(
   artifactId: string,
   ownerId?: string | null,
 ): WorkspaceArtifact | null {
   const targetOwner = sanitizeScopeId(ownerId);
+  const nowMs = Date.now();
   const cached = getArtifactStore().get(artifactId);
   if (cached) {
-    return cached.ownerId === targetOwner ? cached : null;
+    if (cached.ownerId !== targetOwner) return null;
+    if (typeof cached.expiresAtMs === "number" && nowMs >= cached.expiresAtMs) {
+      getArtifactStore().delete(artifactId);
+      deleteArtifactBinSync(targetOwner, artifactId);
+      return null;
+    }
+    if (cached.bytesRetained === false) return null;
+    return cached;
   }
 
   const metaList = readOwnerMetaSync(targetOwner);
   const meta = metaList.find((m) => m.artifactId === artifactId && m.ownerId === targetOwner);
   if (!meta) return null;
+  if (typeof meta.expiresAtMs === "number" && nowMs >= meta.expiresAtMs) {
+    deleteArtifactBinSync(targetOwner, artifactId);
+    return null;
+  }
+  if (meta.bytesRetained === false) return null;
 
   const buffer = readArtifactBinSync(targetOwner, artifactId);
   if (!buffer) return null;
@@ -277,9 +356,13 @@ export function listWorkspaceArtifacts(
   ownerId?: string | null,
 ): Array<Omit<WorkspaceArtifact, "buffer">> {
   const targetOwner = sanitizeScopeId(ownerId);
-  const diskMeta = readOwnerMetaSync(targetOwner);
+  const nowMs = Date.now();
+  const isAlive = (m: WorkspaceArtifactMeta) =>
+    !(typeof m.expiresAtMs === "number" && nowMs >= m.expiresAtMs);
+
+  const diskMeta = readOwnerMetaSync(targetOwner).filter(isAlive);
   const memMeta = Array.from(getArtifactStore().values())
-    .filter((a) => a.ownerId === targetOwner)
+    .filter((a) => a.ownerId === targetOwner && isAlive(a))
     .map(({ buffer: _buf, ...meta }) => meta)
     .reverse();
 

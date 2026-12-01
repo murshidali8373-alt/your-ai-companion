@@ -8,7 +8,12 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
-import { verifyBearer } from "@/lib/supabase-bearer.server";
+import {
+  getGuestHeaders,
+  resolveExtensionScope,
+} from "@/lib/guest-session.server";
+import { checkApiRateLimit, extractCallerKey } from "@/lib/security/guardrails.server";
+import { recordTelemetry } from "@/lib/telemetry/observability.server";
 
 const postSchema = z.object({
   id: z.string().optional(),
@@ -71,20 +76,43 @@ interface StoredGuestTask {
   created_at: string;
 }
 
+function checkTasksRateLimit(request: Request, scopeId: string): Response | null {
+  const callerKey = extractCallerKey(request, scopeId);
+  const rate = checkApiRateLimit("extension_tasks", callerKey, {
+    maxRequests: 60,
+    windowMs: 60_000,
+  });
+  if (rate.allowed) return null;
+  recordTelemetry({
+    type: "security.block",
+    outcome: "blocked",
+    userId: scopeId,
+    detail: `Rate limit exceeded on /api/public/extension/tasks (${callerKey})`,
+  });
+  return extensionJsonResponse(
+    request,
+    {
+      ok: false,
+      error: "rate_limited",
+      message: `Too many task requests. Retry after ${rate.retryAfterSeconds}s.`,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    },
+    429,
+  );
+}
+
 export const Route = createFileRoute("/api/public/extension/tasks")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
       GET: async ({ request }) => {
+        const scope = await resolveExtensionScope(request);
+        const limited = checkTasksRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
         const url = new URL(request.url);
         const requestedTaskId = url.searchParams.get("taskId");
-
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
+        const auth = scope.auth;
 
         if (auth) {
           if (requestedTaskId) {
@@ -115,36 +143,61 @@ export const Route = createFileRoute("/api/public/extension/tasks")({
           return extensionJsonResponse(request, { ok: true, tasks: data || [], isGuest: false });
         }
 
-        // Durable guest handling
-        const guestTasks = await readScopedCollection<StoredGuestTask[]>("guest", "tasks", []);
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+
+        // Per-client isolated guest handling
+        const guestTasks = await readScopedCollection<StoredGuestTask[]>(scope.scopeId, "tasks", []);
         if (requestedTaskId) {
           const match = guestTasks.find((t) => t.id === requestedTaskId);
           if (!match) {
-            return extensionJsonResponse(request, { ok: false, error: "Task not found" }, 404);
+            return extensionJsonResponse(
+              request,
+              { ok: false, error: "Task not found", ...guestPayload },
+              404,
+              guestHeaders,
+            );
           }
-          return extensionJsonResponse(request, { ok: true, task: match, isGuest: true });
+          return extensionJsonResponse(
+            request,
+            { ok: true, task: match, isGuest: true, ...guestPayload },
+            200,
+            guestHeaders,
+          );
         }
 
-        return extensionJsonResponse(request, {
-          ok: true,
-          tasks: guestTasks.slice(0, 20),
-          isGuest: true,
-        });
+        return extensionJsonResponse(
+          request,
+          {
+            ok: true,
+            tasks: guestTasks.slice(0, 20),
+            isGuest: true,
+            ...guestPayload,
+          },
+          200,
+          guestHeaders,
+        );
       },
 
       POST: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
+        const scope = await resolveExtensionScope(request);
+        const limited = checkTasksRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
+        const auth = scope.auth;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
 
         let body: z.infer<typeof postSchema>;
         try {
           body = postSchema.parse(await request.json());
         } catch {
-          return extensionJsonResponse(request, { ok: false, message: "Invalid task data" }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, message: "Invalid task data", ...guestPayload },
+            400,
+            guestHeaders,
+          );
         }
 
         const taskId = body.id || `task_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -195,7 +248,7 @@ export const Route = createFileRoute("/api/public/extension/tasks")({
           return extensionJsonResponse(request, { ok: true, taskId, status: body.status, checkpoint: body.checkpoint });
         }
 
-        // Durable guest handling
+        // Per-client isolated guest handling
         const taskEntry: StoredGuestTask = {
           id: taskId,
           title: body.title,
@@ -214,7 +267,7 @@ export const Route = createFileRoute("/api/public/extension/tasks")({
           created_at: new Date().toISOString(),
         };
 
-        await updateScopedCollection<StoredGuestTask[]>("guest", "tasks", [], (list) => {
+        await updateScopedCollection<StoredGuestTask[]>(scope.scopeId, "tasks", [], (list) => {
           const existingIdx = list.findIndex((t) => t.id === taskId);
           if (existingIdx >= 0) {
             const next = [...list];
@@ -224,13 +277,19 @@ export const Route = createFileRoute("/api/public/extension/tasks")({
           return [taskEntry, ...list.slice(0, 49)];
         });
 
-        return extensionJsonResponse(request, {
-          ok: true,
-          taskId,
-          status: body.status,
-          checkpoint: body.checkpoint,
-          isGuest: true,
-        });
+        return extensionJsonResponse(
+          request,
+          {
+            ok: true,
+            taskId,
+            status: body.status,
+            checkpoint: body.checkpoint,
+            isGuest: true,
+            ...guestPayload,
+          },
+          200,
+          guestHeaders,
+        );
       },
     },
   },

@@ -123,6 +123,49 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
   }
 }
 
+const GUEST_SESSION_HEADER = "x-guest-session-id";
+const GUEST_SESSION_ID_REGEX = /^guest_[a-f0-9]{32,64}$/i;
+
+function isValidGuestSessionIdLocal(val) {
+  return typeof val === "string" && GUEST_SESSION_ID_REGEX.test(val.trim());
+}
+
+async function persistGuestSessionFromResponse(res, data) {
+  try {
+    const fromHeader = res?.headers?.get?.(GUEST_SESSION_HEADER);
+    const fromBody = data && typeof data === "object" ? data.guestSessionId : null;
+    const candidate = isValidGuestSessionIdLocal(fromHeader)
+      ? fromHeader.trim()
+      : isValidGuestSessionIdLocal(fromBody)
+        ? fromBody.trim()
+        : null;
+    if (candidate) {
+      await chrome.storage.local.set({ guestSessionId: candidate });
+    }
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+async function buildSidepanelAuthHeaders(baseHeaders = {}, sessionOverride = undefined) {
+  const headers = { ...baseHeaders };
+  const stored = await chrome.storage.local
+    .get(["session", "guestSessionId"])
+    .catch(() => ({}));
+  const activeSession = sessionOverride !== undefined ? sessionOverride : stored.session;
+  const token =
+    activeSession && !activeSession.isGuest
+      ? activeSession.accessToken || activeSession.access_token || null
+      : null;
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  } else if (isValidGuestSessionIdLocal(stored.guestSessionId)) {
+    headers[GUEST_SESSION_HEADER] = stored.guestSessionId.trim();
+  }
+  return headers;
+}
+
 // --- STRUCTURED SIDEPANEL ↔ BACKGROUND IPC LOGGER & SAFE DISPATCHER ---
 const MAX_SP_COMM_LOGS = 100;
 const spCommLogBuffer = [];
@@ -2815,14 +2858,20 @@ async function render() {
 
   // Sync latest custom buddies from backend if available
   const apiBase = await getResolvedBackendBase();
+  const buddyHeaders = await buildSidepanelAuthHeaders({}, session);
   fetchWithTimeout(
     `${apiBase}/api/public/extension/buddies`,
     {
-      headers: session?.accessToken ? { authorization: `Bearer ${session.accessToken}` } : {},
+      headers: buddyHeaders,
     },
     6000,
   )
-    .then((r) => (r.ok ? r.json() : null))
+    .then(async (r) => {
+      if (!r.ok) return null;
+      const d = await r.json().catch(() => null);
+      if (d) await persistGuestSessionFromResponse(r, d);
+      return d;
+    })
     .then((data) => {
       if (data?.ok && Array.isArray(data.buddies) && data.buddies.length > 0) {
         const customItems = data.buddies.filter((b) => b.isCustom);
@@ -11004,12 +11053,11 @@ async function loadMemories() {
   try {
     const { session } = await chrome.storage.local.get("session");
     const base = await getResolvedBackendBase();
-    const headers = {};
-    const token = session?.accessToken || session?.access_token;
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = await buildSidepanelAuthHeaders({}, session);
     const res = await fetchWithTimeout(`${base}/api/public/extension/memories`, { headers }, 6000);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    await persistGuestSessionFromResponse(res, data);
     if (data?.ok && Array.isArray(data.memories)) {
       const localList = await getLocalMemoriesStore();
       const merged = [...data.memories];
@@ -11033,9 +11081,7 @@ async function deleteMemory(key) {
   try {
     const { session } = await chrome.storage.local.get("session");
     const base = await getResolvedBackendBase();
-    const headers = {};
-    const token = session?.accessToken || session?.access_token;
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = await buildSidepanelAuthHeaders({}, session);
 
     let deletedRemotely = false;
     let offlineMode = false;
@@ -11046,6 +11092,8 @@ async function deleteMemory(key) {
         5000,
       );
       if (res.ok) {
+        const delData = await res.json().catch(() => null);
+        await persistGuestSessionFromResponse(res, delData);
         deletedRemotely = true;
       } else {
         const errData = await res.json().catch(() => null);
@@ -11118,9 +11166,10 @@ if ($("saveMemoryBtn")) {
     try {
       const { session } = await chrome.storage.local.get("session");
       const base = await getResolvedBackendBase();
-      const headers = { "Content-Type": "application/json" };
-      const token = session?.accessToken || session?.access_token;
-      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const headers = await buildSidepanelAuthHeaders(
+        { "Content-Type": "application/json" },
+        session,
+      );
 
       let serverRejected = false;
       let savedOfflineOnly = false;
@@ -11135,6 +11184,7 @@ if ($("saveMemoryBtn")) {
           6000,
         );
         const data = await res.json().catch(() => null);
+        await persistGuestSessionFromResponse(res, data);
         if (!res.ok || data?.ok === false) {
           serverRejected = true;
           if (errEl) {
@@ -11213,10 +11263,11 @@ async function recordTaskExecution(plan) {
     }
 
     const base = await getResolvedBackendBase();
-    const headers = { "Content-Type": "application/json" };
-    const token = session?.accessToken || session?.access_token;
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-    await fetchWithTimeout(
+    const headers = await buildSidepanelAuthHeaders(
+      { "Content-Type": "application/json" },
+      session,
+    );
+    const taskRes = await fetchWithTimeout(
       `${base}/api/public/extension/tasks`,
       {
         method: "POST",
@@ -11229,7 +11280,11 @@ async function recordTaskExecution(plan) {
         }),
       },
       5000,
-    ).catch(() => {});
+    ).catch(() => null);
+    if (taskRes) {
+      const taskData = await taskRes.json().catch(() => null);
+      await persistGuestSessionFromResponse(taskRes, taskData);
+    }
   } catch {}
 }
 
@@ -11292,12 +11347,11 @@ async function loadTasksHistory() {
   const { session, items: scopedHistory } = await getScopedTaskHistoryStore();
   try {
     const base = await getResolvedBackendBase();
-    const headers = {};
-    const token = session?.accessToken || session?.access_token;
-    if (token) headers["Authorization"] = `Bearer ${token}`;
+    const headers = await buildSidepanelAuthHeaders({}, session);
     const res = await fetchWithTimeout(`${base}/api/public/extension/tasks`, { headers }, 6000);
     if (res.ok) {
       const data = await res.json();
+      await persistGuestSessionFromResponse(res, data);
       if (data?.ok && Array.isArray(data.tasks)) {
         const merged = [...data.tasks];
         for (const lt of scopedHistory) {
@@ -12660,11 +12714,12 @@ async function loadModelHubStatus() {
     if ($("autoRoutingToggle")) $("autoRoutingToggle").checked = autoRoutingEnabled;
 
     const base = await getResolvedBackendBase();
+    const modelHeaders = await buildSidepanelAuthHeaders({ "Content-Type": "application/json" });
     const res = await fetchWithTimeout(
       `${base}/api/public/extension/models`,
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: modelHeaders,
         body: JSON.stringify({
           userApiKey: userApiKey || undefined,
           userProvider: selectedProvider !== "auto" ? selectedProvider : undefined,
@@ -12879,6 +12934,7 @@ if ($("testActiveProviderBtn")) {
     const { userApiKey } = await chrome.storage.local.get("userApiKey").catch(() => ({}));
     try {
       const base = await getResolvedBackendBase();
+      const testHeaders = await buildSidepanelAuthHeaders({ "Content-Type": "application/json" });
       const bodyPayload = { provider: targetProv };
       if (targetProv === "gemini" && userApiKey) {
         bodyPayload.userApiKey = userApiKey;
@@ -12887,7 +12943,7 @@ if ($("testActiveProviderBtn")) {
         `${base}/api/public/extension/test-model`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: testHeaders,
           body: JSON.stringify(bodyPayload),
         },
         8000,

@@ -146,13 +146,20 @@ describe("Phase 3 Fixes Verification", () => {
 
     expect(postRes.status).toBe(200);
     expect(orchSpy).toHaveBeenCalledTimes(1);
-    const postBody = (await postRes.json()) as { ok: boolean; run: AgentDagRunState };
+    const postBody = (await postRes.json()) as {
+      ok: boolean;
+      guestSessionId?: string;
+      run: AgentDagRunState;
+    };
     expect(postBody.ok).toBe(true);
     const runId = postBody.run.runId;
+    const guestSessionId =
+      postRes.headers.get("x-guest-session-id") || postBody.guestSessionId || "";
+    expect(guestSessionId).toMatch(/^guest_[a-f0-9]{32,64}$/);
 
     // Verify full inputs were persisted cleanly in dag_run_inputs
     const savedMap = await readScopedCollection<Record<string, Record<string, unknown>>>(
-      "guest",
+      guestSessionId,
       "dag_run_inputs",
       {},
     );
@@ -172,7 +179,10 @@ describe("Phase 3 Fixes Verification", () => {
     const approveRes = await handlers.PATCH({
       request: new Request("http://localhost:3000/api/public/extension/agents", {
         method: "PATCH",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-guest-session-id": guestSessionId,
+        },
         body: JSON.stringify({
           runId,
           action: "approve_step",
@@ -188,7 +198,7 @@ describe("Phase 3 Fixes Verification", () => {
     expect(approveBody.run.artifacts.some((a) => a.kind === "csv")).toBe(true);
 
     // 2) retry_failed restores inputs cleanly and uses restored comparisonRows
-    await updateScopedCollection<AgentDagRunState[]>("guest", "dag_runs", [], (runs) =>
+    await updateScopedCollection<AgentDagRunState[]>(guestSessionId, "dag_runs", [], (runs) =>
       runs.map((r) => {
         if (r.runId !== runId) return r;
         const copy: AgentDagRunState = {
@@ -207,7 +217,10 @@ describe("Phase 3 Fixes Verification", () => {
     const retryRes = await handlers.PATCH({
       request: new Request("http://localhost:3000/api/public/extension/agents", {
         method: "PATCH",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-guest-session-id": guestSessionId,
+        },
         body: JSON.stringify({ runId, action: "retry_failed" }),
       }),
     });
@@ -218,7 +231,7 @@ describe("Phase 3 Fixes Verification", () => {
     expect(sheetSubtask?.output?.summary).toContain("discrepanc");
 
     // 3) resume restores inputs cleanly (research + comparison)
-    await updateScopedCollection<AgentDagRunState[]>("guest", "dag_runs", [], (runs) =>
+    await updateScopedCollection<AgentDagRunState[]>(guestSessionId, "dag_runs", [], (runs) =>
       runs.map((r) => {
         if (r.runId !== runId) return r;
         return {
@@ -234,7 +247,10 @@ describe("Phase 3 Fixes Verification", () => {
     const resumeRes = await handlers.PATCH({
       request: new Request("http://localhost:3000/api/public/extension/agents", {
         method: "PATCH",
-        headers: { "content-type": "application/json" },
+        headers: {
+          "content-type": "application/json",
+          "x-guest-session-id": guestSessionId,
+        },
         body: JSON.stringify({ runId, action: "resume" }),
       }),
     });

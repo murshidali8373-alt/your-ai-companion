@@ -36,7 +36,7 @@ function createDemoServerClient() {
     const chain: Record<string, unknown> = {};
     const defaultData =
       tableName === "profiles"
-        ? { id: "usr_demo_user", display_name: "AI Buddy User", selected_buddy_slug: "buddy" }
+        ? { id: "usr_local_preview", display_name: "AI Buddy User", selected_buddy_slug: "buddy" }
         : tableName === "subscriptions"
           ? {
               status: "trialing",
@@ -79,16 +79,16 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
     const authHeader = request?.headers?.get("authorization");
     const token = authHeader?.startsWith("Bearer ") ? authHeader.replace("Bearer ", "").trim() : "";
 
-    if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || token.startsWith("demo_token_") || !token) {
-      const demoClaims: Record<string, unknown> = {
-        sub: "usr_demo_user",
-        email: "demo@example.com",
+    if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
+      const localClaims: Record<string, unknown> = {
+        sub: "usr_local_preview",
+        email: "local@localhost.invalid",
       };
       return next({
         context: {
           supabase: createDemoServerClient(),
-          userId: "usr_demo_user",
-          claims: demoClaims,
+          userId: "usr_local_preview",
+          claims: localClaims,
         },
       });
     }
@@ -123,7 +123,7 @@ export const requireSupabaseAuth = createMiddleware({ type: "function" }).server
     const userClaims: Record<string, unknown> = {
       ...data.claims,
       sub: data.claims.sub,
-      email: typeof data.claims["email"] === "string" ? data.claims["email"] : "demo@example.com",
+      email: typeof data.claims["email"] === "string" ? data.claims["email"] : undefined,
     };
 
     return next({

@@ -93,13 +93,56 @@ function redactSensitiveForSw(raw) {
     );
 }
 
+const GUEST_SESSION_HEADER = "x-guest-session-id";
+const GUEST_SESSION_ID_REGEX = /^guest_[a-f0-9]{32,64}$/i;
+
+function isValidGuestSessionIdLocal(val) {
+  return typeof val === "string" && GUEST_SESSION_ID_REGEX.test(val.trim());
+}
+
+async function captureGuestSessionFromResponse(res, data) {
+  try {
+    const fromHeader = res?.headers?.get?.(GUEST_SESSION_HEADER);
+    const fromBody = data && typeof data === "object" ? data.guestSessionId : null;
+    const candidate = isValidGuestSessionIdLocal(fromHeader)
+      ? fromHeader.trim()
+      : isValidGuestSessionIdLocal(fromBody)
+        ? fromBody.trim()
+        : null;
+    if (candidate) {
+      await chrome.storage.local.set({ guestSessionId: candidate });
+    }
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+async function buildExtensionAuthHeaders(baseHeaders = {}, sessionOverride = undefined) {
+  const headers = { ...baseHeaders };
+  const stored = await chrome.storage.local
+    .get(["session", "guestSessionId"])
+    .catch(() => ({}));
+  const activeSession = sessionOverride !== undefined ? sessionOverride : stored.session;
+  const token =
+    activeSession && !activeSession.isGuest
+      ? activeSession.accessToken || activeSession.access_token || null
+      : null;
+  if (token) {
+    headers["authorization"] = `Bearer ${token}`;
+  } else if (isValidGuestSessionIdLocal(stored.guestSessionId)) {
+    headers[GUEST_SESSION_HEADER] = stored.guestSessionId.trim();
+  }
+  return headers;
+}
+
 async function callBackendSelfHeal(payload, method = "POST") {
   const { session, lastBase } = await chrome.storage.local.get(["session", "lastBase"]);
   const apiBase = await resolveExtensionApiBase(session, lastBase);
-  const headers = { "content-type": "application/json" };
-  if (session?.accessToken) {
-    headers["authorization"] = `Bearer ${session.accessToken}`;
-  }
+  const headers = await buildExtensionAuthHeaders(
+    { "content-type": "application/json" },
+    session,
+  );
   const url = `${apiBase}/api/public/extension/self-heal`;
   const res = await fetch(url, {
     method,
@@ -122,14 +165,11 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
     "http://localhost:3000",
   ].filter((h, idx, arr) => Boolean(h) && arr.indexOf(h) === idx);
 
-  const headers = {};
+  const baseHeaders = {};
   if (method !== "GET" && method !== "DELETE") {
-    headers["content-type"] = "application/json";
+    baseHeaders["content-type"] = "application/json";
   }
-  const token = session?.accessToken || session?.access_token;
-  if (token) {
-    headers["authorization"] = `Bearer ${token}`;
-  }
+  const headers = await buildExtensionAuthHeaders(baseHeaders, session);
 
   let qs = "";
   if (queryParams && typeof queryParams === "object") {
@@ -159,6 +199,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
       if (ct.includes("text/html")) continue;
       const data = await res.json().catch(() => null);
       if (data !== null) {
+        await captureGuestSessionFromResponse(res, data);
         return {
           ok: Boolean(res.ok && data?.ok !== false),
           status: res.status,
@@ -862,7 +903,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const { session, lastBase } = await chrome.storage.local.get(["session", "lastBase"]);
         const apiBase = await resolveExtensionApiBase(session, lastBase);
         const dlUrl = `${apiBase}/api/public/extension/workspace?downloadId=${encodeURIComponent(msg.artifactId || "")}`;
-        safeReply(await downloadFileFromUrl(dlUrl, msg.filenameHint || "ai-buddy-report"));
+        const dlHeaders = await buildExtensionAuthHeaders({}, session);
+        safeReply(await downloadFileFromUrl(dlUrl, msg.filenameHint || "ai-buddy-report", dlHeaders));
         return;
       }
       if (action === "delete") {
@@ -2216,8 +2258,10 @@ async function extractUploadedDocument(doc) {
   const effectiveModel =
     preferredModel && preferredModel !== "auto" ? String(preferredModel).trim() : undefined;
   const apiBase = await resolveExtensionApiBase(session, lastBase);
-  const headers = { "content-type": "application/json" };
-  if (session?.accessToken) headers["authorization"] = `Bearer ${session.accessToken}`;
+  const headers = await buildExtensionAuthHeaders(
+    { "content-type": "application/json" },
+    session,
+  );
 
   const reqBody = JSON.stringify({
     fileName: doc.fileName,
@@ -2241,6 +2285,7 @@ async function extractUploadedDocument(doc) {
     });
     const ct = res.headers.get("content-type") || "";
     let data = ct.includes("application/json") ? await res.json().catch(() => null) : null;
+    if (data) await captureGuestSessionFromResponse(res, data);
 
     if (!data) {
       const allTabs = await chrome.tabs.query({});
@@ -2263,7 +2308,10 @@ async function extractUploadedDocument(doc) {
           },
           "extract_document_proxy",
         );
-        if (proxyRes?.ok && proxyRes.json) data = proxyRes.json;
+        if (proxyRes?.ok && proxyRes.json) {
+          data = proxyRes.json;
+          await captureGuestSessionFromResponse(null, data);
+        }
       }
     }
 
@@ -2468,10 +2516,10 @@ async function ask(
     }
   }
 
-  const headers = { "content-type": "application/json" };
-  if (session?.accessToken) {
-    headers["authorization"] = `Bearer ${session.accessToken}`;
-  }
+  const headers = await buildExtensionAuthHeaders(
+    { "content-type": "application/json" },
+    session,
+  );
 
   const formattedHistory = getFormattedHistory(history);
   const sanitizedSnapshot = snapshot
@@ -2537,6 +2585,7 @@ async function ask(
         }
         const parsedJson = await tryRes.json().catch(() => null);
         if (parsedJson) {
+          await captureGuestSessionFromResponse(tryRes, parsedJson);
           res = tryRes;
           body = parsedJson;
           isHtmlAuthRedirect = false;
@@ -2591,6 +2640,7 @@ async function ask(
           );
 
           if (proxyRes?.json && proxyRes.ok) {
+            await captureGuestSessionFromResponse(null, proxyRes.json);
             body = proxyRes.json;
             isHtmlAuthRedirect = false;
             apiBase = tabOrigin;
@@ -8207,7 +8257,17 @@ async function waitForDownloadLifecycle(downloadId, timeoutMs = 4500) {
   });
 }
 
-async function downloadFileFromUrl(url, filenameHint) {
+function uint8ArrayToBase64(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+async function downloadFileFromUrl(url, filenameHint, extraHeaders = null) {
   if (!isAllowedDownloadUrl(url)) {
     return {
       ok: false,
@@ -8224,7 +8284,35 @@ async function downloadFileFromUrl(url, filenameHint) {
     const safeHint = sanitizeFilenameHint(filenameHint);
     const dlOpts = { url, saveAs: false };
     if (safeHint) dlOpts.filename = safeHint;
-    const downloadId = await chrome.downloads.download(dlOpts);
+    const headerEntries =
+      extraHeaders && typeof extraHeaders === "object"
+        ? Object.entries(extraHeaders).filter(([, v]) => v !== undefined && v !== null && String(v) !== "")
+        : [];
+    if (headerEntries.length > 0) {
+      dlOpts.headers = headerEntries.map(([name, value]) => ({ name, value: String(value) }));
+    }
+    let downloadId;
+    try {
+      downloadId = await chrome.downloads.download(dlOpts);
+    } catch (dlErr) {
+      if (headerEntries.length > 0) {
+        const fetched = await fetch(url, { headers: extraHeaders, credentials: "omit" });
+        if (!fetched.ok) {
+          throw new Error(`HTTP ${fetched.status} while downloading file`);
+        }
+        await captureGuestSessionFromResponse(fetched, null);
+        const contentType = fetched.headers.get("content-type") || "application/octet-stream";
+        const buf = new Uint8Array(await fetched.arrayBuffer());
+        const dataUrl = `data:${contentType.split(";")[0]};base64,${uint8ArrayToBase64(buf)}`;
+        downloadId = await chrome.downloads.download({
+          url: dataUrl,
+          saveAs: false,
+          ...(safeHint ? { filename: safeHint } : {}),
+        });
+      } else {
+        throw dlErr;
+      }
+    }
     const lifecycle = await waitForDownloadLifecycle(downloadId, 4000);
     if (lifecycle.state === "interrupted") {
       return {
@@ -8320,8 +8408,7 @@ async function getExtensionHealthReport() {
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
-    const headers = {};
-    if (bearerToken) headers["Authorization"] = `Bearer ${bearerToken}`;
+    const headers = await buildExtensionAuthHeaders({}, session);
     const res = await fetch(`${apiBase}/api/public/extension/health`, {
       method: "GET",
       headers,

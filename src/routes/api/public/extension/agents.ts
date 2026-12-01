@@ -11,7 +11,12 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
-import { verifyBearer } from "@/lib/supabase-bearer.server";
+import {
+  getGuestHeaders,
+  resolveExtensionScope,
+} from "@/lib/guest-session.server";
+import { checkApiRateLimit, extractCallerKey } from "@/lib/security/guardrails.server";
+import { recordTelemetry } from "@/lib/telemetry/observability.server";
 import { listSpecializedAgents } from "@/lib/agents/agents-registry";
 import {
   getDagController,
@@ -82,14 +87,29 @@ export type PersistedDagRunInputs = Omit<
   savedAt: string;
 };
 
-async function resolveScopeUserId(request: Request): Promise<{ userId: string; isGuest: boolean }> {
-  try {
-    const auth = await verifyBearer(request.headers.get("authorization"));
-    if (auth) return { userId: auth.userId, isGuest: false };
-  } catch {
-    // Guest fallback allowed for local/side-panel extension sessions
-  }
-  return { userId: "guest", isGuest: true };
+function checkAgentsRateLimit(request: Request, scopeId: string): Response | null {
+  const callerKey = extractCallerKey(request, scopeId);
+  const rate = checkApiRateLimit("extension_agents", callerKey, {
+    maxRequests: 60,
+    windowMs: 60_000,
+  });
+  if (rate.allowed) return null;
+  recordTelemetry({
+    type: "security.block",
+    outcome: "blocked",
+    userId: scopeId,
+    detail: `Rate limit exceeded on /api/public/extension/agents (${callerKey})`,
+  });
+  return extensionJsonResponse(
+    request,
+    {
+      ok: false,
+      error: "rate_limited",
+      message: `Too many agent requests. Retry after ${rate.retryAfterSeconds}s.`,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    },
+    429,
+  );
 }
 
 async function persistRun(userId: string, run: AgentDagRunState): Promise<void> {
@@ -141,7 +161,15 @@ export const Route = createFileRoute("/api/public/extension/agents")({
     handlers: {
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
       GET: async ({ request }) => {
-        const { userId, isGuest } = await resolveScopeUserId(request);
+        const scope = await resolveExtensionScope(request);
+        const limited = checkAgentsRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
+        const userId = scope.scopeId;
+        const isGuest = scope.isGuest;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+
         const url = new URL(request.url);
         const runId = url.searchParams.get("runId");
 
@@ -149,21 +177,45 @@ export const Route = createFileRoute("/api/public/extension/agents")({
         if (runId) {
           const found = runs.find((r) => r.runId === runId);
           if (!found) {
-            return extensionJsonResponse(request, { ok: false, error: "DAG run not found" }, 404);
+            return extensionJsonResponse(
+              request,
+              { ok: false, error: "DAG run not found", ...guestPayload },
+              404,
+              guestHeaders,
+            );
           }
-          return extensionJsonResponse(request, { ok: true, run: found, isGuest });
+          return extensionJsonResponse(
+            request,
+            { ok: true, run: found, isGuest, ...guestPayload },
+            200,
+            guestHeaders,
+          );
         }
 
-        return extensionJsonResponse(request, {
-          ok: true,
-          agents: listSpecializedAgents(),
-          runs,
-          isGuest,
-        });
+        return extensionJsonResponse(
+          request,
+          {
+            ok: true,
+            agents: listSpecializedAgents(),
+            runs,
+            isGuest,
+            ...guestPayload,
+          },
+          200,
+          guestHeaders,
+        );
       },
 
       POST: async ({ request }) => {
-        const { userId, isGuest } = await resolveScopeUserId(request);
+        const scope = await resolveExtensionScope(request);
+        const limited = checkAgentsRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
+        const userId = scope.scopeId;
+        const isGuest = scope.isGuest;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+
         let body: z.infer<typeof runObjectiveSchema>;
         try {
           body = runObjectiveSchema.parse(await request.json());
@@ -173,13 +225,15 @@ export const Route = createFileRoute("/api/public/extension/agents")({
             {
               ok: false,
               error: err instanceof Error ? err.message : "Invalid multi-agent payload",
+              ...guestPayload,
             },
             400,
+            guestHeaders,
           );
         }
 
         const runId = `dag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-        const persistedInputs: PersistedDagRunInputs = {
+        const runInputs: PersistedDagRunInputs = {
           runId,
           objective: body.objective,
           fileName: body.fileName,
@@ -199,18 +253,28 @@ export const Route = createFileRoute("/api/public/extension/agents")({
           savedAt: new Date().toISOString(),
         };
 
+        // Never retain raw uploaded file bytes on disk for guests beyond the run
+        const persistedInputs: PersistedDagRunInputs = isGuest
+          ? { ...runInputs, uploadedBufferBase64: undefined }
+          : runInputs;
+
         await persistRunInputs(userId, persistedInputs);
 
         try {
           const run = await orchestrateAgentDagRun({
-            ...persistedInputs,
+            ...runInputs,
             userId,
             onCheckpoint: async (state) => {
               await persistRun(userId, state);
             },
           });
 
-          return extensionJsonResponse(request, { ok: true, run, isGuest });
+          return extensionJsonResponse(
+            request,
+            { ok: true, run, isGuest, ...guestPayload },
+            200,
+            guestHeaders,
+          );
         } catch (err) {
           console.error("[extension/agents] POST error:", err);
           return extensionJsonResponse(
@@ -219,25 +283,45 @@ export const Route = createFileRoute("/api/public/extension/agents")({
               ok: false,
               error: "agent_execution_failed",
               message: err instanceof Error ? err.message : "Failed to execute agent plan.",
+              ...guestPayload,
             },
             500,
+            guestHeaders,
           );
         }
       },
 
       PATCH: async ({ request }) => {
-        const { userId, isGuest } = await resolveScopeUserId(request);
+        const scope = await resolveExtensionScope(request);
+        const limited = checkAgentsRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
+        const userId = scope.scopeId;
+        const isGuest = scope.isGuest;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+
         let body: z.infer<typeof patchControlSchema>;
         try {
           body = patchControlSchema.parse(await request.json());
         } catch {
-          return extensionJsonResponse(request, { ok: false, error: "Invalid DAG control payload" }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, error: "Invalid DAG control payload", ...guestPayload },
+            400,
+            guestHeaders,
+          );
         }
 
         const runs = await readScopedCollection<AgentDagRunState[]>(userId, "dag_runs", []);
         const existing = runs.find((r) => r.runId === body.runId);
         if (!existing) {
-          return extensionJsonResponse(request, { ok: false, error: "DAG run not found" }, 404);
+          return extensionJsonResponse(
+            request,
+            { ok: false, error: "DAG run not found", ...guestPayload },
+            404,
+            guestHeaders,
+          );
         }
 
         const ctrl = getDagController(body.runId);
@@ -338,7 +422,12 @@ export const Route = createFileRoute("/api/public/extension/agents")({
           existing.status = "running";
           existing.updatedAt = new Date().toISOString();
           await persistRun(userId, existing);
-          return extensionJsonResponse(request, { ok: true, run: existing, isGuest });
+          return extensionJsonResponse(
+            request,
+            { ok: true, run: existing, isGuest, ...guestPayload },
+            200,
+            guestHeaders,
+          );
         }
 
         const savedInputs = await readRunInputs(userId, existing.runId);
@@ -353,7 +442,12 @@ export const Route = createFileRoute("/api/public/extension/agents")({
             },
           });
 
-          return extensionJsonResponse(request, { ok: true, run: updatedRun, isGuest });
+          return extensionJsonResponse(
+            request,
+            { ok: true, run: updatedRun, isGuest, ...guestPayload },
+            200,
+            guestHeaders,
+          );
         } catch (err) {
           console.error("[extension/agents] PATCH error:", err);
           return extensionJsonResponse(
@@ -362,8 +456,10 @@ export const Route = createFileRoute("/api/public/extension/agents")({
               ok: false,
               error: "agent_execution_failed",
               message: err instanceof Error ? err.message : "Failed to update agent run.",
+              ...guestPayload,
             },
             500,
+            guestHeaders,
           );
         }
       },

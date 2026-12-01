@@ -11,6 +11,7 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
+import { verifyBearer, type BearerContext } from "@/lib/supabase-bearer.server";
 import { getProviderKey } from "@/lib/ai/provider-keys.server";
 import {
   applyRepairAndTest,
@@ -149,11 +150,112 @@ const postSchema = z.discriminatedUnion("action", [
   }),
 ]);
 
+async function verifySelfHealAdmin(
+  request: Request,
+): Promise<{ ok: true; auth: BearerContext } | { ok: false; response: Response }> {
+  const flagEnabled = process.env["SELF_HEAL_ENABLED"]?.trim().toLowerCase() === "true";
+  if (!flagEnabled) {
+    recordTelemetry({
+      type: "security.block",
+      outcome: "blocked",
+      detail: "Blocked self-heal request: SELF_HEAL_ENABLED is not true",
+    });
+    return {
+      ok: false,
+      response: extensionJsonResponse(
+        request,
+        {
+          ok: false,
+          error: "forbidden",
+          message: "Self-heal endpoint is disabled by default.",
+        },
+        403,
+      ),
+    };
+  }
+
+  let auth: BearerContext | null = null;
+  try {
+    auth = await verifyBearer(request.headers.get("authorization"));
+  } catch {
+    auth = null;
+  }
+
+  if (!auth) {
+    recordTelemetry({
+      type: "security.block",
+      outcome: "blocked",
+      detail: "Blocked unauthenticated self-heal request",
+    });
+    return {
+      ok: false,
+      response: extensionJsonResponse(
+        request,
+        {
+          ok: false,
+          error: "forbidden",
+          message: "Forbidden: authenticated admin bearer token required.",
+        },
+        403,
+      ),
+    };
+  }
+
+  let isAdmin = false;
+  try {
+    const rpcRes = await auth.db.rpc("has_role", {
+      _user_id: auth.userId,
+      _role: "admin",
+    });
+    if (!rpcRes.error && rpcRes.data === true) {
+      isAdmin = true;
+    } else {
+      const roleQuery = await auth.db
+        .from("user_roles")
+        .select("role")
+        .eq("user_id", auth.userId)
+        .eq("role", "admin")
+        .maybeSingle();
+      if (!roleQuery.error && roleQuery.data?.role === "admin") {
+        isAdmin = true;
+      }
+    }
+  } catch {
+    isAdmin = false;
+  }
+
+  if (!isAdmin) {
+    recordTelemetry({
+      type: "security.block",
+      outcome: "blocked",
+      userId: auth.userId,
+      detail: "Blocked non-admin self-heal request",
+    });
+    return {
+      ok: false,
+      response: extensionJsonResponse(
+        request,
+        {
+          ok: false,
+          error: "forbidden",
+          message: "Forbidden: admin role required.",
+        },
+        403,
+      ),
+    };
+  }
+
+  return { ok: true, auth };
+}
+
 export const Route = createFileRoute("/api/public/extension/self-heal")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
       GET: async ({ request }) => {
+        const gate = await verifySelfHealAdmin(request);
+        if (!gate.ok) return gate.response;
+
         const store = getSelfHealingStore();
         const url = new URL(request.url);
         const query = url.searchParams.get("q") || "";
@@ -181,7 +283,10 @@ export const Route = createFileRoute("/api/public/extension/self-heal")({
         });
       },
       POST: async ({ request }) => {
-        const callerKey = extractCallerKey(request, null);
+        const gate = await verifySelfHealAdmin(request);
+        if (!gate.ok) return gate.response;
+
+        const callerKey = extractCallerKey(request, gate.auth.userId);
         const rate = checkApiRateLimit("extension_self_heal", callerKey, {
           maxRequests: 60,
           windowMs: 60_000,
@@ -190,6 +295,7 @@ export const Route = createFileRoute("/api/public/extension/self-heal")({
           recordTelemetry({
             type: "security.block",
             outcome: "blocked",
+            userId: gate.auth.userId,
             detail: `Rate limit exceeded on /api/public/extension/self-heal (${callerKey})`,
           });
           return extensionJsonResponse(

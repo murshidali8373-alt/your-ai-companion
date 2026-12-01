@@ -9,10 +9,15 @@ import {
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
 import {
+  getGuestHeaders,
+  resolveExtensionScope,
+} from "@/lib/guest-session.server";
+import {
   readScopedCollection,
   updateScopedCollection,
 } from "@/lib/persistence/store.server";
-import { verifyBearer } from "@/lib/supabase-bearer.server";
+import { checkApiRateLimit, extractCallerKey } from "@/lib/security/guardrails.server";
+import { recordTelemetry } from "@/lib/telemetry/observability.server";
 
 const memorySchema = z.object({
   id: z.string().optional(),
@@ -59,18 +64,41 @@ function getDefaultGuestMemories(): StoredGuestMemory[] {
   ];
 }
 
+function checkMemoriesRateLimit(request: Request, scopeId: string): Response | null {
+  const callerKey = extractCallerKey(request, scopeId);
+  const rate = checkApiRateLimit("extension_memories", callerKey, {
+    maxRequests: 60,
+    windowMs: 60_000,
+  });
+  if (rate.allowed) return null;
+  recordTelemetry({
+    type: "security.block",
+    outcome: "blocked",
+    userId: scopeId,
+    detail: `Rate limit exceeded on /api/public/extension/memories (${callerKey})`,
+  });
+  return extensionJsonResponse(
+    request,
+    {
+      ok: false,
+      error: "rate_limited",
+      message: `Too many memory requests. Retry after ${rate.retryAfterSeconds}s.`,
+      retryAfterSeconds: rate.retryAfterSeconds,
+    },
+    429,
+  );
+}
+
 export const Route = createFileRoute("/api/public/extension/memories")({
   server: {
     handlers: {
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
       GET: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
+        const scope = await resolveExtensionScope(request);
+        const limited = checkMemoriesRateLimit(request, scope.scopeId);
+        if (limited) return limited;
 
+        const auth = scope.auth;
         if (auth) {
           const { data, error } = await auth.db
             .from("memories")
@@ -89,43 +117,63 @@ export const Route = createFileRoute("/api/public/extension/memories")({
           return extensionJsonResponse(request, { ok: true, memories: data || [], isGuest: false });
         }
 
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
+
         const stored = await readScopedCollection<StoredGuestMemory[]>(
-          "guest",
+          scope.scopeId,
           "memories",
           getDefaultGuestMemories(),
         );
-        return extensionJsonResponse(request, {
-          ok: true,
-          memories: stored.filter((m) => !m.outdated),
-          isGuest: true,
-        });
+        return extensionJsonResponse(
+          request,
+          {
+            ok: true,
+            memories: stored.filter((m) => !m.outdated),
+            isGuest: true,
+            ...guestPayload,
+          },
+          200,
+          guestHeaders,
+        );
       },
 
       POST: async ({ request }) => {
+        const scope = await resolveExtensionScope(request);
+        const limited = checkMemoriesRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
         const {
           detectDoNotRememberCommand,
           validateMemoryEntry,
         } = await import("@/lib/engines/memory-engine");
 
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
+        const auth = scope.auth;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
 
         let body: z.infer<typeof memorySchema>;
         try {
           body = memorySchema.parse(await request.json());
         } catch {
-          return extensionJsonResponse(request, { ok: false, message: "Invalid memory payload" }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, message: "Invalid memory payload", ...guestPayload },
+            400,
+            guestHeaders,
+          );
         }
 
         if (body.instructionContext && detectDoNotRememberCommand(body.instructionContext)) {
           return extensionJsonResponse(
             request,
-            { ok: false, message: "Not saved: respected your 'do not remember' instruction." },
+            {
+              ok: false,
+              message: "Not saved: respected your 'do not remember' instruction.",
+              ...guestPayload,
+            },
             400,
+            guestHeaders,
           );
         }
 
@@ -133,8 +181,13 @@ export const Route = createFileRoute("/api/public/extension/memories")({
         if (!validation.valid) {
           return extensionJsonResponse(
             request,
-            { ok: false, message: validation.reason || "Memory rejected by security policy." },
+            {
+              ok: false,
+              message: validation.reason || "Memory rejected by security policy.",
+              ...guestPayload,
+            },
             400,
+            guestHeaders,
           );
         }
 
@@ -180,7 +233,7 @@ export const Route = createFileRoute("/api/public/extension/memories")({
         let resolvedMemory: StoredGuestMemory = memItem;
 
         await updateScopedCollection<StoredGuestMemory[]>(
-          "guest",
+          scope.scopeId,
           "memories",
           getDefaultGuestMemories(),
           (current) => {
@@ -204,29 +257,42 @@ export const Route = createFileRoute("/api/public/extension/memories")({
         );
 
         if (deduplicated) {
-          return extensionJsonResponse(request, {
-            ok: true,
-            memory: resolvedMemory,
-            deduplicated: true,
-            isGuest: true,
-          });
+          return extensionJsonResponse(
+            request,
+            {
+              ok: true,
+              memory: resolvedMemory,
+              deduplicated: true,
+              isGuest: true,
+              ...guestPayload,
+            },
+            200,
+            guestHeaders,
+          );
         }
 
-        return extensionJsonResponse(request, {
-          ok: true,
-          memory: resolvedMemory,
-          replacedOutdated,
-          isGuest: true,
-        });
+        return extensionJsonResponse(
+          request,
+          {
+            ok: true,
+            memory: resolvedMemory,
+            replacedOutdated,
+            isGuest: true,
+            ...guestPayload,
+          },
+          200,
+          guestHeaders,
+        );
       },
 
       DELETE: async ({ request }) => {
-        let auth = null;
-        try {
-          auth = await verifyBearer(request.headers.get("authorization"));
-        } catch {
-          auth = null;
-        }
+        const scope = await resolveExtensionScope(request);
+        const limited = checkMemoriesRateLimit(request, scope.scopeId);
+        if (limited) return limited;
+
+        const auth = scope.auth;
+        const guestHeaders = getGuestHeaders(scope);
+        const guestPayload = scope.guestSessionId ? { guestSessionId: scope.guestSessionId } : {};
 
         const url = new URL(request.url);
         const id = url.searchParams.get("id");
@@ -235,8 +301,9 @@ export const Route = createFileRoute("/api/public/extension/memories")({
         if (!id && !key) {
           return extensionJsonResponse(
             request,
-            { ok: false, message: "Must provide memory id or key to delete" },
+            { ok: false, message: "Must provide memory id or key to delete", ...guestPayload },
             400,
+            guestHeaders,
           );
         }
 
@@ -264,7 +331,7 @@ export const Route = createFileRoute("/api/public/extension/memories")({
 
         let removed = false;
         await updateScopedCollection<StoredGuestMemory[]>(
-          "guest",
+          scope.scopeId,
           "memories",
           getDefaultGuestMemories(),
           (current) => {
@@ -278,12 +345,24 @@ export const Route = createFileRoute("/api/public/extension/memories")({
         if (!removed) {
           return extensionJsonResponse(
             request,
-            { ok: false, deleted: false, message: "Memory not found.", isGuest: true },
+            {
+              ok: false,
+              deleted: false,
+              message: "Memory not found.",
+              isGuest: true,
+              ...guestPayload,
+            },
             404,
+            guestHeaders,
           );
         }
 
-        return extensionJsonResponse(request, { ok: true, deleted: true, isGuest: true });
+        return extensionJsonResponse(
+          request,
+          { ok: true, deleted: true, isGuest: true, ...guestPayload },
+          200,
+          guestHeaders,
+        );
       },
     },
   },

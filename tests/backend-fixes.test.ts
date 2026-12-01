@@ -208,6 +208,10 @@ describe("Backend Fixes & Hardening Regression Suite", () => {
       }),
     });
     expect(postRes.status).toBe(200);
+    const postJson = (await postRes.json()) as { guestSessionId?: string };
+    const guestSessionId =
+      postRes.headers.get("x-guest-session-id") || postJson.guestSessionId || "";
+    expect(guestSessionId).toMatch(/^guest_[a-f0-9]{32,64}$/);
 
     // Reload route module to verify disk persistence rather than ephemeral RAM array
     vi.resetModules();
@@ -222,7 +226,9 @@ describe("Backend Fixes & Hardening Regression Suite", () => {
     ).handlers;
 
     const getRes = await reloadedHandlers.GET({
-      request: new Request("http://localhost:3000/api/public/extension/memories"),
+      request: new Request("http://localhost:3000/api/public/extension/memories", {
+        headers: { "x-guest-session-id": guestSessionId },
+      }),
     });
     const getJson = await getRes.json();
     expect(getJson.ok).toBe(true);
@@ -238,6 +244,7 @@ describe("Backend Fixes & Hardening Regression Suite", () => {
         "http://localhost:3000/api/public/extension/memories?key=non_existent_key",
         {
           method: "DELETE",
+          headers: { "x-guest-session-id": guestSessionId },
         },
       ),
     });
@@ -272,8 +279,9 @@ describe("Backend Fixes & Hardening Regression Suite", () => {
       }
     ).handlers;
 
+    const guestSessionId = `guest_${"a".repeat(48)}`;
     const guestSaved = storeWorkspaceArtifact({
-      ownerId: "guest",
+      ownerId: guestSessionId,
       filename: "report.txt",
       mimeType: "text/plain",
       buffer: Buffer.from("ok"),
@@ -284,7 +292,10 @@ describe("Backend Fixes & Hardening Regression Suite", () => {
       request: new Request(
         `http://localhost:3000/api/public/extension/workspace?downloadId=${guestSaved.artifactId}`,
         {
-          headers: { origin: "chrome-extension://abcdefghijklmnop" },
+          headers: {
+            origin: "chrome-extension://abcdefghijklmnop",
+            "x-guest-session-id": guestSessionId,
+          },
         },
       ),
     });
