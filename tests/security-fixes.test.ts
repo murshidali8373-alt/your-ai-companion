@@ -309,14 +309,14 @@ describe("Security fixes verification suite", () => {
     const uploadJsonA = (await uploadResA.json()) as {
       ok: boolean;
       bytesRetained: boolean;
-      artifact: { artifactId: string };
+      artifactId: string;
     };
     expect(uploadJsonA.ok).toBe(true);
     expect(uploadJsonA.bytesRetained).toBe(false);
     // Raw bytes were discarded for guest upload
-    const storedBytesAfterUpload = getWorkspaceArtifact(uploadJsonA.artifact.artifactId, guestAId);
+    const storedBytesAfterUpload = getWorkspaceArtifact(uploadJsonA.artifactId, guestAId);
     expect(storedBytesAfterUpload?.buffer.length ?? 0).toBe(0);
-    expect(getWorkspaceArtifactMeta(uploadJsonA.artifact.artifactId, guestBId)).toBeNull();
+    expect(getWorkspaceArtifactMeta(uploadJsonA.artifactId, guestBId)).toBeNull();
 
     // Generate artifact as Guest A and verify Guest B cannot list, inspect, download, or delete it
     const genResA = await wsHandlers.POST({
@@ -336,8 +336,8 @@ describe("Security fixes verification suite", () => {
       }),
     });
     expect(genResA.status).toBe(200);
-    const genJsonA = (await genResA.json()) as { artifact: { artifactId: string } };
-    const artifactAId = genJsonA.artifact.artifactId;
+    const genJsonA = (await genResA.json()) as { artifactId: string };
+    const artifactAId = genJsonA.artifactId;
 
     const wsListB = await wsHandlers.GET({
       request: new Request("http://localhost:3000/api/public/extension/workspace", {
@@ -663,7 +663,11 @@ describe("Security fixes verification suite", () => {
       session: { email: "Guest User", isGuest: true },
       lastBase: "http://localhost:3000",
     };
-    const capturedRequests: Array<{ url: string; headers: Record<string, string> }> = [];
+    const capturedRequests: Array<{
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+    }> = [];
     const chromeMock = {
       storage: {
         local: {
@@ -702,14 +706,15 @@ describe("Security fixes verification suite", () => {
       chrome: chromeMock,
       fetch: async (url: string, init: RequestInit = {}) => {
         const hdrs = (init.headers || {}) as Record<string, string>;
-        capturedRequests.push({ url, headers: { ...hdrs } });
+        const method = (init.method || "GET").toUpperCase();
+        capturedRequests.push({ url, method, headers: { ...hdrs } });
         if (url.includes("/api/public/extension/memories")) {
           const req = new Request(url, {
-            method: init.method || "GET",
+            method,
             headers: hdrs,
             body: init.body,
           });
-          return (init.method || "GET") === "POST"
+          return method === "POST"
             ? memHandlers.POST({ request: req })
             : memHandlers.GET({ request: req });
         }
@@ -740,7 +745,11 @@ describe("Security fixes verification suite", () => {
 
     const r2 = await proxyFn("/api/public/extension/memories", "GET");
     expect(r2.ok).toBe(true);
-    expect(capturedRequests[1]?.headers["x-guest-session-id"]).toBe(storageMap.guestSessionId);
+    const memGetReq = capturedRequests.find(
+      (r) => r.url.includes("/api/public/extension/memories") && r.method === "GET",
+    );
+    expect(memGetReq).toBeDefined();
+    expect(memGetReq?.headers["x-guest-session-id"]).toBe(storageMap.guestSessionId);
 
     // Verify sidepanel.js contains & sends x-guest-session-id helpers
     const spSrc = fs.readFileSync(path.resolve(process.cwd(), "extension/sidepanel.js"), "utf8");

@@ -316,7 +316,7 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
         return extensionJsonResponse(
           request,
           { ok: deleted, deleted, ...guestPayload },
-          200,
+          deleted ? 200 : 404,
           guestHeaders,
         );
       },

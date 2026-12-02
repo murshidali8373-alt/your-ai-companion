@@ -216,8 +216,29 @@ export function buildPageContext(snapshot: PageSnapshot, tokenBudget = 2200): st
     );
   }
 
+  const candidateControls: string[] = [];
+  if ((snapshot.controls?.length || 0) > 0 || (snapshot.forms?.length || 0) > 0) {
+    const items = [...(snapshot.controls || []), ...(snapshot.forms || [])].slice(0, 40);
+    items.forEach((el, idx) => {
+      const text = String(el.name || el.title || el.placeholder || el.role || "").trim();
+      if (!text && !el.ariaLabel && !el.placeholder) return;
+      const parts = [
+        `[${idx + 1}]`,
+        `ref="${el.ref}"`,
+        `role=${el.role}`,
+        `text="${text.slice(0, 60)}"`,
+      ];
+      if (el.ariaLabel && el.ariaLabel !== text) parts.push(`aria="${el.ariaLabel.slice(0, 40)}"`);
+      if (el.placeholder && el.placeholder !== text)
+        parts.push(`placeholder="${el.placeholder.slice(0, 40)}"`);
+      if (el.errorMessage) parts.push(`nearby="${el.errorMessage.slice(0, 40)}"`);
+      candidateControls.push(`- ${parts.join(" ")}`);
+    });
+  }
+
   const blocks = [
     ...section("ERRORS / ALERTS", snapshot.alerts),
+    ...(candidateControls.length ? ["NUMBERED CANDIDATE CONTROLS:", ...candidateControls] : []),
     ...section("FORM FIELDS", snapshot.forms),
     ...section("CONTROLS", snapshot.controls),
     ...section("HEADINGS", snapshot.headings),

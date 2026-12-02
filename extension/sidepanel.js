@@ -1867,6 +1867,197 @@ $("buddyAvatar")?.addEventListener("click", () => {
   }, 900);
 });
 
+const DEVANAGARI_WORD_MAP = {
+  "भेजो": "bhejo",
+  "भेज": "bhej",
+  "खोलो": "kholo",
+  "खोल": "khol",
+  "नया": "naya",
+  "नई": "nayi",
+  "नए": "naye",
+  "लिस्टिंग": "listing",
+  "खोजो": "khojo",
+  "खोज": "khoj",
+  "ढूंढो": "dhundo",
+  "ढूँढो": "dhundo",
+  "भरो": "bharo",
+  "भर": "bhar",
+  "लिखो": "likho",
+  "लिख": "likh",
+  "डालो": "daalo",
+  "डाल": "daal",
+  "दबाओ": "dabao",
+  "दबा": "daba",
+  "क्लिक": "click",
+  "सर्च": "search",
+  "सबमिट": "submit",
+  "ऑर्डर्स": "orders",
+  "ऑर्डर": "order",
+  "टैब": "tab",
+  "बटन": "button",
+  "पेज": "page",
+  "फॉर्म": "form",
+  "करो": "karo",
+  "कर": "kar",
+  "दो": "do",
+  "मेरा": "mera",
+  "नाम": "naam",
+  "हाँ": "haan",
+  "नहीं": "nahi",
+  "ऊपर": "upar",
+  "नीचे": "neeche",
+  "पहला": "pehla",
+  "दूसरा": "doosra",
+  "तीसरा": "teesra",
+  "कहाँ": "kahan",
+  "क्या": "kya",
+  "है": "hai",
+  "पर": "par",
+  "में": "mein",
+  "को": "ko",
+  "से": "se",
+  "यह": "yeh",
+  "ये": "ye",
+  "इस": "is",
+  "आगे": "aage",
+  "पीछे": "peeche",
+  "सेव": "save",
+  "डिलीट": "delete",
+  "हटाओ": "hatao",
+};
+
+const DEVANAGARI_CHAR_MAP = {
+  "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
+  "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "अं": "an", "अः": "ah",
+  "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n",
+  "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "n",
+  "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+  "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+  "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+  "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+  "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "d", "ढ़": "dh", "फ़": "f",
+  "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri",
+  "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ं": "n", "ँ": "n", "ः": "h", "्": "",
+  "०": "0", "१": "1", "२": "2", "३": "3", "४": "4",
+  "५": "5", "६": "6", "७": "7", "८": "8", "९": "9",
+};
+
+function transliterateDevanagariLocal(input) {
+  const raw = String(input || "").trim();
+  if (!raw || !/[\u0900-\u097F]/.test(raw)) return raw;
+  const vowels = new Set(["ा", "ि", "ी", "ु", "ू", "ृ", "े", "ै", "ो", "ौ", "्"]);
+  const consonants = new Set([
+    "क", "ख", "ग", "घ", "ङ", "च", "छ", "ज", "झ", "ञ", "ट", "ठ", "ड", "ढ", "ण",
+    "त", "थ", "द", "ध", "न", "प", "फ", "ब", "भ", "म", "य", "र", "ल", "व", "श", "ष", "स", "ह",
+    "क़", "ख़", "ग़", "ज़", "ड़", "ढ़", "फ़",
+  ]);
+  return raw
+    .split(/(\s+|[,.!?;:]+)/)
+    .map((part) => {
+      if (!/[\u0900-\u097F]/.test(part)) return part;
+      const cleanKey = part.replace(/[\u0964\u0965]/g, "");
+      if (DEVANAGARI_WORD_MAP[cleanKey]) return DEVANAGARI_WORD_MAP[cleanKey];
+      const chars = Array.from(cleanKey);
+      let out = "";
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        const next = chars[i + 1];
+        if (next === "़" && DEVANAGARI_CHAR_MAP[`${ch}़`]) {
+          out += DEVANAGARI_CHAR_MAP[`${ch}़`];
+          i += 1;
+          continue;
+        }
+        const mapped = DEVANAGARI_CHAR_MAP[ch];
+        if (mapped !== undefined) {
+          out += mapped;
+          if (consonants.has(ch) && next && !vowels.has(next) && consonants.has(next)) {
+            out += "a";
+          }
+        } else {
+          out += ch;
+        }
+      }
+      return out;
+    })
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function detectSpeechLangLocal(transcript, fallbackLang) {
+  const s = String(transcript || "");
+  if (/[\u0900-\u097F]/.test(s)) return "hi-IN";
+  if (
+    /\b(?:karo|kholo|bhejo|khojo|bharo|likho|daalo|dabao|kahan|kya|hai|mein|par|naya|pehle|doosra)\b/i.test(
+      s,
+    )
+  ) {
+    return "hi-IN";
+  }
+  return fallbackLang === "english" ? "en-IN" : "hi-IN";
+}
+
+let pendingVoiceTranscript = null;
+
+function showVoiceReviewBar(transcript) {
+  const raw = String(transcript || "").trim();
+  const translit = transliterateDevanagariLocal(raw);
+  const edited = translit || raw;
+  pendingVoiceTranscript = {
+    raw,
+    transliterated: edited,
+    lang: detectSpeechLangLocal(raw, getActiveBuddy()?.defaultLanguage),
+  };
+  const bar = $("voiceReviewBar");
+  const label = $("voiceReviewLabel");
+  const input = $("voiceReviewInput");
+  if (!bar || !input) {
+    sendQuery(edited, "answer", {
+      fromVoice: true,
+      rawTranscript: raw,
+      transliteratedTranscript: edited,
+    });
+    return;
+  }
+  if (label) {
+    label.textContent =
+      translit && translit.toLowerCase() !== raw.toLowerCase()
+        ? `Maine ye suna: "${raw}" -> "${translit}"`
+        : `Maine ye suna: "${raw}"`;
+  }
+  input.value = edited;
+  bar.hidden = false;
+  try {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  } catch {}
+}
+
+function hideVoiceReviewBar() {
+  pendingVoiceTranscript = null;
+  const bar = $("voiceReviewBar");
+  const input = $("voiceReviewInput");
+  if (input) input.value = "";
+  if (bar) bar.hidden = true;
+}
+
+function confirmVoiceReview() {
+  const input = $("voiceReviewInput");
+  const edited = String(input?.value || "").trim();
+  const raw = pendingVoiceTranscript?.raw || edited;
+  hideVoiceReviewBar();
+  if (!edited) {
+    updateVoiceUiState("idle");
+    return;
+  }
+  const translit = transliterateDevanagariLocal(edited);
+  sendQuery(edited, "answer", {
+    fromVoice: true,
+    rawTranscript: raw,
+    transliteratedTranscript: translit,
+  });
+}
+
 function updateVoiceUiState(state, statusMsg) {
   liveVoiceState = state;
   const vb = $("voiceBtn");
@@ -1934,7 +2125,8 @@ function startVoiceListening() {
   if (isRecognizing) return true;
   try {
     const active = getActiveBuddy();
-    recognition.lang = active?.defaultLanguage === "english" ? "en-IN" : "hi-IN";
+    const recentDraft = $("promptInput")?.value || "";
+    recognition.lang = detectSpeechLangLocal(recentDraft, active?.defaultLanguage);
     recognition.interimResults = true;
     recognition.start();
     return true;
@@ -1968,11 +2160,16 @@ window.__buddyVoiceController = {
     isRecognizing,
     isBuddySpeaking,
     pendingAutoListenAfterSpeech,
+    pendingVoiceTranscript,
   }),
   toggleLiveVoice,
   startVoiceListening,
   interruptBuddySpeech,
   maybeAutoActivateMic,
+  showVoiceReviewBar,
+  confirmVoiceReview,
+  hideVoiceReviewBar,
+  transliterateDevanagariLocal,
 };
 
 // Speech recognition setup
@@ -1981,7 +2178,7 @@ if (SpeechRecognition) {
   recognition = new SpeechRecognition();
   recognition.continuous = false;
   recognition.interimResults = true;
-  recognition.lang = "en-IN";
+  recognition.lang = "hi-IN";
 
   recognition.onstart = () => {
     isRecognizing = true;
@@ -2014,8 +2211,8 @@ if (SpeechRecognition) {
         $("promptInput").value = "";
         $("promptInput").style.height = "auto";
       }
-      updateVoiceUiState("processing", `Heard: "${finalClean}"`);
-      sendQuery(finalClean, "answer", { fromVoice: true });
+      updateVoiceUiState("idle", `Maine ye suna: "${finalClean}"`);
+      showVoiceReviewBar(finalClean);
     }
   };
 
@@ -2618,6 +2815,47 @@ function appendHistory(role, text, opts = {}) {
     bubble.append(body, timeEl);
   } else {
     bubble.appendChild(renderSafeMarkdownFragment(text));
+    if (Array.isArray(opts?.candidates) && opts.candidates.length > 0) {
+      const candRow = document.createElement("div");
+      candRow.className = "msg-candidates-row";
+      const subset = opts.candidates.slice(0, 3);
+      subset.forEach((cand, idx) => {
+        const candBtn = document.createElement("button");
+        candBtn.type = "button";
+        candBtn.className = "msg-candidate-btn";
+        const labelBase =
+          cand.text || cand.label || cand.name || cand.selector || `Option ${idx + 1}`;
+        const suffix = cand.context
+          ? ` (${cand.context})`
+          : cand.role || cand.tag
+            ? ` (${cand.role || cand.tag})`
+            : "";
+        candBtn.textContent = `${idx + 1}. ${labelBase}${suffix}`;
+        candBtn.onclick = () => {
+          Array.from(candRow.querySelectorAll("button")).forEach((b) => {
+            b.disabled = true;
+          });
+          if (typeof opts.onSelectCandidate === "function") {
+            opts.onSelectCandidate(cand, idx);
+          } else {
+            sendQuery(String(idx + 1));
+          }
+        };
+        candRow.appendChild(candBtn);
+      });
+      bubble.appendChild(candRow);
+    }
+    if (opts?.technicalDetails && String(opts.technicalDetails).trim()) {
+      const detailsEl = document.createElement("details");
+      detailsEl.className = "msg-details";
+      const summaryEl = document.createElement("summary");
+      summaryEl.textContent = "Details";
+      const preEl = document.createElement("pre");
+      preEl.className = "msg-details-body";
+      preEl.textContent = String(opts.technicalDetails).trim();
+      detailsEl.append(summaryEl, preEl);
+      bubble.appendChild(detailsEl);
+    }
     const trimmed = String(text || "").trim();
     const actionsRow = document.createElement("div");
     actionsRow.className = "msg-actions-row";
@@ -2671,6 +2909,145 @@ function appendHistory(role, text, opts = {}) {
   }
   box.appendChild(bubble);
   BuddyChatScroll.afterAppend({ isUser: role === "user" });
+}
+
+function buildDisambiguationSelectHandler(disAction, disTarget) {
+  return async (chosen, idx) => {
+    pendingDisambiguation = null;
+    const pickedIdx = idx + 1;
+    const chosenLabel = chosen.text || chosen.label || chosen.name || disTarget || `Option ${pickedIdx}`;
+    if (chosen.url) {
+      await executeNaturalBrowserAction(
+        { type: "NAVIGATE", url: chosen.url, label: chosenLabel },
+        chosenLabel,
+      );
+      return;
+    }
+    if (disAction === "point" || disAction === "find") {
+      await executeFind(disTarget || chosenLabel, disAction, { targetIndex: idx });
+      return;
+    }
+    const isConseq =
+      /purchase|buy|pay|delete|remove account|confirm payment|place\s*order|checkout|confirm\s*order|\bsubmit\b|file\s*return/i.test(
+        `${chosenLabel} ${disTarget || ""}`,
+      );
+    await executeNaturalBrowserAction(
+      {
+        type: "CLICK",
+        action: disAction === "open_link" ? "open_link" : "click",
+        target: chosenLabel,
+        selector: chosen.selector,
+        candidateIndex: pickedIdx,
+        isConsequential: isConseq,
+      },
+      chosenLabel,
+    );
+  };
+}
+
+function mapFriendlyErrorLocal(res) {
+  const status = Number(res?.status || res?.httpStatus || 0);
+  const raw =
+    res?.providerFailure?.message ||
+    res?.reply?.answer ||
+    res?.message ||
+    res?.error ||
+    "Unknown error";
+  const lower = String(raw || "").toLowerCase();
+  const retrySec = Number(res?.retryAfterSeconds || res?.providerFailure?.retryAfterSeconds || 0);
+  if (
+    status === 429 ||
+    res?.providerFailure?.kind === "rate_limit" ||
+    /rate\s*limit|too many requests|429/.test(lower)
+  ) {
+    const sec = retrySec > 0 ? retrySec : 15;
+    return {
+      code: "rate_limit_429",
+      userMessage: `Rate limit lag gayi hai — Retry after ${sec} seconds.`,
+      nextStep: `${sec} seconds baad dobara try karein.`,
+      technicalDetails: `HTTP 429 | Retry after ${sec}s | ${raw}`,
+      retryAfterSeconds: sec,
+      retryable: true,
+    };
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    res?.providerFailure?.kind === "auth_error" ||
+    /401|403|unauthorized|forbidden|session.*expire|invalid.*token/.test(lower)
+  ) {
+    return {
+      code: "auth_401_403",
+      userMessage: "Session expire ho gayi hai ya login invalid hai — Connect tab mein dobara login karein.",
+      nextStep: "Connect tab khol kar account sign in karein.",
+      technicalDetails: `HTTP ${status || 401} | ${raw}`,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
+  }
+  if (res?.providerFailure?.kind === "missing_key" || /api.?key.*not configured|provider.*not configured|no key/.test(lower)) {
+    return {
+      code: "provider_not_configured",
+      userMessage: "Selected AI provider ki key configure nahi hai — AI Models tab mein provider check karein.",
+      nextStep: "Settings / AI Models tab mein valid provider ya key set karein.",
+      technicalDetails: raw,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
+  }
+  if (res?.providerFailure?.kind === "invalid_model" || /unknown model|model.*not.*supported|invalid model/.test(lower)) {
+    return {
+      code: "model_not_in_list",
+      userMessage: "Selected model is provider ke liye valid list mein nahi hai — AI Models tab mein sahi model chunein.",
+      nextStep: "AI Models tab mein valid model select karein.",
+      technicalDetails: raw,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
+  }
+  if (/timeout|timed?\s*out|aborted/.test(lower)) {
+    return {
+      code: "timeout",
+      userMessage: "Server se jawab aane mein zyada samay lag gaya (timeout) — dobara try karein.",
+      nextStep: "Retry button dabayein ya chhota sawal poochein.",
+      technicalDetails: raw,
+      retryAfterSeconds: null,
+      retryable: true,
+    };
+  }
+  if (
+    status >= 500 ||
+    res?.providerFailure?.kind === "outage" ||
+    res?.providerFailure?.kind === "server_error" ||
+    /500|502|503|504|bad gateway|service unavailable|server error/.test(lower)
+  ) {
+    return {
+      code: "server_5xx_503",
+      userMessage: "AI server abhi busy ya down hai — thodi der baad dobara try karein.",
+      nextStep: "Retry button dabayein ya kuch seconds baad try karein.",
+      technicalDetails: `HTTP ${status || 503} | ${raw}`,
+      retryAfterSeconds: null,
+      retryable: true,
+    };
+  }
+  if (/failed to fetch|network|econnrefused|offline|unreachable|connection/.test(lower) || !res) {
+    return {
+      code: "network_down",
+      userMessage: "Server se connection nahi ho paa raha — apna internet ya backend check karein.",
+      nextStep: "Internet connection ya local server verify karke Retry dabayein.",
+      technicalDetails: raw,
+      retryAfterSeconds: null,
+      retryable: true,
+    };
+  }
+  return {
+    code: "server_5xx_503",
+    userMessage: "Abhi request complete nahi ho paayi — kripya dobara try karein.",
+    nextStep: "Retry dabayein ya AI Models settings check karein.",
+    technicalDetails: raw,
+    retryAfterSeconds: null,
+    retryable: true,
+  };
 }
 
 function appendProviderWarningNotice(warning, providerFailure = null) {
@@ -3663,7 +4040,13 @@ async function executeFind(query, mode = "find", extraOpts = {}) {
       : `🤔 Found ${pendingDisambiguation.candidates.length} matching elements for "${query}":\n${listText}\nWhich one do you mean? Reply with 1-${pendingDisambiguation.candidates.length} (e.g. "first", "second").`;
     setRigEmotion("confused", "Which one?");
     $("statusText").textContent = `Clarification needed for "${query}"`;
-    appendHistory("buddy", askWhichMsg);
+    appendHistory("buddy", askWhichMsg, {
+      candidates: pendingDisambiguation.candidates,
+      onSelectCandidate: buildDisambiguationSelectHandler(
+        mode === "point" ? "point" : "find",
+        query,
+      ),
+    });
     recordSessionAction(
       `Asked clarification among ${pendingDisambiguation.candidates.length} "${query}" matches`,
       "unconfirmed",
@@ -3871,7 +4254,114 @@ function normalizeHinglishCommand(rawText) {
     return `__Q${quotes.length - 1}__`;
   });
 
-  let out = masked
+  const transliterated =
+    typeof transliterateDevanagariLocal === "function"
+      ? transliterateDevanagariLocal(masked)
+      : !/[\u0900-\u097F]/.test(masked)
+        ? masked
+        : (() => {
+            const wordMap = {
+              "भेजो": "bhejo",
+              "भेज": "bhej",
+              "खोलो": "kholo",
+              "खोल": "khol",
+              "नया": "naya",
+              "नई": "nayi",
+              "नए": "naye",
+              "लिस्टिंग": "listing",
+              "खोजो": "khojo",
+              "खोज": "khoj",
+              "ढूंढो": "dhundo",
+              "ढूँढो": "dhundo",
+              "भरो": "bharo",
+              "भर": "bhar",
+              "लिखो": "likho",
+              "लिख": "likh",
+              "डालो": "daalo",
+              "डाल": "daal",
+              "दबाओ": "dabao",
+              "दबा": "daba",
+              "क्लिक": "click",
+              "सर्च": "search",
+              "सबमिट": "submit",
+              "ऑर्डर्स": "orders",
+              "ऑर्डर": "order",
+              "टैब": "tab",
+              "बटन": "button",
+              "पेज": "page",
+              "फॉर्म": "form",
+              "करो": "karo",
+              "कर": "kar",
+              "दो": "do",
+              "पहला": "pehla",
+              "दूसरा": "doosra",
+              "तीसरा": "teesra",
+              "कहाँ": "kahan",
+              "क्या": "kya",
+              "है": "hai",
+              "पर": "par",
+              "में": "mein",
+            };
+            const charMap = {
+              "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri",
+              "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au", "अं": "an", "अः": "ah",
+              "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n",
+              "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "n",
+              "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n",
+              "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+              "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m",
+              "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh", "ष": "sh", "स": "s", "ह": "h",
+              "क़": "q", "ख़": "kh", "ग़": "gh", "ज़": "z", "ड़": "d", "ढ़": "dh", "फ़": "f",
+              "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri",
+              "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ं": "n", "ँ": "n", "ः": "h", "्": "",
+              "०": "0", "१": "1", "२": "2", "३": "3", "४": "4", "५": "5", "६": "6", "७": "7", "८": "8", "९": "9",
+            };
+            const vowels = new Set(["ा", "ि", "ी", "ु", "ू", "ृ", "े", "ै", "ो", "ौ", "्"]);
+            const consonants = new Set([
+              "क", "ख", "ग", "घ", "ङ", "च", "छ", "ज", "झ", "ञ", "ट", "ठ", "ड", "ढ", "ण",
+              "त", "थ", "द", "ध", "न", "प", "फ", "ब", "भ", "म", "य", "र", "ल", "व", "श", "ष", "स", "ह",
+              "क़", "ख़", "ग़", "ज़", "ड़", "ढ़", "फ़",
+            ]);
+            return masked
+              .split(/(\s+|[,.!?;:]+)/)
+              .map((part) => {
+                if (!/[\u0900-\u097F]/.test(part)) return part;
+                const clean = part.replace(/[\u0964\u0965]/g, "");
+                if (wordMap[clean]) return wordMap[clean];
+                const chars = Array.from(clean);
+                let res = "";
+                for (let i = 0; i < chars.length; i++) {
+                  const ch = chars[i];
+                  const next = chars[i + 1];
+                  if (next === "़" && charMap[`${ch}़`]) {
+                    res += charMap[`${ch}़`];
+                    i += 1;
+                    continue;
+                  }
+                  const mapped = charMap[ch];
+                  if (mapped !== undefined) {
+                    res += mapped;
+                    if (consonants.has(ch) && next && !vowels.has(next) && consonants.has(next)) {
+                      res += "a";
+                    }
+                  } else {
+                    res += ch;
+                  }
+                }
+                return res;
+              })
+              .join("")
+              .replace(/\s+/g, " ")
+              .trim();
+          })();
+  let out = transliterated
+    .replace(/\bsbm[ie]?t\b|\bsabmit\b|\bsubmt\b/gi, "submit")
+    .replace(/\bserch\b|\bsarch\b|\bseach\b/gi, "search")
+    .replace(/\bclik\b|\bclck\b|\bclickk+\b/gi, "click")
+    .replace(/\bopne\b|\bopn\b/gi, "open")
+    .replace(/\bkhlo\b|\bkhoo+lo\b/gi, "kholo")
+    .replace(/\bkhoj+o\b|\bkhojh\b/gi, "khojo")
+    .replace(/\bbhejdo\b|\bbhej\s+do\b/gi, "bhej do")
     .replace(/\bhnn+\b|\bhn+\b|\bhaa+n\b/gi, "haan")
     .replace(/\bkrdo\b|\bkr\s+do\b/gi, "kar do")
     .replace(/\bkro\b|\bkrr+o\b/gi, "karo")
@@ -4501,7 +4991,7 @@ function isLikelyActionCommand(text) {
     .toLowerCase()
     .trim();
   if (!norm) return false;
-  return /\b(?:fill|type|likh|likho|daal|daalo|bhar|bharo|enter|click|press|dabao|scroll|open|kholo|search|dhoondho|dhundo|select|choose|chuno|check|uncheck|badal|badlo|change|update|replace|modify|remove|hatao|hatana|lagao|submit|bhejo|rakh|rakhna|isme|isko|usko|ye\s+wala|wahi|yahi|kar\s+do|karo)\b/i.test(
+  return /\b(?:fill|type|likh|likho|daal|daalo|bhar|bharo|enter|click|press|dabao|daba|scroll|open|kholo|search|khojo|dhoondho|dhundo|select|choose|chuno|check|uncheck|badal|badlo|change|update|replace|modify|remove|hatao|hatana|lagao|submit|bhejo|bhej|rakh|rakhna|isme|isko|usko|ye\s+wala|wahi|yahi|kar\s+do|karo)\b/i.test(
     norm,
   );
 }
@@ -5621,13 +6111,20 @@ function parseActionIntent(text) {
     }
   }
 
-  // 10b. STANDALONE SUBMIT COMMAND ("Submit karo", "Submit kr do", "Form submit karo")
+  // 10b. STANDALONE SUBMIT / SEND COMMAND ("Submit karo", "sbmit", "bhejo", "Form submit karo")
   if (
     /^(?:(?:ab|now|phir|fir)\s+)?(?:(?:is|the|this)\s+)?(?:form\s+)?submit\s*(?:karo|kro|(?:kar|kr)\s*do|kijiye|kar\s+dein)?[.!?\s]*$/i.test(
       lower,
     )
   ) {
     return { type: "CLICK", target: "submit", isConsequential: true };
+  }
+  if (
+    /^(?:(?:ab|now|phir|fir)\s+)?(?:bhejo|bhej\s*(?:do|karo|de)|send\s*(?:karo|kro|(?:kar|kr)\s*do|button)?)[.!?\s]*$/i.test(
+      lower,
+    )
+  ) {
+    return { type: "CLICK", target: "send", isConsequential: true };
   }
 
   // 11. CLICK / PRESS / TAP / FOLLOW-UP OPEN ACTION (supports "ab click karo", "ab kholo", "open it", "Login pr click kr do")
@@ -7460,7 +7957,13 @@ async function executeNaturalBrowserAction(intent, trimmed) {
         : `🤔 Found ${res.candidates.length} controls matching "${intent.target}":\n${listText}\nWhich one should I click? Reply with 1-${res.candidates.length} (e.g. "first", "second").`;
       setRigEmotion("confused", "Which one?");
       $("statusText").textContent = `Clarification needed for "${intent.target}"`;
-      appendHistory("buddy", askMsg);
+      appendHistory("buddy", askMsg, {
+        candidates: res.candidates,
+        onSelectCandidate: buildDisambiguationSelectHandler(
+          res.action || intent.action || "click",
+          intent.target,
+        ),
+      });
       recordSessionAction(
         `Asked user to pick among ${res.candidates.length} "${intent.target}" controls`,
         "unconfirmed",
@@ -8139,22 +8642,20 @@ async function sendQuery(question, intent, options = {}) {
 
     if (!res || res.error || res.activeProvider === "error") {
       BuddyStateManager.setProcessingStage("error", { label: "Unavailable" });
+      const friendly = res?.friendlyError || mapFriendlyErrorLocal(res);
       const errMsg =
         res?.pageReadable === false && !isGeneralChatQuery
           ? "I cannot read the current webpage right now. Please refresh or allow page access."
-          : res?.reply?.answer ||
-            res?.providerFailure?.message ||
-            res?.message ||
-            res?.error ||
-            "I encountered an issue reaching AI Buddy. Please verify your AI provider key or connection.";
-      $("statusText").textContent = res?.providerFailure?.message || errMsg;
+          : friendly.userMessage;
+      $("statusText").textContent = friendly.userMessage;
       appendHistory("buddy", errMsg, {
         isError: true,
+        technicalDetails: friendly.technicalDetails || undefined,
         onRetry: () => {
           if (!busy) sendQuery(trimmed, intent, options);
         },
       });
-      if (res?.providerWarning || res?.providerFailure) {
+      if (!res?.friendlyError && (res?.providerWarning || res?.providerFailure)) {
         appendProviderWarningNotice(res.providerWarning, res.providerFailure);
       }
       return;
@@ -8174,7 +8675,23 @@ async function sendQuery(question, intent, options = {}) {
       res.reply?.clarificationQuestion ||
       res.reply?.answer ||
       "I am ready to help!";
-    appendHistory("buddy", currentAnswer);
+    const disambigList =
+      Array.isArray(res.disambiguationCandidates) && res.disambiguationCandidates.length > 0
+        ? res.disambiguationCandidates
+        : null;
+    appendHistory(
+      "buddy",
+      currentAnswer,
+      disambigList
+        ? {
+            candidates: disambigList,
+            onSelectCandidate: buildDisambiguationSelectHandler(
+              res.actionType && res.actionType !== "ask_clarification" ? res.actionType : "click",
+              res.targetText || trimmed,
+            ),
+          }
+        : {},
+    );
     recordConversationTurn(trimmed, currentAnswer);
 
     if (res.draftContent && (res.draftContent.text || (res.draftContent.kind === "form_values" && res.fields))) {
@@ -8219,14 +8736,27 @@ async function sendQuery(question, intent, options = {}) {
       appendModeRecommendationNotice(modeRec);
     }
 
-    // If AI returned a clarifying question ("Kya likhna hai? Text bata do."), store pendingSlot only when asking for a field value
+    // If AI returned a clarifying question ("Kya likhna hai? Text bata do."), store pendingSlot / pendingDisambiguation
     if (
       res.actionType === "ask_clarification" ||
       res.needsClarification ||
       res.reply?.needsClarification
     ) {
+      if (disambigList) {
+        pendingDisambiguation = {
+          action: "click",
+          target: res.targetText || trimmed,
+          candidates: disambigList.map((c, idx) => ({
+            index: c.index || idx + 1,
+            text: c.text || c.name || c.label || `Option ${idx + 1}`,
+            context: c.context || "",
+            selector: c.selector,
+            tag: c.tag || c.role || "button",
+          })),
+        };
+      }
       const wantsFillValue = res.reply?.needs === "value_to_fill" || Boolean(res.targetField);
-      if (wantsFillValue) {
+      if (wantsFillValue && !disambigList) {
         pendingSlot = {
           type: "fill_value",
           targetField:
@@ -8387,7 +8917,10 @@ async function sendQuery(question, intent, options = {}) {
         const askPortalMsg = `${dest.label}: ${dest.options.map((o, i) => `${i + 1}. ${o.label}`).join(" | ")}`;
         setRigEmotion("confused", "Which one?");
         $("statusText").textContent = "Clarification needed: choose portal";
-        appendHistory("buddy", askPortalMsg);
+        appendHistory("buddy", askPortalMsg, {
+          candidates: pendingDisambiguation.candidates,
+          onSelectCandidate: buildDisambiguationSelectHandler("open_url", dest.label),
+        });
         speakResponse(askPortalMsg, "confused");
         suppressPostActionStatus = true;
         suppressPostActionSpeech = true;
@@ -8487,7 +9020,10 @@ async function sendQuery(question, intent, options = {}) {
             : `🤔 Found ${clickRes.candidates.length} controls matching "${actionLabel}":\n${listText}\nWhich one should I pick?`;
           setRigEmotion("confused", "Which one?");
           $("statusText").textContent = askMsg;
-          appendHistory("buddy", askMsg);
+          appendHistory("buddy", askMsg, {
+            candidates: clickRes.candidates,
+            onSelectCandidate: buildDisambiguationSelectHandler(execActionName, actionLabel),
+          });
           recordSessionAction(
             `Asked user to pick among ${clickRes.candidates.length} "${actionLabel}" controls`,
             "unconfirmed",
@@ -10793,6 +11329,28 @@ $("promptInput").addEventListener("keydown", (e) => {
   }
 });
 
+if ($("voiceConfirmBtn")) {
+  $("voiceConfirmBtn").onclick = () => confirmVoiceReview();
+}
+if ($("voiceCancelBtn")) {
+  $("voiceCancelBtn").onclick = () => {
+    hideVoiceReviewBar();
+    updateVoiceUiState("idle");
+  };
+}
+if ($("voiceReviewInput")) {
+  $("voiceReviewInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      confirmVoiceReview();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      hideVoiceReviewBar();
+      updateVoiceUiState("idle");
+    }
+  });
+}
+
 // Multi-task chip clicks
 document.querySelectorAll("[data-multi-task]").forEach((chip) => {
   chip.onclick = () => {
@@ -11109,7 +11667,13 @@ if ($("confirmApproveBtn")) {
           : `🤔 Found ${res.candidates.length} controls matching "${pendingDisambiguation.target}":\n${listText}\nWhich one should I pick? (1-${res.candidates.length})`;
         setRigEmotion("confused", "Which one?");
         $("statusText").textContent = askMsg;
-        appendHistory("buddy", askMsg);
+        appendHistory("buddy", askMsg, {
+          candidates: res.candidates,
+          onSelectCandidate: buildDisambiguationSelectHandler(
+            pendingDisambiguation.action,
+            pendingDisambiguation.target,
+          ),
+        });
         speakResponse(askMsg, "confused");
       } else if (res?.ok) {
         const hasErrFb = Boolean(res.hasErrorFeedback);

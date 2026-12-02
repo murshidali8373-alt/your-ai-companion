@@ -19,6 +19,7 @@ import fs from "node:fs";
 import path from "node:path";
 import ExcelJS from "exceljs";
 import {
+  getDataRootDir,
   isGuestScopeId,
   redactSensitiveFields,
   resolveSafeWorkspacePath,
@@ -200,7 +201,7 @@ export function detectSupportedExtension(filename: string): SupportedWorkspaceEx
 
 export function cleanupExpiredGuestArtifacts(nowMs = Date.now()): number {
   const store = getArtifactStore();
-  let removed = 0;
+  const removedIds = new Set<string>();
   for (const [id, art] of store.entries()) {
     if (
       isGuestScopeId(art.ownerId) &&
@@ -209,10 +210,56 @@ export function cleanupExpiredGuestArtifacts(nowMs = Date.now()): number {
     ) {
       store.delete(id);
       deleteArtifactBinSync(art.ownerId, id);
-      removed += 1;
+      removedIds.add(id);
     }
   }
-  return removed;
+
+  try {
+    const dataRoot = getDataRootDir();
+    if (fs.existsSync(dataRoot)) {
+      const entries = fs.readdirSync(dataRoot, { withFileTypes: true });
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !isGuestScopeId(entry.name)) continue;
+        const ownerId = entry.name;
+        const metaList = readOwnerMetaSync(ownerId);
+        if (metaList.length === 0) continue;
+
+        const kept: WorkspaceArtifactMeta[] = [];
+        let removedFromDisk = 0;
+        for (const meta of metaList) {
+          if (typeof meta.expiresAtMs === "number" && nowMs >= meta.expiresAtMs) {
+            store.delete(meta.artifactId);
+            deleteArtifactBinSync(ownerId, meta.artifactId);
+            removedIds.add(meta.artifactId);
+            removedFromDisk += 1;
+          } else {
+            kept.push(meta);
+          }
+        }
+
+        if (removedFromDisk > 0) {
+          if (kept.length > 0) {
+            writeOwnerMetaSync(ownerId, kept);
+          } else {
+            try {
+              const metaPath = resolveSafeWorkspacePath(
+                ownerId,
+                "collections",
+                WORKSPACE_ARTIFACTS_META,
+              );
+              if (fs.existsSync(metaPath)) fs.unlinkSync(metaPath);
+            } catch {
+              // Best-effort cleanup
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // Best-effort disk cleanup
+  }
+
+  return removedIds.size;
 }
 
 export function storeWorkspaceArtifact(params: {
@@ -224,6 +271,7 @@ export function storeWorkspaceArtifact(params: {
   parsedPreview?: Record<string, unknown>;
   verified?: boolean;
   keepBytes?: boolean;
+  expiresAtMs?: number;
 }): WorkspaceArtifact {
   if (params.buffer.byteLength > MAX_FILE_BYTES) {
     throw new Error(
@@ -235,7 +283,12 @@ export function storeWorkspaceArtifact(params: {
   const ext = detectSupportedExtension(safeName) ?? "txt";
   const keepBytes = params.keepBytes !== false;
   const nowMs = Date.now();
-  const expiresAtMs = isGuestScopeId(ownerScope) ? nowMs + getGuestArtifactTtlMs() : undefined;
+  const expiresAtMs =
+    typeof params.expiresAtMs === "number"
+      ? params.expiresAtMs
+      : isGuestScopeId(ownerScope)
+        ? nowMs + getGuestArtifactTtlMs()
+        : undefined;
 
   const artifact: WorkspaceArtifact = {
     artifactId: `art_${nowMs.toString(36)}_${Math.random().toString(36).slice(2, 7)}`,

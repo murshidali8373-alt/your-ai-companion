@@ -67,7 +67,8 @@ describe("Backend Fixes & Hardening Regression Suite", () => {
 
     const bgCode = fs.readFileSync(path.join(process.cwd(), "extension/background.js"), "utf-8");
     expect(bgCode).toContain("data.backendReachable");
-    expect(bgCode).toContain('headers["Authorization"] = `Bearer ${bearerToken}`');
+    expect(bgCode).toMatch(/accessToken\s*\|\|\s*activeSession\.access_token/);
+    expect(bgCode).toMatch(/headers\["authorization"\]\s*=\s*`Bearer \$\{token\}`/i);
   });
 
   it("validateProviderBaseUrl blocks non-HTTPS cloud URLs and private/metadata hosts while allowing local Ollama", () => {

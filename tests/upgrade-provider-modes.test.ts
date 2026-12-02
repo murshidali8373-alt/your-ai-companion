@@ -147,7 +147,7 @@ describe("Minimal Existing Project Upgrade — AI Providers & Buddy Modes", () =
     expect(rec?.slug).toBe("ecommerce");
     expect(rec?.name).toBe("E-commerce Buddy");
     expect(rec?.suggestionText).toContain("E-commerce Buddy");
-    expect(rec?.suggestionText.toLowerCase()).toContain("select");
+    expect(rec?.suggestionText.toLowerCase()).toContain("switch");
 
     const sameRec = recommendSpecialistBuddy({
       question: "Meesho par product listing aur pricing kaise improve karun?",

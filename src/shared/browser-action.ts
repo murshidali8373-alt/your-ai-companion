@@ -14,6 +14,7 @@ import { isRestrictedUrl } from "./restricted-url";
 import { isSensitiveField } from "./sensitive";
 import { can, type PermissionLevel, type BuddyAction } from "./permissions";
 import type { PageSnapshot } from "./page-snapshot";
+import { matchSnapshotTargets, normalizeTargetText } from "./target-matching";
 
 export type ActionType = "highlight" | "scroll" | "focus" | "fill_field" | "click";
 
@@ -328,6 +329,7 @@ export function resolveLiveStepTarget(
   matched: boolean;
   strategy: "direct" | "semantic" | "text" | "role" | "shadow_dom" | "fallback";
   confidence: number;
+  lowConfidence?: boolean;
   ambiguousCandidates?: Array<{ name: string; selector: string; role: string }>;
 } {
   if (!snapshot) {
@@ -378,7 +380,7 @@ export function resolveLiveStepTarget(
     }
   }
 
-  // 2. Query matching: use dynamicTargetQuery, textTarget, alternateTargets, title, or value
+  // 2. Query matching: transliterate Devanagari, normalize punctuation, expand Hinglish/English synonyms
   const rawQueries = [
     step.dynamicTargetQuery,
     step.textTarget,
@@ -388,14 +390,12 @@ export function resolveLiveStepTarget(
   ]
     .filter((q): q is string => typeof q === "string" && q.trim().length > 0)
     .map((q) =>
-      q
-        .toLowerCase()
-        .trim()
+      normalizeTargetText(q)
         .replace(
-          /^(click|hover|double click|right click|focus|clear|open|press|select|go to|navigate to|fill|type|search|find|copy|scroll to)\s+/i,
+          /^(click|hover|double click|right click|focus|clear|open|press|select|go to|navigate to|fill|type|search|find|copy|scroll to|kholo|bhejo|bharo|daalo|likho|dabao|khojo|dhundo)\s+/i,
           "",
         )
-        .replace(/\s+(button|link|tab|input|field|box|dropdown|menu)$/i, "")
+        .replace(/\s+(button|link|tab|input|field|box|dropdown|menu|wala|wali)$/i, "")
         .trim(),
     )
     .filter(Boolean);
@@ -408,15 +408,16 @@ export function resolveLiveStepTarget(
       matched: false,
       strategy: "fallback",
       confidence: 0.2,
+      lowConfidence: true,
     };
   }
 
-  // 3. Exact accessible name, aria-label, or placeholder match (track ties for disambiguation)
+  // 3. Exact accessible name, aria-label, or placeholder match (including transliterated text)
   for (const cleanQuery of uniqueQueries) {
     const exactMatches = allElements.filter((el) => {
-      const n = (el.name || "").toLowerCase().trim();
-      const aria = (el.ariaLabel || "").toLowerCase().trim();
-      const ph = (el.placeholder || "").toLowerCase().trim();
+      const n = normalizeTargetText(el.name || "");
+      const aria = normalizeTargetText(el.ariaLabel || "");
+      const ph = normalizeTargetText(el.placeholder || "");
       return n === cleanQuery || aria === cleanQuery || ph === cleanQuery;
     });
     if (exactMatches.length > 0) {
@@ -426,9 +427,10 @@ export function resolveLiveStepTarget(
         matched: true,
         strategy: primary.selector.includes(">>>") ? "shadow_dom" : "semantic",
         confidence: exactMatches.length === 1 ? 0.92 : 0.84,
+        lowConfidence: exactMatches.length > 1 ? true : undefined,
         ambiguousCandidates:
           exactMatches.length > 1
-            ? exactMatches.slice(0, 4).map((m) => ({
+            ? exactMatches.slice(0, 3).map((m) => ({
                 name: m.name || m.placeholder || m.role,
                 selector: m.selector,
                 role: m.role,
@@ -438,41 +440,26 @@ export function resolveLiveStepTarget(
     }
   }
 
-  // 4. Weighted substring text, aria, title, or placeholder match
+  // 4. Fuzzy + Synonym + Levenshtein edit-distance scoring
+  const preferEditable =
+    step.action === "input" || step.action === "fill_field" || step.action === "select";
   for (const cleanQuery of uniqueQueries) {
-    const candidates = allElements
-      .map((el) => {
-        const name = (el.name || "").toLowerCase();
-        const aria = (el.ariaLabel || "").toLowerCase();
-        const ph = (el.placeholder || "").toLowerCase();
-        const title = (el.title || "").toLowerCase();
-        const sel = (el.selector || "").toLowerCase();
-        let score = 0;
-        if (name.includes(cleanQuery)) score += 6;
-        if (aria.includes(cleanQuery)) score += 5;
-        if (ph.includes(cleanQuery)) score += 4;
-        if (title.includes(cleanQuery)) score += 3;
-        if (sel.includes(cleanQuery)) score += 2;
-        if (score > 0 && !el.disabled) score += 1;
-        return { el, score };
-      })
-      .filter((item) => item.score > 0)
-      .sort((a, b) => b.score - a.score);
-
-    if (candidates.length > 0) {
-      const top = candidates[0]!;
-      const tied = candidates.filter((c) => c.score === top.score);
+    const fuzzyRes = matchSnapshotTargets(cleanQuery, snapshot, { preferEditable });
+    if (fuzzyRes.best) {
+      const confScore =
+        fuzzyRes.confidence === "high" ? 0.88 : fuzzyRes.confidence === "medium" ? 0.68 : 0.42;
       return {
-        selector: top.el.selector,
-        matched: true,
-        strategy: top.el.selector.includes(">>>") ? "shadow_dom" : "text",
-        confidence: tied.length === 1 ? 0.78 : 0.68,
+        selector: fuzzyRes.best.selector,
+        matched: fuzzyRes.confidence !== "low",
+        strategy: fuzzyRes.best.selector.includes(">>>") ? "shadow_dom" : "text",
+        confidence: confScore,
+        lowConfidence: fuzzyRes.confidence === "low" || fuzzyRes.ambiguous,
         ambiguousCandidates:
-          tied.length > 1
-            ? tied.slice(0, 4).map((t) => ({
-                name: t.el.name || t.el.placeholder || t.el.role,
-                selector: t.el.selector,
-                role: t.el.role,
+          fuzzyRes.ambiguous || fuzzyRes.confidence === "low"
+            ? fuzzyRes.candidates.slice(0, 3).map((c) => ({
+                name: c.name,
+                selector: c.selector,
+                role: c.role,
               }))
             : undefined,
       };

@@ -42,7 +42,7 @@ import {
   type ModelEntry,
   type TaskIntent,
 } from "./ai/registry";
-import { classifyUserRequest } from "./ai/request-classifier";
+import { classifyUserRequest, type IntentCategory } from "./ai/request-classifier";
 import {
   buildPageContext,
   estimateTokens,
@@ -50,6 +50,8 @@ import {
   type PageSnapshot,
   type SnapshotElement,
 } from "@/shared/page-snapshot";
+import { matchSnapshotTargets } from "@/shared/target-matching";
+import { mapFriendlyError, type FriendlyErrorResult } from "@/shared/friendly-errors";
 import { can, type PermissionLevel } from "@/shared/permissions";
 import { permissionDeniedMessage } from "@/shared/permissions";
 import { checkUrl } from "@/shared/restricted-url";
@@ -245,6 +247,16 @@ export interface AskOutput {
   detectedPageContext?: DetectedPageContext | null;
   draftContent?: BuddyDraftContent | null;
   untrustedContentWarning?: string | null;
+  intentCategory?: IntentCategory;
+  disambiguationCandidates?: Array<{
+    index: number;
+    ref: string;
+    role: string;
+    name: string;
+    selector: string;
+  }> | null;
+  lowConfidenceTarget?: boolean;
+  friendlyError?: FriendlyErrorResult | null;
   selfHealing?: {
     reportId: string;
     fingerprint: string;
@@ -329,6 +341,172 @@ function buildProviderFailureDetails(params: {
       executionTrace,
     },
   };
+}
+
+const TARGETED_ACTION_TYPES = new Set<BuddyActionType>([
+  "point",
+  "click",
+  "open_link",
+  "type",
+  "fill",
+  "select",
+  "check",
+  "uncheck",
+]);
+
+function resolveReplyTargetAndDisambiguation(params: {
+  reply: BuddyReply;
+  snapshot: PageSnapshot | null;
+  question: string;
+  intent: string;
+  isGeneralChat: boolean;
+  language: string;
+}): {
+  element: SnapshotElement | null;
+  highlightSelector: string | null;
+  targetRect: SnapshotElement["rect"] | null;
+  actionType: BuddyActionType | null;
+  disambiguationCandidates: AskOutput["disambiguationCandidates"];
+  lowConfidenceTarget: boolean;
+} {
+  const { reply, snapshot, question, intent, isGeneralChat, language } = params;
+  if (isGeneralChat) {
+    reply.actionType = null;
+    reply.highlight = null;
+    reply.steps = null;
+    reply.draftContent = null;
+    return {
+      element: null,
+      highlightSelector: null,
+      targetRect: null,
+      actionType: null,
+      disambiguationCandidates: null,
+      lowConfidenceTarget: false,
+    };
+  }
+
+  let element: SnapshotElement | null = null;
+  let highlightSelector: string | null = null;
+  let targetRect: SnapshotElement["rect"] | null = null;
+  if (reply.highlight && snapshot) {
+    element = resolveRef(snapshot, reply.highlight) as SnapshotElement | null;
+    highlightSelector = element?.selector ?? null;
+    targetRect = element?.rect ?? null;
+    if (!element) reply.highlight = null;
+  }
+
+  let actionType: BuddyActionType | null =
+    reply.actionType ??
+    (reply.highlight &&
+    /^(?:locate|find|point|where|kahan|kidhar|show|dikhao)/i.test(`${intent} ${question}`)
+      ? "point"
+      : null);
+
+  let disambiguationCandidates: AskOutput["disambiguationCandidates"] = null;
+  let lowConfidenceTarget = false;
+
+  if (
+    snapshot &&
+    actionType &&
+    TARGETED_ACTION_TYPES.has(actionType) &&
+    (!element || reply.confidence === "low")
+  ) {
+    const matchQuery = reply.targetText || reply.targetField || question;
+    const preferEditable =
+      actionType === "type" ||
+      actionType === "fill" ||
+      actionType === "select" ||
+      actionType === "check" ||
+      actionType === "uncheck";
+    const matchRes = matchSnapshotTargets(matchQuery, snapshot, { preferEditable });
+
+    if (
+      matchRes.best &&
+      !matchRes.ambiguous &&
+      (matchRes.confidence === "high" ||
+        (matchRes.confidence === "medium" && actionType === "point"))
+    ) {
+      element = matchRes.best.element;
+      highlightSelector = matchRes.best.selector;
+      targetRect = matchRes.best.element.rect ?? null;
+      reply.highlight = matchRes.best.ref;
+    } else if (
+      matchRes.candidates.length > 0 &&
+      (matchRes.ambiguous || matchRes.confidence === "low") &&
+      actionType !== "point"
+    ) {
+      disambiguationCandidates = matchRes.candidates.slice(0, 3).map((c, idx) => ({
+        index: idx + 1,
+        ref: c.ref,
+        role: c.role,
+        name: c.name,
+        selector: c.selector,
+      }));
+      lowConfidenceTarget = true;
+      actionType = "ask_clarification";
+      reply.actionType = "ask_clarification";
+      reply.needsClarification = true;
+      highlightSelector = null;
+      targetRect = null;
+      const optionList = disambiguationCandidates
+        .map((c) => `${c.index}) ${c.name} (${c.role})`)
+        .join("  ");
+      reply.clarificationQuestion =
+        language === "english"
+          ? `Multiple controls match (${optionList}). Which one should I use?`
+          : `Ye options mile: ${optionList}. Inmein se kaunsa choose karun?`;
+      if (!reply.answer.includes(optionList)) {
+        reply.answer = reply.clarificationQuestion;
+      }
+    }
+  }
+
+  return {
+    element,
+    highlightSelector,
+    targetRect,
+    actionType,
+    disambiguationCandidates,
+    lowConfidenceTarget,
+  };
+}
+
+function buildAskFriendlyError(params: {
+  aiError: AiError;
+  failureDetails: ReturnType<typeof buildProviderFailureDetails>;
+  effectiveProvider: string;
+  preferredModel?: string | null;
+}): FriendlyErrorResult {
+  const { aiError, failureDetails, effectiveProvider, preferredModel } = params;
+  const warningStatus = failureDetails.providerWarning.status;
+  const isNotConfigured = warningStatus === "missing_api" || warningStatus === "not_connected";
+  const mappedStatus =
+    aiError.kind === "rate_limit"
+      ? 429
+      : aiError.kind === "timeout"
+        ? 504
+        : aiError.kind === "outage"
+          ? 503
+          : aiError.kind === "auth" && !isNotConfigured
+            ? 401
+            : null;
+  const mappedCode = isNotConfigured
+    ? "provider_not_configured"
+    : /unknown.*model|not in list|mismatch/i.test(aiError.userMessage)
+      ? "model_not_in_list"
+      : aiError.kind;
+
+  return mapFriendlyError({
+    status: mappedStatus,
+    code: mappedCode,
+    kind: aiError.kind,
+    provider: aiError.provider ?? effectiveProvider,
+    model: preferredModel ?? null,
+    message: aiError.userMessage,
+    details: failureDetails.providerFailure.resolution
+      ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
+      : failureDetails.providerFailure.message,
+  });
 }
 
 function matchSnapshotElementForFallback(
@@ -1455,25 +1633,25 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       reply.answer = `⚠️ ${untrustedContentWarning}\n\n${reply.answer}`;
     }
 
-    let highlightSelector: string | null = null;
-    let targetRect: SnapshotElement["rect"] | null = null;
-    let element: SnapshotElement | null = null;
-    if (reply.highlight && input.snapshot) {
-      element = resolveRef(input.snapshot, reply.highlight) as SnapshotElement | null;
-      highlightSelector = element?.selector ?? null;
-      targetRect = element?.rect ?? null;
-      if (!element) reply.highlight = null;
-    }
+    const {
+      element,
+      highlightSelector,
+      targetRect,
+      actionType,
+      disambiguationCandidates,
+      lowConfidenceTarget,
+    } = resolveReplyTargetAndDisambiguation({
+      reply,
+      snapshot: input.snapshot,
+      question,
+      intent: input.intent,
+      isGeneralChat,
+      language: persona.language,
+    });
 
     const calloutTitle = reply.calloutTitle || (element?.name ? element.name.slice(0, 50) : null);
     const calloutDescription =
       reply.calloutDescription || (element?.errorMessage ? element.errorMessage : null);
-    const actionType: BuddyActionType | null =
-      reply.actionType ??
-      (reply.highlight &&
-      /^(?:locate|find|point|where|kahan|kidhar|show|dikhao)/i.test(`${input.intent} ${question}`)
-        ? "point"
-        : null);
 
     if (result.fellBack && input.preferredModel) {
       await event(
@@ -1573,6 +1751,9 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
         unifiedResult.costTelemetry ?? unifiedResult.sessionContext.costTelemetry ?? null,
       detectedPageContext,
       untrustedContentWarning,
+      intentCategory: requestClass.intentCategory,
+      disambiguationCandidates,
+      lowConfidenceTarget,
     };
   } catch (error) {
     const aiError =
@@ -1617,6 +1798,12 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       existingWarning: routingDecision.providerWarning,
     });
 
+    const friendlyError = buildAskFriendlyError({
+      aiError,
+      failureDetails,
+      effectiveProvider: routingDecision.effectiveProvider,
+      preferredModel: input.preferredModel,
+    });
     const honestError = failureDetails.providerFailure.resolution
       ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
       : failureDetails.providerFailure.message;
@@ -1638,6 +1825,8 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       blocked: aiError.kind === "credits" || aiError.kind === "blocked",
       providerWarning: failureDetails.providerWarning,
       providerFailure: failureDetails.providerFailure,
+      friendlyError,
+      intentCategory: requestClass.intentCategory,
       recommendedMode,
       orchestration: unifiedResult.orchestration,
       sessionContext: unifiedResult.sessionContext,
@@ -1962,25 +2151,25 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     if (untrustedContentWarning && !reply.answer.includes("Security Notice")) {
       reply.answer = `⚠️ ${untrustedContentWarning}\n\n${reply.answer}`;
     }
-    let highlightSelector: string | null = null;
-    let targetRect: SnapshotElement["rect"] | null = null;
-    let resolved: SnapshotElement | null = null;
-    if (reply.highlight && input.snapshot) {
-      resolved = resolveRef(input.snapshot, reply.highlight) as SnapshotElement | null;
-      highlightSelector = resolved?.selector ?? null;
-      targetRect = resolved?.rect ?? null;
-      if (!resolved) reply.highlight = null;
-    }
+    const {
+      element: resolved,
+      highlightSelector,
+      targetRect,
+      actionType,
+      disambiguationCandidates,
+      lowConfidenceTarget,
+    } = resolveReplyTargetAndDisambiguation({
+      reply,
+      snapshot: input.snapshot,
+      question,
+      intent: input.intent,
+      isGeneralChat,
+      language: persona.default_language,
+    });
 
     const calloutTitle = reply.calloutTitle || (resolved?.name ? resolved.name.slice(0, 50) : null);
     const calloutDescription =
       reply.calloutDescription || (resolved?.errorMessage ? resolved.errorMessage : null);
-    const actionType: BuddyActionType | null =
-      reply.actionType ??
-      (reply.highlight &&
-      /^(?:locate|find|point|where|kahan|kidhar|show|dikhao)/i.test(`${input.intent} ${question}`)
-        ? "point"
-        : null);
 
     const effectiveRuntimeWarning: ProviderWarningInfo | null =
       routingDecision.providerWarning ??
@@ -2045,6 +2234,9 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
         unifiedResult.costTelemetry ?? unifiedResult.sessionContext.costTelemetry ?? null,
       detectedPageContext,
       untrustedContentWarning,
+      intentCategory: requestClass.intentCategory,
+      disambiguationCandidates,
+      lowConfidenceTarget,
     };
   } catch (error) {
     const aiError =
@@ -2081,6 +2273,12 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       existingWarning: routingDecision.providerWarning,
     });
 
+    const friendlyError = buildAskFriendlyError({
+      aiError,
+      failureDetails,
+      effectiveProvider: routingDecision.effectiveProvider,
+      preferredModel: input.preferredModel,
+    });
     const honestError = failureDetails.providerFailure.resolution
       ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
       : failureDetails.providerFailure.message;
@@ -2102,6 +2300,8 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       blocked: aiError.kind === "credits" || aiError.kind === "blocked",
       providerWarning: failureDetails.providerWarning,
       providerFailure: failureDetails.providerFailure,
+      friendlyError,
+      intentCategory: requestClass.intentCategory,
       recommendedMode,
       orchestration: unifiedResult.orchestration,
       sessionContext: unifiedResult.sessionContext,

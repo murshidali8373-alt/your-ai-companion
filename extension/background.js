@@ -196,9 +196,15 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
         credentials: "omit",
       });
       const ct = res.headers.get("content-type") || "";
-      if (ct.includes("text/html")) continue;
+      if (ct.includes("text/html")) {
+        if (host === primaryBase) invalidateExtensionOriginCache();
+        continue;
+      }
       const data = await res.json().catch(() => null);
       if (data !== null) {
+        if (res.status >= 500 && host === primaryBase) {
+          invalidateExtensionOriginCache();
+        }
         await captureGuestSessionFromResponse(res, data);
         return {
           ok: Boolean(res.ok && data?.ok !== false),
@@ -207,8 +213,10 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
           ...data,
         };
       }
+      if (host === primaryBase) invalidateExtensionOriginCache();
     } catch (err) {
       lastErr = err;
+      if (host === primaryBase) invalidateExtensionOriginCache();
     }
   }
   return {
@@ -1352,105 +1360,330 @@ function getBuddyPresetInternal(slug) {
   return BUDDY_PRESETS_MAP.friendly;
 }
 
-function findBestMatchingElement(snapshot, query) {
-  if (!snapshot || !query) return null;
+const DEVANAGARI_SW_WORDS = {
+  "भेजो": "bhejo",
+  "भेज": "bhej",
+  "खोलो": "kholo",
+  "नया": "naya",
+  "नयी": "nayi",
+  "नई": "nayi",
+  "लिस्टिंग": "listing",
+  "सबमिट": "submit",
+  "बटन": "button",
+  "टैब": "tab",
+  "लिंक": "link",
+  "फॉर्म": "form",
+  "फार्म": "form",
+  "फ़ॉर्म": "form",
+  "सर्च": "search",
+  "खोजो": "khojo",
+  "ढूंढो": "dhundo",
+  "लिखो": "likho",
+  "डालो": "daalo",
+  "भरो": "bharo",
+  "क्लिक": "click",
+  "दबाओ": "dabao",
+  "आगे": "aage",
+  "अगला": "agla",
+  "पीछे": "peeche",
+  "हटाओ": "hatao",
+  "बदलो": "badlo",
+  "बंद": "band",
+  "नाम": "naam",
+  "ईमेल": "email",
+  "फोन": "phone",
+  "फ़ोन": "phone",
+  "मोबाइल": "mobile",
+  "नंबर": "number",
+  "ऑर्डर": "order",
+  "ऑर्डर्स": "orders",
+  "सेव": "save",
+  "रद्द": "cancel",
+  "कैंसिल": "cancel",
+  "लॉगिन": "login",
+};
+
+function transliterateDevanagariSw(input) {
+  const raw = String(input || "");
+  if (!/[\u0900-\u097F]/.test(raw)) return raw;
+  const V = { अ: "a", आ: "aa", इ: "i", ई: "ee", उ: "u", ऊ: "oo", ए: "e", ऐ: "ai", ओ: "o", औ: "au" };
+  const M = { "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o", "ॅ": "e" };
+  const C = { क: "k", ख: "kh", ग: "g", घ: "gh", च: "ch", छ: "chh", ज: "j", झ: "jh", ट: "t", ठ: "th", ड: "d", ढ: "dh", ण: "n", त: "t", थ: "th", द: "d", ध: "dh", न: "n", प: "p", फ: "ph", ब: "b", भ: "bh", म: "m", य: "y", र: "r", ल: "l", व: "v", श: "sh", ष: "sh", स: "s", ह: "h", क़: "q", ख़: "kh", ग़: "g", ज़: "z", ड़: "d", ढ़: "dh", फ़: "f" };
+  return raw
+    .replace(/[।॥]/g, " ")
+    .split(/(\s+)/)
+    .map((seg) => {
+      if (!seg || /^\s+$/.test(seg) || !/[\u0900-\u097F]/.test(seg)) return seg;
+      const clean = seg.replace(/[^\u0900-\u097Fa-zA-Z0-9_-]/g, "");
+      if (DEVANAGARI_SW_WORDS[clean]) return seg.replace(clean, DEVANAGARI_SW_WORDS[clean]);
+      let out = "";
+      const chars = Array.from(seg);
+      for (let i = 0; i < chars.length; i++) {
+        const ch = chars[i];
+        const next = chars[i + 1];
+        if (ch === "्" || ch === "\u093C") continue;
+        if (ch === "ं" || ch === "ँ") { out += "n"; continue; }
+        if (V[ch]) { out += V[ch]; continue; }
+        if (C[ch]) {
+          const base = C[ch];
+          if (next === "्") out += base;
+          else if (next && M[next]) { out += base + M[next]; i += 1; }
+          else if (i === chars.length - 1 || (next && !/[\u0900-\u097F]/.test(next))) out += chars.length === 1 ? `${base}a` : base;
+          else out += `${base}a`;
+          continue;
+        }
+        if (M[ch]) { out += M[ch]; continue; }
+        out += ch;
+      }
+      return out;
+    })
+    .join("");
+}
+
+const TARGET_SYNONYMS_SW = {
+  send: ["send", "bhejo", "bhej", "bhejna", "post", "reply", "submit"],
+  bhejo: ["send", "bhejo", "bhej", "submit", "post", "reply"],
+  submit: ["submit", "sabmit", "jama", "save", "apply", "confirm", "done", "send", "proceed"],
+  sabmit: ["submit", "jama", "save", "confirm", "send"],
+  search: ["search", "khojo", "khoj", "dhundo", "dhoondho", "find", "query", "lookup"],
+  khojo: ["search", "find", "dhundo", "dhoondho", "query"],
+  dhundo: ["search", "find", "khojo", "locate"],
+  open: ["open", "kholo", "khol", "kholna", "view", "launch", "visit"],
+  kholo: ["open", "khol", "view", "launch"],
+  fill: ["fill", "bharo", "bhar", "bharna", "daalo", "daal", "enter", "type", "likho", "write"],
+  bharo: ["fill", "bhar", "enter", "type", "daalo"],
+  daalo: ["fill", "enter", "type", "put", "add"],
+  new: ["new", "naya", "nayi", "naye", "create", "add"],
+  naya: ["new", "create", "add"],
+  nayi: ["new", "create", "add"],
+  next: ["next", "aage", "agla", "continue", "proceed", "forward"],
+  back: ["back", "peeche", "piche", "wapas", "previous", "prev"],
+  delete: ["delete", "hatao", "hata", "remove", "clear", "trash"],
+  edit: ["edit", "badlo", "change", "update", "modify"],
+  close: ["close", "band", "cancel", "dismiss", "exit"],
+  name: ["name", "naam", "full name", "first name"],
+  phone: ["phone", "mobile", "phone number", "mobile number", "contact", "number"],
+  email: ["email", "e-mail", "mail", "email address"],
+  orders: ["orders", "order", "my orders", "order history", "order list"],
+  listing: ["listing", "listings", "catalog", "catalogue", "product", "item"],
+  login: ["login", "log in", "signin", "sign in", "connect"],
+  save: ["save", "submit", "confirm", "apply"],
+};
+
+function normTargetTextSw(s) {
+  return transliterateDevanagariSw(String(s || ""))
+    .toLowerCase()
+    .replace(/[-_/]+/g, " ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function levenshteinDistSw(a, b) {
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return dp[n];
+}
+
+function isFuzzyTokenMatchSw(qTok, tTok) {
+  if (!qTok || !tTok) return false;
+  if (qTok === tTok) return true;
+  if (qTok.length >= 3 && tTok.includes(qTok)) return true;
+  if (tTok.length >= 3 && qTok.includes(tTok)) return true;
+  if (qTok.endsWith("s") && qTok.slice(0, -1) === tTok) return true;
+  if (tTok.endsWith("s") && tTok.slice(0, -1) === qTok) return true;
+  if (Math.min(qTok.length, tTok.length) < 4) return false;
+  const maxDist = Math.max(qTok.length, tTok.length) >= 7 ? 2 : 1;
+  const dist = levenshteinDistSw(qTok, tTok);
+  if (dist > maxDist) return false;
+  return 1 - dist / Math.max(qTok.length, tTok.length) >= 0.72;
+}
+
+function expandSwSynonyms(tokens) {
+  const expanded = new Set(tokens);
+  for (const tok of tokens) {
+    if (TARGET_SYNONYMS_SW[tok]) {
+      for (const s of TARGET_SYNONYMS_SW[tok]) expanded.add(normTargetTextSw(s));
+    }
+    for (const [k, list] of Object.entries(TARGET_SYNONYMS_SW)) {
+      if (list.includes(tok) || (tok.length >= 4 && isFuzzyTokenMatchSw(tok, k))) {
+        expanded.add(k);
+        for (const s of list) expanded.add(normTargetTextSw(s));
+      }
+    }
+  }
+  return [...expanded].filter(Boolean);
+}
+
+function matchSnapshotTargetsSw(snapshot, query, opts = {}) {
+  if (!snapshot || !query) {
+    return { best: null, confidence: "low", ambiguous: false, candidates: [] };
+  }
   const STOPWORDS = new Set([
-    "khaa",
-    "kha",
-    "kahan",
-    "kaha",
-    "kidhar",
-    "kdr",
-    "hai",
-    "hain",
-    "tha",
-    "the",
-    "tab",
-    "button",
-    "link",
-    "section",
-    "dikhao",
-    "batao",
-    "page",
-    "par",
-    "mein",
-    "where",
-    "what",
-    "which",
-    "show",
-    "tell",
-    "find",
-    "locate",
-    "search",
-    "this",
-    "click",
-    "press",
-    "dabao",
-    "tap",
-    "kholo",
-    "pe",
-    "karo",
-    "please",
+    "khaa", "kha", "kahan", "kaha", "kidhar", "kdr", "hai", "hain", "tha", "the",
+    "tab", "button", "btn", "link", "section", "dikhao", "batao", "page", "par",
+    "mein", "me", "main", "ko", "ka", "ki", "ke", "where", "what", "which", "show",
+    "tell", "find", "locate", "search", "this", "that", "click", "press", "dabao",
+    "tap", "kholo", "pe", "karo", "kro", "kar", "do", "please", "pls", "bhai", "buddy",
+    "field", "box", "input", "option", "wala", "wali", "wale",
   ]);
-
-  const normText = (s) =>
-    String(s || "")
-      .toLowerCase()
-      .replace(/[-_]+/g, " ")
-      .replace(/[^a-z0-9\s]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-
-  const normalizedQuery = normText(query);
+  const normalizedQuery = normTargetTextSw(query);
   const allTerms = normalizedQuery.split(/\s+/).filter((t) => t.length > 1);
-  const meaningfulTerms = allTerms.filter((t) => !STOPWORDS.has(t) && t.length > 1);
-  const qTerms = meaningfulTerms.length > 0 ? meaningfulTerms : allTerms;
-  if (qTerms.length === 0) return null;
-
+  const meaningful = allTerms.filter((t) => !STOPWORDS.has(t));
+  const qTerms = meaningful.length > 0 ? meaningful : allTerms;
+  if (qTerms.length === 0) {
+    return { best: null, confidence: "low", ambiguous: false, candidates: [] };
+  }
+  const expandedTerms = expandSwSynonyms(qTerms);
   const elements = [
     ...(snapshot.controls || []),
     ...(snapshot.forms || []),
     ...(snapshot.headings || []),
   ];
-
-  let best = null;
-  let bestScore = 0;
-
+  const scored = [];
   for (const el of elements) {
-    const rawText = normText(
-      `${el.name || ""} ${el.placeholder || ""} ${el.text || ""} ${el.role || ""}`,
-    );
-    if (!rawText) continue;
-    const isClickable =
-      el.role === "button" || el.role === "link" || el.tag === "button" || el.tag === "a";
-    let score = 0;
-
-    const nameLower = normText(el.name || el.text || el.placeholder || "");
+    if (!el || !el.selector) continue;
+    const labelStr = normTargetTextSw(el.name || "");
+    const ariaStr = normTargetTextSw(el.ariaLabel || "");
+    const phStr = normTargetTextSw(el.placeholder || "");
+    const rawCombined = normTargetTextSw(`${el.name || ""} ${el.placeholder || ""} ${el.ariaLabel || ""} ${el.text || ""}`);
+    if (!rawCombined) continue;
+    const combTokens = rawCombined.split(/\s+/).filter(Boolean);
     const targetPhrase = qTerms.join(" ");
-    if (nameLower && nameLower === targetPhrase) {
-      score += 12;
+    let score = 0;
+    if (labelStr === targetPhrase || ariaStr === targetPhrase || phStr === targetPhrase) {
+      score = 100;
+    } else if (targetPhrase && (labelStr.includes(targetPhrase) || ariaStr.includes(targetPhrase) || phStr.includes(targetPhrase))) {
+      score = 78;
     }
-
-    for (const term of qTerms) {
-      if (rawText.includes(term)) {
-        score += 3;
-        if (nameLower === term || nameLower.startsWith(term)) score += 4;
-      } else if (term.endsWith("s") && rawText.includes(term.slice(0, -1))) {
-        score += 2;
-      } else if (!term.endsWith("s") && rawText.includes(`${term}s`)) {
-        score += 2;
-      }
+    let directHits = 0;
+    let fuzzyHits = 0;
+    let synHits = 0;
+    for (const qTok of qTerms) {
+      if (combTokens.includes(qTok)) { directHits += 1; continue; }
+      if (combTokens.some((cTok) => isFuzzyTokenMatchSw(qTok, cTok))) { fuzzyHits += 1; continue; }
+      const syns = expandSwSynonyms([qTok]);
+      if (syns.some((syn) => combTokens.includes(syn) || rawCombined.includes(syn))) { synHits += 1; }
     }
-
-    if (isClickable && score > 0) score += 2;
-
-    if (score > bestScore && el.selector) {
-      bestScore = score;
-      best = el;
+    if (directHits > 0 || fuzzyHits > 0 || synHits > 0) {
+      const cov = (directHits + fuzzyHits * 0.9 + synHits * 0.85) / qTerms.length;
+      score = Math.max(score, Math.round(directHits * 34 + fuzzyHits * 26 + synHits * 24 + cov * 30));
+    }
+    if (score === 0 && expandedTerms.some((syn) => combTokens.includes(syn))) {
+      score = 62;
+    }
+    if (score > 0) {
+      const isEditable = ["textbox", "textarea", "select", "checkbox", "radio"].includes(el.role);
+      const isClickable = el.role === "button" || el.role === "link" || el.tag === "button" || el.tag === "a";
+      if (opts.preferEditable && isEditable) score += 12;
+      else if (!opts.preferEditable && isClickable) score += 8;
+      if (!el.disabled) score += 4;
+      scored.push({ element: el, score });
     }
   }
+  scored.sort((a, b) => b.score - a.score);
+  if (scored.length === 0) return { best: null, confidence: "low", ambiguous: false, candidates: [] };
+  const top = scored[0];
+  const runnerUp = scored[1];
+  const close = scored.filter((c, i) => i === 0 || (top.score - c.score <= 6 && c.score >= 35));
+  const ambiguous = close.length > 1 && (top.score < 95 || (runnerUp && runnerUp.score === top.score));
+  const confidence = top.score >= 82 && !ambiguous ? "high" : top.score >= 52 ? "medium" : "low";
+  return {
+    best: top.element,
+    confidence,
+    ambiguous,
+    candidates: scored.slice(0, 3).map((s, idx) => ({
+      index: idx + 1,
+      ref: s.element.ref || `c-${idx + 1}`,
+      role: s.element.role || s.element.tag || "control",
+      name: s.element.name || s.element.placeholder || s.element.ariaLabel || s.element.text || "Element",
+      selector: s.element.selector,
+      score: s.score,
+    })),
+  };
+}
 
+function findBestMatchingElement(snapshot, query) {
+  const res = matchSnapshotTargetsSw(snapshot, query);
+  const best = res && res.best ? res.best : null;
+  const bestScore = res && res.candidates && res.candidates[0] ? res.candidates[0].score : 0;
   return bestScore > 0 ? best : null;
+}
+
+function mapFriendlyErrorSw(input = {}) {
+  const status = typeof input.status === "number" ? input.status : null;
+  const codeLower = String(input.code || input.kind || "").toLowerCase();
+  const msg = String(input.message || "").trim();
+  const msgLower = msg.toLowerCase();
+  const providerLabel = input.provider ? String(input.provider) : "selected AI provider";
+  const modelLabel = input.model ? String(input.model) : "selected model";
+  const technicalParts = [
+    status ? `HTTP ${status}` : null,
+    input.code ? `code=${input.code}` : null,
+    input.kind ? `kind=${input.kind}` : null,
+    input.provider ? `provider=${input.provider}` : null,
+    input.model ? `model=${input.model}` : null,
+    msg || null,
+    input.details && input.details !== msg ? input.details : null,
+  ].filter(Boolean);
+  const technicalDetails = technicalParts.join(" | ") || "Unknown error";
+
+  if (
+    codeLower === "unknown_model" ||
+    codeLower === "model_not_in_list" ||
+    codeLower === "provider_model_mismatch" ||
+    /unknown ai model|model.*not found|model.*not in list|invalid model/i.test(msgLower)
+  ) {
+    const nextStep = "Settings → AI Model Hub se ek valid model chunein ya Auto-Routing on karein.";
+    return { code: "model_not_in_list", userMessage: `Selected model (${modelLabel}) available list mein nahi mila. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+  }
+  if (
+    codeLower === "missing_api" ||
+    codeLower === "not_connected" ||
+    codeLower === "provider_not_configured" ||
+    codeLower === "unknown_provider" ||
+    /not configured|missing_api|api[_ ]?key.*missing|add .*_api_key|selected ai provider.*not configured/i.test(msgLower)
+  ) {
+    const nextStep = "Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein.";
+    return { code: "provider_not_configured", userMessage: `${providerLabel} abhi configured nahi hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+  }
+  if (status === 429 || codeLower === "rate_limit" || codeLower === "rate_limited" || /rate\s*limit|too many requests|429|quota/i.test(msgLower)) {
+    let retryAfter = typeof input.retryAfterSeconds === "number" && input.retryAfterSeconds > 0 ? Math.ceil(input.retryAfterSeconds) : null;
+    if (!retryAfter) {
+      const m = `${msg} ${input.details || ""}`.match(/retry\s+after\s+(\d+(?:\.\d+)?)/i);
+      if (m?.[1]) retryAfter = Math.ceil(Number(m[1]));
+    }
+    if (!retryAfter || !Number.isFinite(retryAfter)) retryAfter = 10;
+    const nextStep = `Retry after ${retryAfter} seconds.`;
+    return { code: "rate_limit_429", userMessage: `Abhi requests ki limit poori ho gayi hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: retryAfter, retryable: true };
+  }
+  if (status === 401 || status === 403 || codeLower === "auth" || codeLower === "auth_error" || codeLower === "unauthorized" || /401|403|unauthorized|forbidden|invalid.*key|rejected your key/i.test(msgLower)) {
+    const nextStep = "Settings mein apni API key check karein ya dobara Sign In karein.";
+    return { code: "auth_401_403", userMessage: `Authentication ya API key verify nahi ho saki. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+  }
+  if (status === 408 || status === 504 || codeLower === "timeout" || codeLower === "aborted" || /timed?\s*out|timeout|aborterror/i.test(msgLower)) {
+    const nextStep = "Connection slow ho sakta hai — ek baar Retry dabayein.";
+    return { code: "timeout", userMessage: `Server ya AI se jawab aane mein time-out ho gaya. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
+  }
+  if ((status !== null && status >= 500) || codeLower === "outage" || codeLower === "server_error" || codeLower === "server" || /\b50[0234]\b|service unavailable|overloaded|bad gateway|internal server error/i.test(msgLower)) {
+    const nextStep = "Thode seconds baad phir try karein.";
+    return { code: "server_5xx_503", userMessage: `Server ya AI service abhi temporarily busy/unavailable hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
+  }
+  const nextStep = "Apna internet ya Settings → Server URL check karke phir try karein.";
+  return { code: "network_down", userMessage: `Backend server ya internet abhi reachable nahi hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
 }
 
 function classifySnapshotContextSw(snapshot, userOverride = null) {
@@ -1676,6 +1909,14 @@ Return strictly valid JSON with keys:
             .filter(Boolean)
             .join(", ")}\n`;
         }
+        const numberedItems = [...(snapshot.controls || []), ...(snapshot.forms || []), ...(snapshot.headings || [])]
+          .filter((el) => el?.selector && (el.name || el.ariaLabel || el.placeholder || el.text))
+          .slice(0, 30);
+        if (numberedItems.length) {
+          promptText += `NUMBERED CANDIDATE CONTROLS:\n${numberedItems
+            .map((el, idx) => `[${idx + 1}] ref="${el.ref || ""}" role=${el.role || el.tag || "other"} text="${String(el.name || el.text || el.placeholder || "").slice(0, 60)}"${el.ariaLabel ? ` aria="${String(el.ariaLabel).slice(0, 40)}"` : ""}${el.placeholder ? ` placeholder="${String(el.placeholder).slice(0, 40)}"` : ""}`)
+            .join("\n")}\n`;
+        }
         if (snapshot.tables?.length) {
           promptText += `Tables: ${snapshot.tables
             .slice(0, 5)
@@ -1804,16 +2045,24 @@ Return strictly valid JSON with keys:
             (parsedPlan && typeof parsedPlan.answer === "string" && parsedPlan.answer.trim()) ||
             candidateText;
           let matchedEl = null;
+          let disambiguationCandidates = null;
+          let lowConfidenceTarget = false;
           if (parsedPlan?.highlight && refMap.has(parsedPlan.highlight)) {
             matchedEl = refMap.get(parsedPlan.highlight);
           } else if (
             snapshot &&
             (parsedPlan?.targetText || parsedPlan?.targetField || parsedPlan?.highlight)
           ) {
-            matchedEl = findBestMatchingElement(
+            const matchRes = matchSnapshotTargetsSw(
               snapshot,
               String(parsedPlan.targetText || parsedPlan.targetField || parsedPlan.highlight),
             );
+            if (matchRes.best && !matchRes.ambiguous && matchRes.confidence !== "low") {
+              matchedEl = matchRes.best;
+            } else if (matchRes.candidates.length > 0 && parsedPlan?.actionType !== "point") {
+              disambiguationCandidates = matchRes.candidates;
+              lowConfidenceTarget = true;
+            }
           } else if (
             snapshot &&
             (qLower.includes("where") ||
@@ -1821,7 +2070,9 @@ Return strictly valid JSON with keys:
               qLower.includes("find") ||
               qLower.includes("click") ||
               qLower.includes("dhoondho") ||
-              qLower.includes("kahan"))
+              qLower.includes("kahan") ||
+              qLower.includes("khojo") ||
+              qLower.includes("bhejo"))
           ) {
             matchedEl = findBestMatchingElement(snapshot, question);
           }
@@ -2029,12 +2280,17 @@ Return strictly valid JSON with keys:
   };
 }
 
+const EXTENSION_ORIGIN_CACHE_TTL_MS = 60_000;
 let verifiedExtensionOriginCache = null;
 
-async function isHealthyBuddyOrigin(origin) {
+function invalidateExtensionOriginCache() {
+  verifiedExtensionOriginCache = null;
+}
+
+async function isHealthyBuddyOrigin(origin, timeoutMs = 1800) {
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1800);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const res = await fetch(`${origin}/api/public/extension/health`, {
         signal: controller.signal,
@@ -2050,7 +2306,7 @@ async function isHealthyBuddyOrigin(origin) {
   }
 }
 
-async function resolveExtensionApiBase(session, lastBase) {
+async function resolveExtensionApiBase(session, lastBase, options = {}) {
   let apiBase = session?.apiBase || lastBase;
   if (!apiBase) {
     try {
@@ -2059,27 +2315,48 @@ async function resolveExtensionApiBase(session, lastBase) {
     } catch {}
   }
 
+  let normalizedExplicitOrigin = null;
   if (apiBase) {
     try {
       const parsed = new URL(apiBase);
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        apiBase = parsed.origin;
-        if (await isHealthyBuddyOrigin(apiBase, 1500)) {
-          verifiedExtensionOriginCache = apiBase;
-          return apiBase;
-        }
-      } else {
-        apiBase = null;
+        normalizedExplicitOrigin = parsed.origin;
       }
     } catch {
-      apiBase = null;
+      normalizedExplicitOrigin = null;
     }
   }
 
-  if (verifiedExtensionOriginCache) return verifiedExtensionOriginCache;
+  const now = Date.now();
+  const cacheFresh =
+    !options?.forceRefresh &&
+    verifiedExtensionOriginCache &&
+    typeof verifiedExtensionOriginCache.origin === "string" &&
+    now - verifiedExtensionOriginCache.checkedAt < EXTENSION_ORIGIN_CACHE_TTL_MS;
+
+  if (cacheFresh) {
+    const sessionOrigin = (() => {
+      if (!session?.apiBase) return null;
+      try {
+        return new URL(session.apiBase).origin;
+      } catch {
+        return null;
+      }
+    })();
+    if (!sessionOrigin || sessionOrigin === verifiedExtensionOriginCache.origin) {
+      return verifiedExtensionOriginCache.origin;
+    }
+  }
+
+  if (normalizedExplicitOrigin) {
+    if (await isHealthyBuddyOrigin(normalizedExplicitOrigin, 1500)) {
+      verifiedExtensionOriginCache = { origin: normalizedExplicitOrigin, checkedAt: Date.now() };
+      return normalizedExplicitOrigin;
+    }
+  }
 
   const candidateOrigins = [];
-  if (apiBase) candidateOrigins.push(apiBase);
+  if (normalizedExplicitOrigin) candidateOrigins.push(normalizedExplicitOrigin);
   try {
     const allTabs = await chrome.tabs.query({});
     let sawLocalDevTab = false;
@@ -2122,13 +2399,13 @@ async function resolveExtensionApiBase(session, lastBase) {
 
   for (const origin of [...new Set(candidateOrigins)]) {
     if (await isHealthyBuddyOrigin(origin)) {
-      verifiedExtensionOriginCache = origin;
+      verifiedExtensionOriginCache = { origin, checkedAt: Date.now() };
       chrome.storage.local.set({ lastBase: origin }).catch(() => {});
       return origin;
     }
   }
 
-  return apiBase || DEFAULT_HOST;
+  return normalizedExplicitOrigin || DEFAULT_HOST;
 }
 
 function parseDelimitedTextExt(rawText, forcedDelimiter) {
@@ -2805,6 +3082,7 @@ async function ask(
   });
 
   try {
+    const sleepRetry = (ms) => new Promise((r) => setTimeout(r, ms));
     let res = null;
     let body = null;
     let isHtmlAuthRedirect = false;
@@ -2816,41 +3094,72 @@ async function ask(
       "http://localhost:3000",
     ].filter((h, idx, arr) => Boolean(h) && arr.indexOf(h) === idx);
     let lastNetErr = null;
-    for (const host of candidateHosts) {
-      try {
-        const tryRes = await fetch(`${host}/api/public/extension/ask`, {
-          method: "POST",
-          headers,
-          body: payload,
-          credentials: "omit",
-        });
-        const contentType = tryRes.headers.get("content-type") || "";
-        if (contentType.includes("text/html")) {
-          const htmlText = await tryRes.text().catch(() => "");
-          if (
-            htmlText.includes("302 Found") ||
-            htmlText.includes("__cookie_check") ||
-            tryRes.redirected
-          ) {
-            res = tryRes;
-            isHtmlAuthRedirect = true;
-            continue;
+    const MAX_TRANSIENT_RETRIES = 2;
+
+    for (let retryAttempt = 0; retryAttempt <= MAX_TRANSIENT_RETRIES; retryAttempt++) {
+      res = null;
+      body = null;
+      isHtmlAuthRedirect = false;
+      lastNetErr = null;
+
+      for (const host of candidateHosts) {
+        try {
+          const tryRes = await fetch(`${host}/api/public/extension/ask`, {
+            method: "POST",
+            headers,
+            body: payload,
+            credentials: "omit",
+          });
+          const contentType = tryRes.headers.get("content-type") || "";
+          if (contentType.includes("text/html")) {
+            const htmlText = await tryRes.text().catch(() => "");
+            if (
+              htmlText.includes("302 Found") ||
+              htmlText.includes("__cookie_check") ||
+              tryRes.redirected
+            ) {
+              res = tryRes;
+              isHtmlAuthRedirect = true;
+              continue;
+            }
           }
-        }
-        const parsedJson = await tryRes.json().catch(() => null);
-        if (parsedJson) {
-          await captureGuestSessionFromResponse(tryRes, parsedJson);
+          const parsedJson = await tryRes.json().catch(() => null);
+          if (parsedJson) {
+            await captureGuestSessionFromResponse(tryRes, parsedJson);
+            res = tryRes;
+            body = parsedJson;
+            isHtmlAuthRedirect = false;
+            apiBase = host;
+            lastNetErr = null;
+            break;
+          }
           res = tryRes;
-          body = parsedJson;
-          isHtmlAuthRedirect = false;
-          apiBase = host;
-          lastNetErr = null;
-          break;
+        } catch (err) {
+          lastNetErr = err;
         }
-        res = tryRes;
-      } catch (err) {
-        lastNetErr = err;
       }
+
+      const statusNum = res?.status ?? null;
+      const isTransientStatus =
+        statusNum === 429 || statusNum === 408 || statusNum === 502 || statusNum === 503 || statusNum === 504;
+      const isRetryableBody =
+        body?.friendlyError?.retryable === true ||
+        statusNum === 429 ||
+        body?.error === "rate_limited";
+      const shouldRetry =
+        retryAttempt < MAX_TRANSIENT_RETRIES &&
+        ((!res && Boolean(lastNetErr)) || (isTransientStatus && isRetryableBody));
+
+      if (!shouldRetry) break;
+
+      const retryAfterSec =
+        Number(body?.retryAfterSeconds || body?.friendlyError?.retryAfterSeconds || res?.headers?.get?.("retry-after") || 0) ||
+        0;
+      const backoffMs =
+        retryAfterSec > 0
+          ? Math.min(2500, Math.max(250, retryAfterSec * 1000))
+          : 350 * (retryAttempt + 1);
+      await sleepRetry(backoffMs);
     }
     if (!res && lastNetErr) {
       throw lastNetErr;
@@ -3104,9 +3413,19 @@ async function ask(
       currentOperation: "extension_ask_fetch",
       pageUrl: snapshot?.url,
     });
+    const friendly = mapFriendlyErrorSw({
+      kind: /abort|timeout/i.test(err instanceof Error ? err.message : String(err || ""))
+        ? "timeout"
+        : "network_down",
+      message: err instanceof Error ? err.message : String(err || "Network error"),
+      provider: effectivePreferredProvider || "gemini",
+      model: preferredModel || null,
+      details: `Could not reach AI Buddy service at ${apiBase || DEFAULT_HOST}`,
+    });
     return {
-      error: "network",
-      message: `Could not reach AI Buddy service at ${apiBase || DEFAULT_HOST}. Check your connection or update the Server URL in Settings.`,
+      error: friendly.code === "timeout" ? "timeout" : "network",
+      message: friendly.userMessage,
+      friendlyError: friendly,
     };
   }
 }
@@ -5035,13 +5354,54 @@ async function findContentOnPage(query, options = {}) {
       "highlight",
       "karo",
     ];
-    const rawTokens = q
+    const translitHindiLocal = (s) => {
+      const W = {
+        "भेजो": "bhejo", "खोलो": "kholo", "नया": "naya", "नयी": "nayi", "नई": "nayi",
+        "लिस्टिंग": "listing", "सबमिट": "submit", "सर्च": "search", "खोजो": "khojo",
+        "ढूंढो": "dhundo", "दबाओ": "dabao", "क्लिक": "click", "बटन": "button",
+        "टैब": "tab", "ऑर्डर": "order", "ऑर्डर्स": "orders", "सेव": "save",
+        "लॉगिन": "login", "नाम": "naam", "ईमेल": "email", "फोन": "phone",
+      };
+      return String(s || "").split(/(\s+)/).map((p) => W[p.trim()] || p).join("");
+    };
+    const levLocal = (a, b) => {
+      const m = a.length, n = b.length;
+      if (!m) return n;
+      if (!n) return m;
+      const dp = Array.from({ length: n + 1 }, (_, j) => j);
+      for (let i = 1; i <= m; i++) {
+        let prev = dp[0];
+        dp[0] = i;
+        for (let j = 1; j <= n; j++) {
+          const t = dp[j];
+          dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+          prev = t;
+        }
+      }
+      return dp[n];
+    };
+    const SYN_LOCAL = {
+      send: ["send", "bhejo", "bhej", "post", "reply", "submit"],
+      bhejo: ["send", "bhejo", "submit", "post", "reply"],
+      submit: ["submit", "sabmit", "jama", "save", "confirm", "send"],
+      search: ["search", "khojo", "dhundo", "find", "query"],
+      khojo: ["search", "find", "dhundo", "query"],
+      open: ["open", "kholo", "view", "launch"],
+      kholo: ["open", "view", "launch"],
+      new: ["new", "naya", "nayi", "create", "add"],
+      naya: ["new", "create", "add"],
+      nayi: ["new", "create", "add"],
+      fill: ["fill", "bharo", "daalo", "enter"],
+      bharo: ["fill", "enter", "type"],
+    };
+    const qLatin = translitHindiLocal(q).toLowerCase();
+    const rawTokens = qLatin
       .replace(/[-_]+/g, " ")
       .replace(/[^a-z0-9\s]/g, " ")
       .split(/\s+/)
       .filter((t) => t.length > 1 && !STOPWORDS.includes(t));
 
-    const effectiveQuery = rawTokens.length > 0 ? rawTokens.join(" ") : q;
+    const effectiveQuery = rawTokens.length > 0 ? rawTokens.join(" ") : qLatin;
 
     const tokenMatchesText = (text, tok) => {
       if (tok.length <= 2) {
@@ -5051,11 +5411,16 @@ async function findContentOnPage(query, options = {}) {
       if (text.includes(tok)) return true;
       if (tok.endsWith("s") && tok.length > 3 && text.includes(tok.slice(0, -1))) return true;
       if (!tok.endsWith("s") && text.includes(`${tok}s`)) return true;
+      if (SYN_LOCAL[tok] && SYN_LOCAL[tok].some((syn) => text.includes(syn))) return true;
+      const textWords = text.split(/\s+/);
+      if (tok.length >= 4 && textWords.some((w) => w.length >= 4 && levLocal(tok, w) <= (Math.max(tok.length, w.length) >= 7 ? 2 : 1))) {
+        return true;
+      }
       return false;
     };
 
     const isFullMatch = (text) => {
-      if (text.includes(effectiveQuery) || text.includes(q)) return true;
+      if (text.includes(effectiveQuery) || text.includes(qLatin)) return true;
       if (rawTokens.length > 1) {
         return rawTokens.every((tok) => tokenMatchesText(text, tok));
       }
@@ -5957,17 +6322,26 @@ async function executeAction(action, selector, value, options = {}) {
           (Array.isArray(opts?.alternateTargets) && opts.alternateTargets.length > 0)) &&
         val !== "__CURRENT__"
       ) {
-        const rawTarget = String(
+        const DEV_ACT_MAP = {
+          "भेजो": "bhejo", "खोलो": "kholo", "नया": "naya", "नयी": "nayi", "नई": "nayi",
+          "लिस्टिंग": "listing", "सबमिट": "submit", "सर्च": "search", "खोजो": "khojo",
+          "ढूंढो": "dhundo", "दबाओ": "dabao", "क्लिक": "click", "सेव": "save",
+          "ऑर्डर": "order", "ऑर्डर्स": "orders", "लॉगिन": "login", "रद्द": "cancel",
+        };
+        const rawInitial = String(
           val ||
             opts?.text ||
             (Array.isArray(opts?.alternateTargets) ? opts.alternateTargets[0] : "") ||
             sel,
-        )
-          .trim()
+        ).trim();
+        const rawTarget = rawInitial
+          .split(/\s+/)
+          .map((w) => DEV_ACT_MAP[w] || w)
+          .join(" ")
           .toLowerCase();
         const cleanTarget = rawTarget
           .replace(/^(?:the|a|an|ye|yeh|wo|woh|is|this|us|par)\s+/i, "")
-          .replace(/\s+(?:button|btn|tab|link|icon|menu|bar|option|checkbox|radio|switch)$/i, "")
+          .replace(/\s+(?:button|btn|tab|link|icon|menu|bar|option|checkbox|radio|switch|karo|kro|kholo|dabao|bhejo)$/i, "")
           .trim();
 
         const CLICK_SYNONYMS = {
@@ -5977,8 +6351,11 @@ async function executeAction(action, selector, value, options = {}) {
           register: ["signup", "sign up", "register", "create account"],
           submit: [
             "submit",
+            "sabmit",
+            "jama",
             "save",
             "send",
+            "bhejo",
             "continue",
             "proceed",
             "confirm",
@@ -5986,14 +6363,38 @@ async function executeAction(action, selector, value, options = {}) {
             "apply",
             "request",
           ],
+          bhejo: ["send", "post", "reply", "submit"],
+          send: ["send", "bhejo", "post", "reply", "submit"],
+          khojo: ["search", "find", "query"],
+          search: ["search", "khojo", "dhundo", "find", "go", "query"],
+          kholo: ["open", "view", "launch"],
+          open: ["open", "kholo", "view", "launch"],
+          naya: ["new", "create", "add"],
+          nayi: ["new", "create", "add"],
           cart: ["cart", "bag", "basket", "checkout", "shopping cart"],
           orders: ["orders", "my orders", "order history", "pending orders", "order"],
           today: ["today", "today's orders", "created today", "order date"],
           pending: ["pending", "pending orders", "ready to ship", "unshipped", "new orders"],
-          search: ["search", "find", "go", "query"],
-          next: ["next", "continue", "forward", "proceed"],
-          close: ["close", "dismiss", "cancel", "exit"],
+          next: ["next", "aage", "agla", "continue", "forward", "proceed"],
+          close: ["close", "band", "dismiss", "cancel", "exit"],
           cancel: ["cancel", "dismiss", "close", "back"],
+        };
+
+        const levAct = (a, b) => {
+          const m = a.length, n = b.length;
+          if (!m) return n;
+          if (!n) return m;
+          const dp = Array.from({ length: n + 1 }, (_, j) => j);
+          for (let i = 1; i <= m; i++) {
+            let prev = dp[0];
+            dp[0] = i;
+            for (let j = 1; j <= n; j++) {
+              const t = dp[j];
+              dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+              prev = t;
+            }
+          }
+          return dp[n];
         };
 
         const escapeSymRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -6081,6 +6482,7 @@ async function executeAction(action, selector, value, options = {}) {
         for (const cand of clickables) {
           const t = getElementText(cand);
           if (!t) continue; // NEVER match empty elements!
+          const tWords = t.split(/\s+/).filter(Boolean);
           let score = 0;
           for (const term of targetTerms) {
             if (!term) continue;
@@ -6092,6 +6494,13 @@ async function executeAction(action, selector, value, options = {}) {
               score = Math.max(score, 55);
             } else if (term.includes(t) && t.length >= 3) {
               score = Math.max(score, 40);
+            } else {
+              const termWords = term.split(/\s+/).filter((w) => w.length >= 4);
+              for (const tw of termWords) {
+                if (tWords.some((cw) => cw.length >= 4 && levAct(tw, cw) <= (Math.max(tw.length, cw.length) >= 7 ? 2 : 1))) {
+                  score = Math.max(score, 48);
+                }
+              }
             }
           }
           if (score > 0 && ["BUTTON", "A", "INPUT", "SELECT"].includes(cand.tagName)) {
@@ -6132,18 +6541,16 @@ async function executeAction(action, selector, value, options = {}) {
                 c.score === topScore ||
                 (c.score >= topScore - 2 && c.normText === uniqueCandidates[0].normText),
             );
-            if (
-              tied.length > 1 &&
-              act !== "submit" &&
-              act !== "click_submit" &&
-              act !== "click_delete"
-            ) {
+            const isLowConfidenceClick = topScore < 48 && uniqueCandidates.length > 1;
+            if (tied.length > 1 || isLowConfidenceClick) {
+              const shownPool = (tied.length > 1 ? tied : uniqueCandidates).slice(0, 3);
               return {
                 ok: false,
                 ambiguous: true,
+                lowConfidence: isLowConfidenceClick,
                 action: "click",
                 target: val || opts?.text || cleanTarget,
-                candidates: tied.slice(0, 8).map((c, idx) => ({
+                candidates: shownPool.map((c, idx) => ({
                   index: idx + 1,
                   text: normalize(
                     c.el.innerText || c.el.value || c.el.getAttribute?.("aria-label") || c.normText,
@@ -6152,7 +6559,7 @@ async function executeAction(action, selector, value, options = {}) {
                   tag: c.el.tagName.toLowerCase(),
                   selector: getUniqueSelector(c.el),
                 })),
-                message: `Found ${tied.length} matching controls for "${val || opts?.text}". Please clarify which one.`,
+                message: `Found ${shownPool.length} matching controls for "${val || opts?.text}". Please choose which one to click.`,
               };
             }
             el = uniqueCandidates[0].el;

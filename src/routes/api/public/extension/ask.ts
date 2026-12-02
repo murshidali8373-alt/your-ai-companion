@@ -21,6 +21,7 @@ import {
   releaseIdempotencyLock,
 } from "@/lib/security/guardrails.server";
 import { recordTelemetry, startTelemetrySpan } from "@/lib/telemetry/observability.server";
+import { mapFriendlyError } from "@/shared/friendly-errors";
 
 const elementSchema = z.object({
   ref: z.string().max(24),
@@ -148,6 +149,12 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               error: "rate_limited",
               message: `Too many requests. Please retry after ${rate.retryAfterSeconds}s.`,
               retryAfterSeconds: rate.retryAfterSeconds,
+              friendlyError: mapFriendlyError({
+                status: 429,
+                code: "rate_limited",
+                retryAfterSeconds: rate.retryAfterSeconds,
+                message: `Too many requests. Retry after ${rate.retryAfterSeconds} seconds.`,
+              }),
             },
             429,
           );
@@ -267,7 +274,16 @@ export const Route = createFileRoute("/api/public/extension/ask")({
                 : "Buddy encountered an unexpected server error. Try again.";
           return extensionJsonResponse(
             request,
-            { error: "server_error", message, correlationId: span.correlationId },
+            {
+              error: "server_error",
+              message,
+              correlationId: span.correlationId,
+              friendlyError: mapFriendlyError({
+                status: 500,
+                code: "server_error",
+                message,
+              }),
+            },
             500,
           );
         }

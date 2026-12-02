@@ -767,6 +767,91 @@
         background: var(--destructive-soft);
         color: var(--text);
       }
+      .msg-candidates-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .msg-candidate-btn {
+        background: rgba(99, 102, 241, 0.12);
+        border: 1px solid var(--border-accent);
+        border-radius: var(--radius-sm);
+        color: var(--text);
+        font-size: 11px;
+        font-weight: 600;
+        padding: 4px 8px;
+        cursor: pointer;
+        text-align: left;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .msg-candidate-btn:hover:not(:disabled) {
+        background: rgba(99, 102, 241, 0.24);
+        border-color: var(--accent);
+      }
+      .msg-candidate-btn:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+      .msg-details {
+        margin-top: 6px;
+        font-size: 10.5px;
+        color: var(--text-muted);
+      }
+      .msg-details summary {
+        cursor: pointer;
+        user-select: none;
+        font-weight: 600;
+        color: var(--text-muted);
+      }
+      .msg-details-body {
+        margin: 4px 0 0;
+        padding: 6px 8px;
+        border-radius: var(--radius-sm);
+        background: var(--bg-inset);
+        border: 1px solid var(--border);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 10px;
+        white-space: pre-wrap;
+        word-break: break-word;
+        color: var(--text-muted);
+      }
+      .voice-review-bar {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        padding: 7px 9px;
+        margin-bottom: 4px;
+        border-radius: var(--radius-sm);
+        background: rgba(99, 102, 241, 0.1);
+        border: 1px solid var(--border-accent);
+        font-size: 11px;
+        color: var(--text);
+      }
+      .voice-review-bar[hidden] {
+        display: none !important;
+      }
+      .voice-review-label {
+        font-weight: 600;
+        color: var(--accent-cyan);
+        font-size: 10.5px;
+      }
+      .voice-review-controls {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      .voice-review-input {
+        flex: 1;
+        min-width: 0;
+        padding: 4px 7px;
+        border-radius: var(--radius-sm);
+        border: 1px solid var(--border);
+        background: var(--bg-inset);
+        color: var(--text);
+        font-size: 11px;
+        font-family: inherit;
+      }
       .msg-md-table-wrap {
         width: 100%;
         overflow-x: auto;
@@ -1841,6 +1926,42 @@
             >
               ✕
             </button>
+          </div>
+          <div id="voiceReviewBar" class="voice-review-bar" hidden>
+            <div id="voiceReviewLabel" class="voice-review-label">Maine ye suna:</div>
+            <div class="voice-review-controls">
+              <input
+                id="voiceReviewInput"
+                type="text"
+                class="voice-review-input"
+                aria-label="Edit voice transcript before running"
+              />
+              <button
+                id="voiceConfirmBtn"
+                type="button"
+                style="
+                  padding: 4px 9px;
+                  font-size: 11px;
+                  background: var(--accent);
+                  color: #ffffff;
+                  border: none;
+                  border-radius: var(--radius-sm);
+                  font-weight: 600;
+                  cursor: pointer;
+                "
+              >
+                Bhejo / Run
+              </button>
+              <button
+                id="voiceCancelBtn"
+                type="button"
+                class="ghost"
+                aria-label="Cancel voice transcript"
+                style="padding: 4px 7px; font-size: 11px"
+              >
+                ✕
+              </button>
+            </div>
           </div>
           <textarea
             id="promptInput"

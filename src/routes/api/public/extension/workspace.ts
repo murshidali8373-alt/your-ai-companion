@@ -102,7 +102,7 @@ function decodeBase64Payload(raw: string): Buffer {
 function checkWorkspaceRateLimit(request: Request, scopeId: string): Response | null {
   const callerKey = extractCallerKey(request, scopeId);
   const rate = checkApiRateLimit("extension_workspace", callerKey, {
-    maxRequests: 80,
+    maxRequests: 60,
     windowMs: 60_000,
   });
   if (rate.allowed) return null;
@@ -575,7 +575,7 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
         return extensionJsonResponse(
           request,
           { ok: deleted, deleted, ...guestPayload },
-          200,
+          deleted ? 200 : 404,
           guestHeaders,
         );
       },

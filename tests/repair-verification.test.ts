@@ -110,7 +110,8 @@ describe("AI Buddy System Repair Verification", () => {
     expect(tabTasksIdx).toBeLessThan(tabModelsIdx);
 
     // Auth bearer tokens read camelCase accessToken (with fallback)
-    expect(sp).toContain("session?.accessToken || session?.access_token");
+    expect(sp).toMatch(/accessToken\s*\|\|\s*activeSession\.access_token/);
+    expect(sp).toMatch(/headers\["Authorization"\]\s*=\s*`Bearer \$\{token\}`/i);
 
     // Real task checkpoint resumption & tab switch CLEAR_HIGHLIGHT
     expect(sp).toContain("ai_buddy_active_plan");
