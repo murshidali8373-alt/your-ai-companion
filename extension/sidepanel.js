@@ -132,6 +132,90 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 8000) {
   }
 }
 
+async function fetchExtensionApiWithProxy(path, options = {}, timeoutMs = 8000) {
+  const base = await getResolvedBackendBase();
+  const url = `${base}${path}`;
+  let directRes = null;
+  let directJson = null;
+  let directErr = null;
+  try {
+    directRes = await fetchWithTimeout(url, options, timeoutMs);
+    const ct = directRes.headers?.get?.("content-type") || "";
+    if (!ct.includes("text/html") && directRes.status !== 404) {
+      directJson = await directRes.json().catch(() => null);
+      const isForeign403 =
+        directRes.status === 403 &&
+        (!directJson ||
+          (typeof directJson.ok !== "boolean" &&
+            !directJson.reply &&
+            !directJson.error &&
+            !directJson.friendlyError));
+      if (!isForeign403) {
+        if (directJson !== null) {
+          return {
+            ok: directRes.ok,
+            status: directRes.status,
+            headers: directRes.headers,
+            json: async () => directJson,
+          };
+        }
+        return directRes;
+      }
+    }
+  } catch (err) {
+    directErr = err;
+  }
+
+  if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+    try {
+      const parsedPath = new URL(path, "http://localhost");
+      const queryParams = {};
+      parsedPath.searchParams.forEach((v, k) => {
+        queryParams[k] = v;
+      });
+      let payload = null;
+      if (typeof options.body === "string" && options.body.trim()) {
+        try {
+          payload = JSON.parse(options.body);
+        } catch {
+          payload = null;
+        }
+      }
+      const proxyRes = await chrome.runtime.sendMessage({
+        type: "PROXY_EXTENSION_API",
+        path: parsedPath.pathname,
+        method: (options.method || "GET").toUpperCase(),
+        payload,
+        queryParams: Object.keys(queryParams).length ? queryParams : null,
+      });
+      if (proxyRes && (typeof proxyRes.status === "number" || proxyRes.ok || proxyRes.error || proxyRes.providers || proxyRes.memories || proxyRes.tasks)) {
+        if (proxyRes.apiBase) {
+          verifiedBackendBaseCache = proxyRes.apiBase;
+        }
+        return {
+          ok: Boolean(proxyRes.ok),
+          status: proxyRes.status || (proxyRes.ok ? 200 : 502),
+          headers: new Headers(),
+          json: async () => proxyRes,
+        };
+      }
+    } catch {}
+  }
+
+  if (directRes) {
+    if (directJson !== null) {
+      return {
+        ok: directRes.ok,
+        status: directRes.status,
+        headers: directRes.headers,
+        json: async () => directJson,
+      };
+    }
+    return directRes;
+  }
+  throw directErr || new Error("Extension API unreachable");
+}
+
 const GUEST_SESSION_HEADER = "x-guest-session-id";
 const GUEST_SESSION_ID_REGEX = /^guest_[a-f0-9]{32,64}$/i;
 
@@ -3945,8 +4029,39 @@ function mapFriendlyErrorLocal(res) {
     status === 401 ||
     status === 403 ||
     res?.providerFailure?.kind === "auth_error" ||
-    /401|403|unauthorized|forbidden|session.*expire|invalid.*token/.test(lower)
+    res?.providerFailure?.kind === "auth" ||
+    /401|403|unauthorized|forbidden|permission_denied|referer|referrer|service_disabled|rejected your key|invalid.*key|session.*expire|invalid.*token/.test(lower)
   ) {
+    const isApiKeyAuth =
+      Boolean(res?.providerFailure?.provider) ||
+      res?.providerFailure?.kind === "auth" ||
+      res?.providerFailure?.kind === "auth_error" ||
+      /api[\s_-]?key|rejected your key|referer|referrer|permission_denied|generativelanguage|service_disabled|provider/.test(lower);
+    const is403Restriction =
+      status === 403 ||
+      /\b403\b|forbidden|permission_denied|referer|referrer|service_disabled/.test(lower);
+    if (isApiKeyAuth && is403Restriction) {
+      return {
+        code: "auth_401_403",
+        userMessage:
+          "AI provider API key verify nahi ho saki (HTTP 403 Forbidden / key restriction). AI Models tab mein unrestricted valid API key save karein (Google Cloud mein HTTP referrer restriction hata dein aur Generative Language API enable rakhein).",
+        nextStep: "AI Models tab mein unrestricted valid API key save karein.",
+        technicalDetails: `HTTP ${status || 403} | ${raw}`,
+        retryAfterSeconds: null,
+        retryable: false,
+      };
+    }
+    if (isApiKeyAuth) {
+      return {
+        code: "auth_401_403",
+        userMessage:
+          "AI provider API key invalid ya unauthorized hai. AI Models tab mein apni API key check karke dobara save karein.",
+        nextStep: "AI Models tab mein apni API key update karein.",
+        technicalDetails: `HTTP ${status || 401} | ${raw}`,
+        retryAfterSeconds: null,
+        retryable: false,
+      };
+    }
     return {
       code: "auth_401_403",
       userMessage: "Session expire ho gayi hai ya login invalid hai — Connect tab mein dobara login karein.",
@@ -3956,11 +4071,22 @@ function mapFriendlyErrorLocal(res) {
       retryable: false,
     };
   }
-  if (res?.providerFailure?.kind === "missing_key" || /api.?key.*not configured|provider.*not configured|no key/i.test(lower)) {
+  if (
+    res?.providerFailure?.kind === "missing_key" ||
+    res?.providerWarning?.status === "missing_api" ||
+    res?.providerWarning?.status === "not_connected" ||
+    /api.?key.*not configured|provider.*not configured|no ai provider is configured|no key/i.test(lower)
+  ) {
+    const isAutoMode = Boolean(res?.autoRouting || res?.providerFailure?.provider === "auto");
+    const nextStep = isAutoMode
+      ? "pehle Settings mein provider chuno (AI Models tab mein apni API key add karein — Auto mode already ON hai par koi key saved nahi hai)."
+      : "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ya API key set karein).";
     return {
       code: "provider_not_configured",
-      userMessage: "Koi AI provider configure nahi hai — pehle Settings mein provider chuno.",
-      nextStep: "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ya API key set karein).",
+      userMessage: isAutoMode
+        ? `Koi AI provider configure nahi hai — ${nextStep}`
+        : `Selected AI provider configure nahi hai — ${nextStep}`,
+      nextStep,
       technicalDetails: raw,
       retryAfterSeconds: null,
       retryable: false,
@@ -13773,9 +13899,8 @@ async function loadMemories() {
   list.appendChild(loadingEl);
   try {
     const { session } = await chrome.storage.local.get("session");
-    const base = await getResolvedBackendBase();
     const headers = await buildSidepanelAuthHeaders({}, session);
-    const res = await fetchWithTimeout(`${base}/api/public/extension/memories`, { headers }, 6000);
+    const res = await fetchExtensionApiWithProxy("/api/public/extension/memories", { headers }, 6000);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     await persistGuestSessionFromResponse(res, data);
@@ -13801,14 +13926,13 @@ async function deleteMemory(key) {
   if (!key) return;
   try {
     const { session } = await chrome.storage.local.get("session");
-    const base = await getResolvedBackendBase();
     const headers = await buildSidepanelAuthHeaders({}, session);
 
     let deletedRemotely = false;
     let offlineMode = false;
     try {
-      const res = await fetchWithTimeout(
-        `${base}/api/public/extension/memories?key=${encodeURIComponent(key)}`,
+      const res = await fetchExtensionApiWithProxy(
+        `/api/public/extension/memories?key=${encodeURIComponent(key)}`,
         { method: "DELETE", headers },
         5000,
       );
@@ -13886,7 +14010,6 @@ if ($("saveMemoryBtn")) {
 
     try {
       const { session } = await chrome.storage.local.get("session");
-      const base = await getResolvedBackendBase();
       const headers = await buildSidepanelAuthHeaders(
         { "Content-Type": "application/json" },
         session,
@@ -13895,8 +14018,8 @@ if ($("saveMemoryBtn")) {
       let serverRejected = false;
       let savedOfflineOnly = false;
       try {
-        const res = await fetchWithTimeout(
-          `${base}/api/public/extension/memories`,
+        const res = await fetchExtensionApiWithProxy(
+          "/api/public/extension/memories",
           {
             method: "POST",
             headers,
@@ -13983,13 +14106,12 @@ async function recordTaskExecution(plan) {
         .catch(() => {});
     }
 
-    const base = await getResolvedBackendBase();
     const headers = await buildSidepanelAuthHeaders(
       { "Content-Type": "application/json" },
       session,
     );
-    const taskRes = await fetchWithTimeout(
-      `${base}/api/public/extension/tasks`,
+    const taskRes = await fetchExtensionApiWithProxy(
+      "/api/public/extension/tasks",
       {
         method: "POST",
         headers,
@@ -14067,9 +14189,8 @@ async function loadTasksHistory() {
   list.appendChild(loadingEl);
   const { session, items: scopedHistory } = await getScopedTaskHistoryStore();
   try {
-    const base = await getResolvedBackendBase();
     const headers = await buildSidepanelAuthHeaders({}, session);
-    const res = await fetchWithTimeout(`${base}/api/public/extension/tasks`, { headers }, 6000);
+    const res = await fetchExtensionApiWithProxy("/api/public/extension/tasks", { headers }, 6000);
     if (res.ok) {
       const data = await res.json();
       await persistGuestSessionFromResponse(res, data);
@@ -15137,6 +15258,18 @@ async function loadWorkflowsList() {
 }
 
 // Models & Providers Handlers
+function inferProviderFromApiKeyLocal(key) {
+  const trimmed = typeof key === "string" ? key.trim() : "";
+  if (!trimmed || trimmed.startsWith("MY_") || trimmed.includes("your-key")) return null;
+  if (trimmed.startsWith("AIza")) return "gemini";
+  if (trimmed.startsWith("gsk_")) return "groq";
+  if (trimmed.startsWith("sk-or-")) return "openrouter";
+  if (trimmed.startsWith("hf_")) return "huggingface";
+  if (trimmed.startsWith("ghp_") || trimmed.startsWith("github_pat_")) return "github";
+  if (trimmed.startsWith("sk-")) return "openai";
+  return null;
+}
+
 function updateProviderNoticeUI(providerId) {
   const pid =
     providerId && (providerId !== "auto" || autoRoutingEnabled)
@@ -15148,6 +15281,10 @@ function updateProviderNoticeUI(providerId) {
     cachedProviderStatuses[pid] || DEFAULT_PROVIDER_META[pid] || DEFAULT_PROVIDER_META.gemini;
   const badge = $("activeProviderStatusBadge");
   const notice = $("providerSelectionNotice");
+  const routingTag = $("routingModeTag");
+  if (routingTag) {
+    routingTag.textContent = autoRoutingEnabled ? "AUTO ACTIVE" : "STRICT MODE";
+  }
 
   if (pid === "auto" && autoRoutingEnabled) {
     const anyReady = Object.values(cachedProviderStatuses).some((p) => p?.configured);
@@ -15160,7 +15297,7 @@ function updateProviderNoticeUI(providerId) {
       notice.style.color = anyReady ? "var(--text)" : "var(--warning-text)";
       notice.textContent = anyReady
         ? "Auto-Routing enabled — picks the best connected AI provider automatically."
-        : "Auto-Routing enabled — add a provider API key on server or Gemini key in Settings.";
+        : "Auto-Routing is ON, par koi API key saved nahi hai — neeche apni API key add karein.";
     }
     return;
   }
@@ -15184,7 +15321,7 @@ function updateProviderNoticeUI(providerId) {
       const missingKey = info.missingKeyName || `${pid.toUpperCase()}_API_KEY`;
       notice.style.borderColor = "rgba(245, 158, 11, 0.35)";
       notice.style.color = "var(--warning-text)";
-      notice.textContent = `${info.name}: ${statusLabel} (${missingKey}). Strictly selected — no silent fallback. Add ${missingKey} or enable Auto-Routing.`;
+      notice.textContent = `${info.name}: ${statusLabel} (${missingKey}). Strictly selected — no silent fallback. Neeche API key paste karein ya Auto-Routing on karein.`;
     }
   }
 }
@@ -15389,6 +15526,9 @@ if ($("firstRunOpenSettingsBtn")) {
     const modelsTabBtn = $("tabBtnModels");
     if (modelsTabBtn) {
       modelsTabBtn.click();
+      setTimeout(() => {
+        $("modelHubApiKeyInput")?.focus();
+      }, 60);
     } else {
       $("tabBtnSettings")?.click();
     }
@@ -15422,23 +15562,26 @@ async function loadModelHubStatus() {
       "userApiKey",
       "customBaseUrl",
     ]);
+    const hasSavedKey = Boolean(typeof userApiKey === "string" && userApiKey.trim());
+    syncSettingsApiKeyUi(hasSavedKey, !hasSavedKey);
+    const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
     autoRoutingEnabled = Boolean(storedAuto);
     selectedProvider =
       storedProvider && (storedProvider !== "auto" || autoRoutingEnabled)
         ? storedProvider
-        : "gemini";
+        : inferredKeyProv || "gemini";
     if ($("autoRoutingToggle")) $("autoRoutingToggle").checked = autoRoutingEnabled;
 
-    const base = await getResolvedBackendBase();
     const modelHeaders = await buildSidepanelAuthHeaders({ "Content-Type": "application/json" });
-    const res = await fetchWithTimeout(
-      `${base}/api/public/extension/models`,
+    const res = await fetchExtensionApiWithProxy(
+      "/api/public/extension/models",
       {
         method: "POST",
         headers: modelHeaders,
         body: JSON.stringify({
           userApiKey: userApiKey || undefined,
-          userProvider: selectedProvider !== "auto" ? selectedProvider : undefined,
+          userProvider:
+            inferredKeyProv || (selectedProvider !== "auto" ? selectedProvider : undefined),
           customBaseUrl: customBaseUrl || undefined,
           selectedModel: preferredModel || undefined,
           selectedProvider,
@@ -15452,7 +15595,9 @@ async function loadModelHubStatus() {
       cachedModelDiscovery = data.discovery && typeof data.discovery === "object" ? data.discovery : {};
       if (data.providers && data.providers.length > 0) {
         data.providers.forEach((p) => {
-          const effectiveConfigured = p.configured || (p.id === "gemini" && Boolean(userApiKey));
+          const matchesLocalKey =
+            Boolean(userApiKey) && (inferredKeyProv ? p.id === inferredKeyProv : p.id === "gemini");
+          const effectiveConfigured = p.configured || matchesLocalKey;
           const statusLabel = effectiveConfigured
             ? "Connected"
             : p.supportsLocal
@@ -15522,8 +15667,11 @@ async function loadModelHubStatus() {
     const { userApiKey, preferredModel } = await chrome.storage.local
       .get(["userApiKey", "preferredModel"])
       .catch(() => ({}));
+    const hasSavedKey = Boolean(typeof userApiKey === "string" && userApiKey.trim());
+    syncSettingsApiKeyUi(hasSavedKey, !hasSavedKey);
+    const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
     cachedModelDiscovery = {};
-    if (userApiKey) {
+    if (userApiKey && (!inferredKeyProv || inferredKeyProv === "gemini")) {
       try {
         const gmRes = await fetchWithTimeout(
           `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(userApiKey)}`,
@@ -15547,13 +15695,29 @@ async function loadModelHubStatus() {
             models: listModels,
             latencyMs: 0,
           };
+        } else if (gmRes.status === 401 || gmRes.status === 403) {
+          const gmErr = await gmRes.json().catch(() => null);
+          const gmMsg = gmErr?.error?.message || `HTTP ${gmRes.status}`;
+          cachedModelDiscovery.gemini = {
+            providerId: "gemini",
+            ok: false,
+            configured: true,
+            supported: true,
+            models: [],
+            latencyMs: 0,
+            error:
+              gmRes.status === 403
+                ? `HTTP 403 Permission Denied (${gmMsg}). Google Cloud mein HTTP referrer restriction hata kar unrestricted key use karein.`
+                : `HTTP ${gmRes.status}: ${gmMsg}`,
+          };
         }
       } catch {}
     }
     const fallbackProviders = Object.values(DEFAULT_PROVIDER_META)
       .filter((p) => p.id !== "auto")
       .map((p) => {
-        const configured = p.id === "gemini" && Boolean(userApiKey);
+        const configured =
+          Boolean(userApiKey) && (inferredKeyProv ? p.id === inferredKeyProv : p.id === "gemini");
         return {
           ...p,
           configured,
@@ -15652,15 +15816,18 @@ if ($("testActiveProviderBtn")) {
       pingBox.textContent = `Checking ${info?.name || targetProv} connection…`;
     }
     const { userApiKey } = await chrome.storage.local.get("userApiKey").catch(() => ({}));
+    const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
+    const keyMatchesTarget =
+      Boolean(userApiKey) &&
+      (targetProv === "auto" || !inferredKeyProv || inferredKeyProv === targetProv);
     try {
-      const base = await getResolvedBackendBase();
       const testHeaders = await buildSidepanelAuthHeaders({ "Content-Type": "application/json" });
       const bodyPayload = { provider: targetProv };
-      if (targetProv === "gemini" && userApiKey) {
+      if (keyMatchesTarget) {
         bodyPayload.userApiKey = userApiKey;
       }
-      const res = await fetchWithTimeout(
-        `${base}/api/public/extension/test-model`,
+      const res = await fetchExtensionApiWithProxy(
+        "/api/public/extension/test-model",
         {
           method: "POST",
           headers: testHeaders,
@@ -15674,7 +15841,7 @@ if ($("testActiveProviderBtn")) {
           pingBox.style.color = "var(--success)";
           pingBox.textContent = `⚡ ${info?.name || targetProv} Connected (${data.latencyMs}ms): ${data.message}`;
           return;
-        } else if (targetProv !== "gemini" || !userApiKey) {
+        } else if ((targetProv !== "gemini" && targetProv !== "auto") || !keyMatchesTarget) {
           pingBox.style.color = "var(--warning)";
           pingBox.textContent = `ℹ️ ${info?.name || targetProv}: ${data?.message || "Missing API or not connected"}`;
           return;
@@ -15683,11 +15850,11 @@ if ($("testActiveProviderBtn")) {
     } catch {
       // Fallback below if Gemini direct key is present
     }
-    if (targetProv === "gemini" && userApiKey) {
+    if ((targetProv === "gemini" || targetProv === "auto") && userApiKey && (!inferredKeyProv || inferredKeyProv === "gemini")) {
       try {
         const started = Date.now();
         const directRes = await fetchWithTimeout(
-          `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(userApiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${encodeURIComponent(userApiKey)}`,
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -15700,8 +15867,13 @@ if ($("testActiveProviderBtn")) {
             pingBox.style.color = "var(--success)";
             pingBox.textContent = `⚡ Direct Gemini Key Connected (${Date.now() - started}ms)`;
           } else {
+            const errJson = await directRes.json().catch(() => null);
+            const rawDetail = errJson?.error?.message || `HTTP ${directRes.status}`;
             pingBox.style.color = "var(--warning)";
-            pingBox.textContent = `⚠️ Direct Gemini Key rejected (HTTP ${directRes.status}).`;
+            pingBox.textContent =
+              directRes.status === 403
+                ? `⚠️ Direct Gemini Key rejected (HTTP 403 — remove HTTP referrer restriction in Google Cloud / enable Generative Language API): ${rawDetail}`
+                : `⚠️ Direct Gemini Key rejected (HTTP ${directRes.status}): ${rawDetail}`;
           }
           return;
         }
@@ -15735,9 +15907,22 @@ if ($("sizeSelect")) {
   };
 }
 
-// ================= TAB 6: SETTINGS LOGIC =================
+// ================= TAB 6: SETTINGS & MODEL HUB KEY SYNC =================
 let settingsHasSavedApiKey = false;
 let settingsApiKeyFeedbackTimer = null;
+let modelHubApiKeyFeedbackTimer = null;
+
+function showModelHubApiKeyFeedback(message, isError = false) {
+  const fb = $("modelHubApiKeyFeedback");
+  if (!fb) return;
+  fb.textContent = message;
+  fb.style.color = isError ? "var(--destructive-text)" : "var(--accent-cyan)";
+  fb.style.display = "block";
+  if (modelHubApiKeyFeedbackTimer) clearTimeout(modelHubApiKeyFeedbackTimer);
+  modelHubApiKeyFeedbackTimer = setTimeout(() => {
+    if ($("modelHubApiKeyFeedback")) $("modelHubApiKeyFeedback").style.display = "none";
+  }, 3200);
+}
 
 function showSettingsApiKeyFeedback(message, isError = false) {
   const fb = $("settingsApiKeyFeedback");
@@ -15756,8 +15941,14 @@ function syncSettingsApiKeyUi(hasSavedKey, showInput = !hasSavedKey) {
   if ($("settingsApiKeyInput")) {
     $("settingsApiKeyInput").value = "";
   }
+  if ($("modelHubApiKeyInput")) {
+    $("modelHubApiKeyInput").value = "";
+  }
   if ($("settingsApiKeySavedRow")) {
     $("settingsApiKeySavedRow").hidden = !settingsHasSavedApiKey || showInput;
+  }
+  if ($("modelHubApiKeySavedRow")) {
+    $("modelHubApiKeySavedRow").hidden = !settingsHasSavedApiKey || showInput;
   }
   if ($("settingsClearApiKeyConfirmRow")) {
     $("settingsClearApiKeyConfirmRow").hidden = true;
@@ -15765,12 +15956,48 @@ function syncSettingsApiKeyUi(hasSavedKey, showInput = !hasSavedKey) {
   if ($("settingsApiKeyInputWrap")) {
     $("settingsApiKeyInputWrap").hidden = settingsHasSavedApiKey && !showInput;
   }
+  if ($("modelHubApiKeyInputWrap")) {
+    $("modelHubApiKeyInputWrap").hidden = settingsHasSavedApiKey && !showInput;
+  }
   if ($("settingsCancelUpdateApiKeyBtn")) {
     $("settingsCancelUpdateApiKeyBtn").hidden = !(settingsHasSavedApiKey && showInput);
+  }
+  if ($("modelHubCancelUpdateApiKeyBtn")) {
+    $("modelHubCancelUpdateApiKeyBtn").hidden = !(settingsHasSavedApiKey && showInput);
   }
   if ($("settingsApiKeyMaskedLabel") && settingsHasSavedApiKey) {
     $("settingsApiKeyMaskedLabel").textContent = "Saved locally (••••••••••••)";
   }
+  if ($("modelHubApiKeyMaskedLabel") && settingsHasSavedApiKey) {
+    $("modelHubApiKeyMaskedLabel").textContent = "Saved locally (••••••••••••)";
+  }
+}
+
+async function saveSharedApiKey(rawVal, source) {
+  const val = String(rawVal || "").trim();
+  const feedbackFn = source === "hub" ? showModelHubApiKeyFeedback : showSettingsApiKeyFeedback;
+  if (!val) {
+    feedbackFn(
+      settingsHasSavedApiKey
+        ? "Enter a new key to replace the saved one, or use Clear."
+        : "Please enter an API key first.",
+      true,
+    );
+    return;
+  }
+  const inferredProv = inferProviderFromApiKeyLocal(val);
+  const updates = { userApiKey: val };
+  if (inferredProv && selectedProvider !== "auto") {
+    selectedProvider = inferredProv;
+    updates.selectedProvider = inferredProv;
+  }
+  await chrome.storage.local.set(updates);
+  warnedMissingProviders.clear();
+  syncSettingsApiKeyUi(true, false);
+  syncFirstRunProviderBanner(false, val);
+  loadModelHubStatus();
+  const provName = inferredProv ? DEFAULT_PROVIDER_META[inferredProv]?.name || inferredProv : "AI";
+  feedbackFn(`✓ ${provName} API Key saved! Buddy is ready.`);
 }
 
 async function loadSettingsTab() {
@@ -15811,6 +16038,34 @@ async function loadSettingsTab() {
   if ($("settingsClearStorageConfirmRow")) {
     $("settingsClearStorageConfirmRow").hidden = true;
   }
+}
+
+if ($("modelHubUpdateApiKeyBtn")) {
+  $("modelHubUpdateApiKeyBtn").onclick = () => {
+    syncSettingsApiKeyUi(settingsHasSavedApiKey, true);
+    $("modelHubApiKeyInput")?.focus();
+  };
+}
+
+if ($("modelHubCancelUpdateApiKeyBtn")) {
+  $("modelHubCancelUpdateApiKeyBtn").onclick = () => {
+    syncSettingsApiKeyUi(settingsHasSavedApiKey, false);
+  };
+}
+
+if ($("modelHubClearApiKeyBtn")) {
+  $("modelHubClearApiKeyBtn").onclick = async () => {
+    await chrome.storage.local.remove("userApiKey");
+    warnedMissingProviders.clear();
+    syncSettingsApiKeyUi(false, true);
+    loadModelHubStatus();
+    showModelHubApiKeyFeedback("✓ Key cleared. Buddy using configured backend or fallback.");
+  };
+}
+
+if ($("modelHubSaveApiKeyBtn")) {
+  $("modelHubSaveApiKeyBtn").onclick = () =>
+    saveSharedApiKey($("modelHubApiKeyInput")?.value, "hub");
 }
 
 if ($("settingsUpdateApiKeyBtn")) {
@@ -15854,23 +16109,8 @@ if ($("settingsConfirmClearApiKeyBtn")) {
 }
 
 if ($("settingsSaveApiKeyBtn")) {
-  $("settingsSaveApiKeyBtn").onclick = async () => {
-    const val = $("settingsApiKeyInput")?.value?.trim() || "";
-    if (!val) {
-      showSettingsApiKeyFeedback(
-        settingsHasSavedApiKey
-          ? "Enter a new key to replace the saved one, or use Clear."
-          : "Please enter an API key first.",
-        true,
-      );
-      return;
-    }
-    await chrome.storage.local.set({ userApiKey: val });
-    warnedMissingProviders.clear();
-    syncSettingsApiKeyUi(true, false);
-    loadModelHubStatus();
-    showSettingsApiKeyFeedback("✓ Gemini API Key saved! Buddy is now 100% direct & serverless.");
-  };
+  $("settingsSaveApiKeyBtn").onclick = () =>
+    saveSharedApiKey($("settingsApiKeyInput")?.value, "settings");
 }
 
 if ($("settingsSaveApiBaseBtn")) {

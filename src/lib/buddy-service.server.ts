@@ -33,7 +33,7 @@ import {
   PROVIDERS,
   type ProviderId,
 } from "./ai/model-hub";
-import { isProviderConfigured } from "./ai/provider-keys.server";
+import { inferProviderFromApiKey, isProviderConfigured } from "./ai/provider-keys.server";
 import {
   MODELS,
   catalogToModelEntry,
@@ -285,8 +285,9 @@ function buildProviderFailureDetails(params: {
   existingWarning: ProviderWarningInfo | null | undefined;
 }): { providerWarning: ProviderWarningInfo; providerFailure: ProviderFailureInfo } {
   const failedProviderId = params.aiError.provider || params.effectiveProvider || "gemini";
+  const isAutoNoProvider = failedProviderId === "auto";
   const provMeta = PROVIDERS[failedProviderId as ProviderId];
-  const provName = provMeta?.name || failedProviderId;
+  const provName = isAutoNoProvider ? "Auto (AI Model Hub)" : provMeta?.name || failedProviderId;
   const isEnglish = params.language === "english";
   const executionTrace = (
     params.aiError as Error & {
@@ -314,16 +315,21 @@ function buildProviderFailureDetails(params: {
               ? "outage"
               : "not_connected";
 
-  const missingKey =
-    provMeta?.envKeyName ||
-    (failedProviderId === "gemini"
-      ? "GEMINI_API_KEY"
-      : `${failedProviderId.toUpperCase()}_API_KEY`);
+  const missingKey = isAutoNoProvider
+    ? "API key (any provider)"
+    : provMeta?.envKeyName ||
+      (failedProviderId === "gemini"
+        ? "GEMINI_API_KEY"
+        : `${failedProviderId.toUpperCase()}_API_KEY`);
 
   const detailReason = isMissingOnServer
-    ? isEnglish
-      ? `${missingKey} is not configured on the server or in Settings`
-      : `${missingKey} server ya Settings mein configured nahi hai`
+    ? isAutoNoProvider
+      ? isEnglish
+        ? "No provider API key is configured on the server or in AI Models"
+        : "Server ya AI Models mein abhi koi API key configured nahi hai"
+      : isEnglish
+        ? `${missingKey} is not configured on the server or in Settings`
+        : `${missingKey} server ya Settings mein configured nahi hai`
     : params.aiError.userMessage;
 
   const message =
@@ -536,8 +542,9 @@ function buildAskFriendlyError(params: {
   failureDetails: ReturnType<typeof buildProviderFailureDetails>;
   effectiveProvider: string;
   preferredModel?: string | null;
+  autoRouting?: boolean;
 }): FriendlyErrorResult {
-  const { aiError, failureDetails, effectiveProvider, preferredModel } = params;
+  const { aiError, failureDetails, effectiveProvider, preferredModel, autoRouting } = params;
   const warningStatus = failureDetails.providerWarning.status;
   const isNotConfigured = warningStatus === "missing_api" || warningStatus === "not_connected";
   const mappedStatus =
@@ -548,7 +555,11 @@ function buildAskFriendlyError(params: {
         : aiError.kind === "outage"
           ? 503
           : aiError.kind === "auth" && !isNotConfigured
-            ? 401
+            ? /403|forbidden|permission_denied|referer|referrer|service_disabled/i.test(
+                `${aiError.userMessage} ${failureDetails.providerFailure.resolution || ""}`,
+              )
+              ? 403
+              : 401
             : null;
   const mappedCode = isNotConfigured
     ? "provider_not_configured"
@@ -562,6 +573,7 @@ function buildAskFriendlyError(params: {
     kind: aiError.kind,
     provider: aiError.provider ?? effectiveProvider,
     model: preferredModel ?? null,
+    autoRouting: Boolean(autoRouting),
     message: aiError.userMessage,
     details: failureDetails.providerFailure.resolution
       ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
@@ -1045,12 +1057,11 @@ export function resolveProviderRouting(params: {
   const requestedProvider = explicitProvider || targetModel?.provider || "gemini";
   const provConfig = PROVIDERS[requestedProvider as ProviderId];
 
-  // Extension Settings userApiKey is specifically Google Gemini Direct Key when starting with AIza
+  // Infer provider from userApiKey prefix (AIza -> gemini, gsk_ -> groq, sk-or- -> openrouter, sk- -> openai, etc.)
   const trimmedKey = params.userApiKey?.trim();
+  const inferredFromKey = inferProviderFromApiKey(trimmedKey);
   const keyProvider = trimmedKey
-    ? trimmedKey.startsWith("AIza")
-      ? "gemini"
-      : requestedProvider
+    ? inferredFromKey || (explicitProvider ?? requestedProvider)
     : undefined;
 
   const isRequestedConfigured = isProviderConfigured(requestedProvider, keyProvider);
@@ -1164,6 +1175,33 @@ export function resolveProviderRouting(params: {
   }
 
   let candidates = params.defaultCandidates;
+  let effectiveProvider = requestedProvider;
+  if (!explicitProvider && !targetModel && autoEnabled) {
+    if (keyProvider && keyProvider !== "gemini" && isProviderConfigured(keyProvider, keyProvider)) {
+      const keyProvCandidates = [
+        ...params.defaultCandidates.filter((m) => m.provider === keyProvider),
+        ...allKnownModels.filter(
+          (m) => m.provider === keyProvider && !params.defaultCandidates.some((d) => d.id === m.id),
+        ),
+      ];
+      if (keyProvCandidates.length) {
+        candidates = [
+          ...keyProvCandidates,
+          ...params.defaultCandidates.filter((m) => m.provider !== keyProvider),
+        ];
+        effectiveProvider = keyProvider;
+      }
+    } else if (!isProviderConfigured("gemini", keyProvider)) {
+      const anyConfiguredProvider = (Object.keys(PROVIDERS) as ProviderId[]).find(
+        (pid) => pid !== "lovable-gateway" && isProviderConfigured(pid, keyProvider),
+      );
+      if (anyConfiguredProvider) {
+        effectiveProvider = anyConfiguredProvider;
+      } else if (params.preferredProvider === "auto") {
+        effectiveProvider = "auto";
+      }
+    }
+  }
   if (explicitProvider && explicitProvider !== "gemini") {
     const providerCandidates = [
       ...(targetModel && targetModel.provider === explicitProvider ? [targetModel] : []),
@@ -1190,7 +1228,7 @@ export function resolveProviderRouting(params: {
 
   return {
     candidates,
-    effectiveProvider: requestedProvider,
+    effectiveProvider,
     strictSelection: false,
     providerWarning: null,
   };
@@ -1721,10 +1759,14 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
           })
         : null;
 
-    const geminiDirectKey =
-      input.userApiKey &&
-      (routingDecision.effectiveProvider === "gemini" || !input.userApiKey.startsWith("AIza"))
-        ? input.userApiKey
+    const trimmedUserKey = input.userApiKey?.trim();
+    const inferredUserKeyProvider = inferProviderFromApiKey(trimmedUserKey);
+    const directUserApiKey =
+      trimmedUserKey &&
+      (!inferredUserKeyProvider ||
+        inferredUserKeyProvider === routingDecision.effectiveProvider ||
+        !strictSelection)
+        ? trimmedUserKey
         : undefined;
 
     const result = visionResult
@@ -1741,7 +1783,7 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
           user,
           routing: routingParams,
           candidates,
-          userApiKey: geminiDirectKey,
+          userApiKey: directUserApiKey,
           customBaseUrl: input.customBaseUrl ?? undefined,
           userProvider: routingDecision.effectiveProvider,
           allowProviderFallback: !strictSelection,
@@ -1932,6 +1974,7 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       failureDetails,
       effectiveProvider: routingDecision.effectiveProvider,
       preferredModel: input.preferredModel,
+      autoRouting: !routingDecision.strictSelection,
     });
     const honestError = failureDetails.providerFailure.resolution
       ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`
@@ -2308,10 +2351,14 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
           })
         : null;
 
-    const geminiDirectKey =
-      input.userApiKey &&
-      (routingDecision.effectiveProvider === "gemini" || !input.userApiKey.startsWith("AIza"))
-        ? input.userApiKey
+    const trimmedUserKey = input.userApiKey?.trim();
+    const inferredUserKeyProvider = inferProviderFromApiKey(trimmedUserKey);
+    const directUserApiKey =
+      trimmedUserKey &&
+      (!inferredUserKeyProvider ||
+        inferredUserKeyProvider === routingDecision.effectiveProvider ||
+        !strictSelection)
+        ? trimmedUserKey
         : undefined;
 
     const result = visionResult
@@ -2328,7 +2375,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
           user,
           routing: routingParams,
           candidates,
-          userApiKey: geminiDirectKey,
+          userApiKey: directUserApiKey,
           customBaseUrl: input.customBaseUrl ?? undefined,
           userProvider: routingDecision.effectiveProvider,
           allowProviderFallback: !strictSelection,
@@ -2476,6 +2523,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       failureDetails,
       effectiveProvider: routingDecision.effectiveProvider,
       preferredModel: input.preferredModel,
+      autoRouting: !routingDecision.strictSelection,
     });
     const honestError = failureDetails.providerFailure.resolution
       ? `${failureDetails.providerFailure.message} ${failureDetails.providerFailure.resolution}`

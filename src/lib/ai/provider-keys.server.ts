@@ -52,6 +52,18 @@ export function getOllamaBaseUrl(): string {
   return raw ? raw.replace(/\/+$/, "") : "http://localhost:11434";
 }
 
+export function inferProviderFromApiKey(key?: string | null): string | undefined {
+  const trimmed = key?.trim();
+  if (!trimmed || !isRealKey(trimmed)) return undefined;
+  if (trimmed.startsWith("AIza")) return "gemini";
+  if (trimmed.startsWith("gsk_")) return "groq";
+  if (trimmed.startsWith("sk-or-")) return "openrouter";
+  if (trimmed.startsWith("hf_")) return "huggingface";
+  if (trimmed.startsWith("ghp_") || trimmed.startsWith("github_pat_")) return "github";
+  if (trimmed.startsWith("sk-")) return "openai";
+  return undefined;
+}
+
 /** Providers with env mappings must have valid keys; ollama requires explicit host env. */
 export function isProviderConfigured(provider: string, userKeyProvider?: string): boolean {
   ensureServerEnvLoaded();

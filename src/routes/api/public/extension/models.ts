@@ -11,7 +11,7 @@ import {
   type DiscoveredModelInfo,
   type ProviderModelDiscoveryResult,
 } from "@/lib/ai/provider-adapters.server";
-import { isProviderConfigured } from "@/lib/ai/provider-keys.server";
+import { inferProviderFromApiKey, isProviderConfigured } from "@/lib/ai/provider-keys.server";
 import {
   extensionJsonResponse,
   handleExtensionOptions,
@@ -52,15 +52,19 @@ async function buildModelsResponse(request?: Request) {
   const url = request?.url ? new URL(request.url, "http://localhost") : null;
   const userApiKey =
     bodyData.userApiKey || request?.headers.get("x-user-api-key")?.trim() || undefined;
+  const inferredKeyProvider = inferProviderFromApiKey(userApiKey);
   const rawUserProvider =
     bodyData.userProvider ||
     request?.headers.get("x-user-provider")?.trim() ||
-    url?.searchParams.get("provider")?.trim() ||
-    (userApiKey?.startsWith("AIza") ? "gemini" : undefined);
-  const userKeyProvider =
+    url?.searchParams.get("provider")?.trim();
+  const explicitKeyProvider =
     rawUserProvider && rawUserProvider !== "auto" && rawUserProvider in PROVIDERS
       ? (rawUserProvider as ProviderId)
       : undefined;
+  const userKeyProvider =
+    inferredKeyProvider && inferredKeyProvider in PROVIDERS
+      ? (inferredKeyProvider as ProviderId)
+      : explicitKeyProvider;
   const customBaseUrl =
     bodyData.customBaseUrl || request?.headers.get("x-user-base-url")?.trim() || undefined;
   const selectedModel =

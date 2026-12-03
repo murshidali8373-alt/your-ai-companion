@@ -21,6 +21,7 @@ export interface FriendlyErrorInput {
   model?: string | null;
   retryAfterSeconds?: number | null;
   details?: string | null;
+  autoRouting?: boolean | null;
 }
 
 export interface FriendlyErrorResult {
@@ -97,11 +98,15 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
       msgLower,
     )
   ) {
-    const nextStep =
-      "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein).";
+    const isAutoNoKey =
+      input.autoRouting === true || String(input.provider || "").toLowerCase() === "auto";
+    const resolvedProviderLabel = isAutoNoKey ? "Koi AI provider" : providerLabel;
+    const nextStep = isAutoNoKey
+      ? "pehle Settings mein provider chuno (AI Models tab mein apni API key add karein — Auto mode already ON hai par koi API key saved nahi hai)."
+      : "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein).";
     return {
       code: "provider_not_configured",
-      userMessage: `${providerLabel} abhi configured nahi hai — ${nextStep}`,
+      userMessage: `${resolvedProviderLabel} abhi configured nahi hai — ${nextStep}`,
       nextStep,
       technicalDetails,
       retryAfterSeconds: null,
@@ -135,12 +140,50 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
     codeLower === "auth" ||
     codeLower === "auth_error" ||
     codeLower === "unauthorized" ||
-    /401|403|unauthorized|forbidden|invalid.*key|rejected your key|session.*expired/i.test(msgLower)
+    /401|403|unauthorized|forbidden|invalid.*key|rejected your key|permission_denied|referer|referrer|service_disabled|session.*expired/i.test(
+      msgLower,
+    )
   ) {
+    const combinedAuthText = `${msg} ${input.details || ""}`;
+    const isApiKeyAuth =
+      Boolean(input.provider) ||
+      codeLower === "auth" ||
+      codeLower === "auth_error" ||
+      /api[\s_-]?key|rejected your key|referer|referrer|permission_denied|generativelanguage|service_disabled|provider/i.test(
+        combinedAuthText,
+      );
+    const is403Restriction =
+      status === 403 ||
+      /\b403\b|forbidden|permission_denied|referer|referrer|service_disabled/i.test(
+        combinedAuthText,
+      );
+    if (isApiKeyAuth && is403Restriction) {
+      const nextStep =
+        "AI Models tab mein unrestricted valid API key save karein (Google Cloud mein HTTP referrer restriction hata dein aur Generative Language API enable rakhein).";
+      return {
+        code: "auth_401_403",
+        userMessage: `AI provider API key verify nahi ho saki (HTTP 403 Forbidden / key restriction). ${nextStep}`,
+        nextStep,
+        technicalDetails,
+        retryAfterSeconds: null,
+        retryable: false,
+      };
+    }
+    if (isApiKeyAuth) {
+      const nextStep = "AI Models tab mein apni API key check karke dobara save karein.";
+      return {
+        code: "auth_401_403",
+        userMessage: `AI provider API key invalid ya unauthorized hai. ${nextStep}`,
+        nextStep,
+        technicalDetails,
+        retryAfterSeconds: null,
+        retryable: false,
+      };
+    }
     const nextStep = "Settings mein apni API key check karein ya dobara Sign In karein.";
     return {
       code: "auth_401_403",
-      userMessage: `Authentication ya API key verify nahi ho saki. ${nextStep}`,
+      userMessage: `Authentication ya session verify nahi ho saki. ${nextStep}`,
       nextStep,
       technicalDetails,
       retryAfterSeconds: null,

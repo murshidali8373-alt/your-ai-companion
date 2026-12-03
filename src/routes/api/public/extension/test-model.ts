@@ -5,6 +5,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { z } from "zod";
 import { verifyProviderConnection } from "@/lib/ai/provider-adapters.server";
+import { inferProviderFromApiKey } from "@/lib/ai/provider-keys.server";
 import type { ProviderId } from "@/lib/ai/model-hub";
 import {
   extensionJsonResponse,
@@ -13,6 +14,7 @@ import {
 
 const testSchema = z.object({
   provider: z.enum([
+    "auto",
     "gemini",
     "groq",
     "openrouter",
@@ -43,9 +45,15 @@ export const Route = createFileRoute("/api/public/extension/test-model")({
           );
         }
 
+        const targetProvider = (
+          body.provider === "auto"
+            ? inferProviderFromApiKey(body.userApiKey) ?? "gemini"
+            : body.provider
+        ) as ProviderId;
+
         try {
           const result = await verifyProviderConnection(
-            body.provider as ProviderId,
+            targetProvider,
             body.userApiKey,
             body.customBaseUrl,
           );

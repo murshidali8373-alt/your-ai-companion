@@ -8,7 +8,7 @@ export function buildExtensionCorsHeadersForOrigin(
   const headers: Record<string, string> = {
     "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     "access-control-allow-headers":
-      "content-type, authorization, x-requested-with, x-guest-session-id",
+      "content-type, authorization, x-requested-with, x-guest-session-id, x-user-api-key, x-user-provider, x-user-base-url",
     "access-control-expose-headers": "x-guest-session-id",
     "access-control-max-age": "86400",
     vary: "Origin, Access-Control-Request-Headers",

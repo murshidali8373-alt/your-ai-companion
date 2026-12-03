@@ -144,8 +144,32 @@ async function buildExtensionAuthHeaders(baseHeaders = {}, sessionOverride = und
   return headers;
 }
 
+let selfHealRemoteForbidden = false;
+
+function inferProviderFromApiKeySw(key) {
+  const trimmed = typeof key === "string" ? key.trim() : "";
+  if (!trimmed || trimmed.startsWith("MY_") || trimmed.includes("your-key")) return null;
+  if (trimmed.startsWith("AIza")) return "gemini";
+  if (trimmed.startsWith("gsk_")) return "groq";
+  if (trimmed.startsWith("sk-or-")) return "openrouter";
+  if (trimmed.startsWith("hf_")) return "huggingface";
+  if (trimmed.startsWith("ghp_") || trimmed.startsWith("github_pat_")) return "github";
+  if (trimmed.startsWith("sk-")) return "openai";
+  return null;
+}
+
 async function callBackendSelfHeal(payload, method = "POST") {
   const { session, lastBase } = await chrome.storage.local.get(["session", "lastBase"]);
+  const token =
+    session && !session.isGuest ? session.accessToken || session.access_token || null : null;
+  if (!token || selfHealRemoteForbidden) {
+    return {
+      ok: false,
+      status: 403,
+      localOnly: true,
+      data: null,
+    };
+  }
   const apiBase = await resolveExtensionApiBase(session, lastBase);
   const headers = await buildExtensionAuthHeaders(
     { "content-type": "application/json" },
@@ -158,6 +182,10 @@ async function callBackendSelfHeal(payload, method = "POST") {
     body: method === "GET" ? undefined : JSON.stringify(payload),
     credentials: "omit",
   });
+  if (res.status === 401 || res.status === 403) {
+    selfHealRemoteForbidden = true;
+    return { ok: false, status: res.status, localOnly: true, data: null };
+  }
   const data = await res.json().catch(() => null);
   return { ok: Boolean(res.ok && data?.ok !== false), status: res.status, data };
 }
@@ -194,6 +222,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
   let saw404 = false;
   let saw404Host = null;
   let fallback404 = null;
+  let fallback403 = null;
   const serializedBody =
     payload !== null && method !== "GET" && method !== "DELETE"
       ? JSON.stringify(payload)
@@ -222,6 +251,16 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
           saw404 = true;
           saw404Host = saw404Host || host;
           if (!fallback404) fallback404 = { res, data, host };
+          if (host === primaryBase) invalidateExtensionOriginCache();
+          continue;
+        }
+        if (
+          res.status === 403 &&
+          typeof data?.ok !== "boolean" &&
+          !data?.reply &&
+          !data?.friendlyError
+        ) {
+          if (!fallback403) fallback403 = { res, data, host };
           if (host === primaryBase) invalidateExtensionOriginCache();
           continue;
         }
@@ -261,6 +300,15 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
       status: bridgeRes.status,
       apiBase: bridgeRes.origin,
       ...bridgeRes.json,
+    };
+  }
+
+  if (fallback403) {
+    return {
+      ok: false,
+      status: 403,
+      apiBase: fallback403.host,
+      ...fallback403.data,
     };
   }
 
@@ -681,6 +729,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         return false;
       }
 
+      selfHealRemoteForbidden = false;
       chrome.storage.local
         .set({ session: msg.session, lastBase: apiBaseParsed.origin })
         .then(() => safeReply({ ok: true }))
@@ -716,6 +765,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
   if (msg.type === "SIGN_OUT") {
+    selfHealRemoteForbidden = false;
     conversationBufferHydrated = true;
     conversationBuffer = [];
     swSelfHealState.activeTaskSessionContext = null;
@@ -892,9 +942,20 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return true;
   }
   if (msg.type === "INVALIDATE_API_BASE_CACHE") {
+    selfHealRemoteForbidden = false;
     invalidateExtensionOriginCache();
     safeReply({ ok: true });
     return false;
+  }
+  if (msg.type === "PROXY_EXTENSION_API") {
+    const reqPath = typeof msg.path === "string" ? msg.path : "";
+    if (!reqPath.startsWith("/api/public/extension/")) {
+      safeReply({ ok: false, status: 400, message: "Invalid extension API path." });
+      return false;
+    }
+    proxyExtensionApi(reqPath, msg.method || "GET", msg.payload ?? null, msg.queryParams ?? null)
+      .then(safeReply, (e) => safeReply({ ok: false, message: String(e?.message || e) }));
+    return true;
   }
   if (msg.type === "GET_HEALTH") {
     getExtensionHealthReport().then(safeReply, (e) =>
@@ -1774,8 +1835,13 @@ function mapFriendlyErrorSw(input = {}) {
     codeLower === "unknown_provider" ||
     /not configured|missing_api|api[_ ]?key.*missing|add .*_api_key|selected ai provider.*not configured/i.test(msgLower)
   ) {
-    const nextStep = "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein).";
-    return { code: "provider_not_configured", userMessage: `${providerLabel} abhi configured nahi hai — ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    const isAutoNoKey =
+      input.autoRouting === true || String(input.provider || "").toLowerCase() === "auto";
+    const resolvedProviderLabel = isAutoNoKey ? "Koi AI provider" : providerLabel;
+    const nextStep = isAutoNoKey
+      ? "pehle Settings mein provider chuno (AI Models tab mein apni API key add karein — Auto mode already ON hai par koi API key saved nahi hai)."
+      : "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein).";
+    return { code: "provider_not_configured", userMessage: `${resolvedProviderLabel} abhi configured nahi hai — ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
   }
   if (status === 429 || codeLower === "rate_limit" || codeLower === "rate_limited" || /rate\s*limit|too many requests|429|quota/i.test(msgLower)) {
     let retryAfter = typeof input.retryAfterSeconds === "number" && input.retryAfterSeconds > 0 ? Math.ceil(input.retryAfterSeconds) : null;
@@ -1787,9 +1853,26 @@ function mapFriendlyErrorSw(input = {}) {
     const nextStep = `Retry after ${retryAfter} seconds.`;
     return { code: "rate_limit_429", userMessage: `Abhi requests ki limit poori ho gayi hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: retryAfter, retryable: true };
   }
-  if (status === 401 || status === 403 || codeLower === "auth" || codeLower === "auth_error" || codeLower === "unauthorized" || /401|403|unauthorized|forbidden|invalid.*key|rejected your key/i.test(msgLower)) {
+  if (status === 401 || status === 403 || codeLower === "auth" || codeLower === "auth_error" || codeLower === "unauthorized" || /401|403|unauthorized|forbidden|invalid.*key|rejected your key|permission_denied|referer|referrer|service_disabled/i.test(msgLower)) {
+    const combinedAuthText = `${msg} ${input.details || ""}`;
+    const isApiKeyAuth =
+      Boolean(input.provider) ||
+      codeLower === "auth" ||
+      codeLower === "auth_error" ||
+      /api[\s_-]?key|rejected your key|referer|referrer|permission_denied|generativelanguage|service_disabled|provider/i.test(combinedAuthText);
+    const is403Restriction =
+      status === 403 ||
+      /\b403\b|forbidden|permission_denied|referer|referrer|service_disabled/i.test(combinedAuthText);
+    if (isApiKeyAuth && is403Restriction) {
+      const nextStep = "AI Models tab mein unrestricted valid API key save karein (Google Cloud mein HTTP referrer restriction hata dein aur Generative Language API enable rakhein).";
+      return { code: "auth_401_403", userMessage: `AI provider API key verify nahi ho saki (HTTP 403 Forbidden / key restriction). ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    }
+    if (isApiKeyAuth) {
+      const nextStep = "AI Models tab mein apni API key check karke dobara save karein.";
+      return { code: "auth_401_403", userMessage: `AI provider API key invalid ya unauthorized hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    }
     const nextStep = "Settings mein apni API key check karein ya dobara Sign In karein.";
-    return { code: "auth_401_403", userMessage: `Authentication ya API key verify nahi ho saki. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    return { code: "auth_401_403", userMessage: `Authentication ya session verify nahi ho saki. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
   }
   if (status === 408 || status === 504 || codeLower === "timeout" || codeLower === "aborted" || /timed?\s*out|timeout|aborterror/i.test(msgLower)) {
     const nextStep = "Connection slow ho sakta hai — ek baar Retry dabayein.";
@@ -1923,10 +2006,24 @@ async function generateAutonomousCompanionReply({
   const activeBuddy = getBuddyPresetInternal(buddySlug);
   const isHindiLang = activeBuddy.defaultLanguage !== "english";
   const qLower = question.toLowerCase().trim();
+  const inferredUserKeyProvider =
+    typeof inferProviderFromApiKeySw === "function"
+      ? inferProviderFromApiKeySw(userApiKey)
+      : (() => {
+          const t = typeof userApiKey === "string" ? userApiKey.trim() : "";
+          if (!t || t.startsWith("MY_") || t.includes("your-key")) return null;
+          if (t.startsWith("AIza")) return "gemini";
+          if (t.startsWith("gsk_")) return "groq";
+          if (t.startsWith("sk-or-")) return "openrouter";
+          if (t.startsWith("hf_")) return "huggingface";
+          if (t.startsWith("ghp_") || t.startsWith("github_pat_")) return "github";
+          if (t.startsWith("sk-")) return "openai";
+          return null;
+        })();
   const effectiveTargetProvider =
     preferredProvider && (preferredProvider !== "auto" || autoRouting === true)
       ? preferredProvider
-      : "gemini";
+      : inferredUserKeyProvider || "gemini";
   const baseProviderWarning = buildMissingProviderWarning(
     effectiveTargetProvider,
     isHindiLang,
@@ -1945,9 +2042,11 @@ async function generateAutonomousCompanionReply({
         (_m, key) => `${key}=[redacted]`,
       );
 
-  // 1. Direct Google Gemini API call ONLY when provider is Gemini (or explicit Auto-Routing enabled)
+  // 1. Direct Google Gemini API call ONLY when provider is Gemini (or explicit Auto-Routing enabled) AND key is compatible
+  const keyAllowsGeminiDirect = !inferredUserKeyProvider || inferredUserKeyProvider === "gemini";
   const canUseDirectGemini =
     Boolean(userApiKey) &&
+    keyAllowsGeminiDirect &&
     (effectiveTargetProvider === "gemini" || (effectiveTargetProvider === "auto" && autoRouting === true));
   let directProviderError = null;
   if (canUseDirectGemini) {
@@ -2114,6 +2213,7 @@ Return strictly valid JSON with keys:
           directProviderError = {
             kind: "auth",
             status: "auth_error",
+            httpStatus: geminiRes.status,
             provider: "gemini_direct",
             message: `Google Gemini API rejected your key (${geminiRes.status}): ${rawErrMsg}`,
           };
@@ -2369,6 +2469,19 @@ Return strictly valid JSON with keys:
       ? `${requestedProvName} abhi available nahi hai. Kripya server connection ya Settings → AI Model Hub check karein.`
       : `${requestedProvName} is currently unavailable. Please check your connection or API key in Settings → AI Model Hub.`);
 
+  const computedFriendlyError = mapFriendlyErrorSw({
+    status: effectiveFailure?.httpStatus || null,
+    code:
+      effectiveFailure?.kind === "auth" && effectiveFailure?.status === "auth_error"
+        ? "auth_error"
+        : effectiveLocalWarning?.status || effectiveFailure?.kind,
+    kind: effectiveFailure?.kind || effectiveLocalWarning?.status,
+    provider: requestedProvId,
+    model: preferredModel || null,
+    autoRouting: Boolean(autoRouting),
+    message: honestMsg,
+  });
+
   return {
     taskId: null,
     reply: {
@@ -2384,6 +2497,7 @@ Return strictly valid JSON with keys:
     guest: true,
     activeProvider: "error",
     aiFallbackUsed: false,
+    friendlyError: computedFriendlyError,
     providerWarning: effectiveLocalWarning,
     ...(effectiveFailure
       ? { providerFailure: effectiveFailure }
@@ -3413,6 +3527,8 @@ async function ask(
     let saw404 = false;
     let saw404Host = null;
     let fallback404 = null;
+    let saw403 = false;
+    let fallback403 = null;
     const candidateHosts = [
       apiBase,
       DEFAULT_BASE,
@@ -3429,6 +3545,8 @@ async function ask(
       saw404 = false;
       saw404Host = null;
       fallback404 = null;
+      saw403 = false;
+      fallback403 = null;
       lastNetErr = null;
 
       for (const host of candidateHosts) {
@@ -3452,6 +3570,8 @@ async function ask(
             } else if (tryRes.status === 404) {
               saw404 = true;
               saw404Host = saw404Host || host;
+            } else if (tryRes.status === 403 || tryRes.status === 401) {
+              saw403 = true;
             }
             if (host === apiBase) invalidateExtensionOriginCache();
             continue;
@@ -3462,6 +3582,18 @@ async function ask(
               saw404 = true;
               saw404Host = saw404Host || host;
               if (!fallback404) fallback404 = { res: tryRes, body: parsedJson, host };
+              if (host === apiBase) invalidateExtensionOriginCache();
+              continue;
+            }
+            if (
+              tryRes.status === 403 &&
+              !parsedJson?.reply &&
+              !parsedJson?.friendlyError &&
+              !parsedJson?.providerFailure &&
+              typeof parsedJson?.guest !== "boolean"
+            ) {
+              saw403 = true;
+              if (!fallback403) fallback403 = { res: tryRes, body: parsedJson, host };
               if (host === apiBase) invalidateExtensionOriginCache();
               continue;
             }
@@ -3476,6 +3608,9 @@ async function ask(
           if (tryRes.status === 404) {
             saw404 = true;
             saw404Host = saw404Host || host;
+            if (host === apiBase) invalidateExtensionOriginCache();
+          } else if (tryRes.status === 403) {
+            saw403 = true;
             if (host === apiBase) invalidateExtensionOriginCache();
           }
           res = tryRes;
@@ -3510,8 +3645,8 @@ async function ask(
       throw lastNetErr;
     }
 
-    // If direct fetch hit Cloud Run auth bridge, 404 HTML, or failed, proxy via open app tab or AI Studio frame
-    if (isHtmlAuthRedirect || !body || saw404) {
+    // If direct fetch hit Cloud Run auth bridge, 403/404 gateway block, or failed, proxy via open app tab or AI Studio frame
+    if (isHtmlAuthRedirect || !body || saw404 || saw403) {
       try {
         const proxyRes = await bridgeFetchViaOpenTab(
           "/api/public/extension/ask",
@@ -3526,11 +3661,18 @@ async function ask(
           res = { ok: proxyRes.ok, status: proxyRes.status };
           isHtmlAuthRedirect = false;
           saw404 = false;
+          saw403 = false;
           apiBase = proxyRes.origin;
         }
       } catch {
         // Continue to fallback
       }
+    }
+
+    if (!body && fallback403) {
+      res = fallback403.res;
+      body = fallback403.body;
+      apiBase = fallback403.host;
     }
 
     if (!body && fallback404) {
@@ -3542,6 +3684,7 @@ async function ask(
     const isServerStrictError = body?.activeProvider === "error";
     const canTryLocalDirectGemini =
       Boolean(userApiKey) &&
+      (!inferProviderFromApiKeySw(userApiKey) || inferProviderFromApiKeySw(userApiKey) === "gemini") &&
       (effectivePreferredProvider === "gemini" ||
         (effectivePreferredProvider === "auto" && isAutoRouting));
 

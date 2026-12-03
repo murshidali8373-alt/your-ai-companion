@@ -115,23 +115,63 @@ export function normalizeProviderError(error: unknown, provider?: string): AiErr
   const msg = error instanceof Error ? error.message : String(error);
   const lower = msg.toLowerCase();
 
-  // Authentication & Invalid Key Detection (Google GenAI API_KEY_INVALID, 401 Unauthorized, Forbidden)
+  const statusProp =
+    typeof error === "object" && error !== null
+      ? Number(
+          (error as { status?: unknown; code?: unknown }).status ??
+            (error as { code?: unknown }).code ??
+            0,
+        )
+      : 0;
+
+  // Authentication & Invalid Key / 403 Permission Detection (Google GenAI API_KEY_INVALID, 401 Unauthorized, 403 Forbidden/Referrer)
   if (
+    statusProp === 401 ||
+    statusProp === 403 ||
     lower.includes("api key not valid") ||
     lower.includes("api_key_invalid") ||
+    lower.includes("api_key_http_referrer_blocked") ||
+    lower.includes("service_disabled") ||
     lower.includes("unauthorized") ||
+    lower.includes("forbidden") ||
     lower.includes("invalid api key") ||
     lower.includes("permission_denied") ||
+    lower.includes("referer") ||
+    lower.includes("referrer") ||
     lower.includes("status 401") ||
-    lower.includes("code 401")
+    lower.includes("code 401") ||
+    lower.includes("status 403") ||
+    lower.includes("code 403") ||
+    lower.includes("http 403") ||
+    /\b403\b/.test(lower)
   ) {
+    const isReferrerOr403 =
+      statusProp === 403 ||
+      lower.includes("403") ||
+      lower.includes("permission_denied") ||
+      lower.includes("forbidden") ||
+      lower.includes("referer") ||
+      lower.includes("referrer") ||
+      lower.includes("service_disabled");
+    const isReferrerBlocked =
+      lower.includes("referer") ||
+      lower.includes("referrer") ||
+      lower.includes("api_key_http_referrer_blocked");
     return new AiError(
       "auth",
-      `${provider ? `Provider "${provider}"` : "The AI service"} authentication failed. Check your API key.`,
+      isReferrerBlocked
+        ? `${provider ? `Provider "${provider}"` : "The AI service"} rejected your API key (HTTP 403 — HTTP referrer restriction).`
+        : isReferrerOr403
+          ? `${provider ? `Provider "${provider}"` : "The AI service"} rejected your API key (HTTP 403 Permission Denied).`
+          : `${provider ? `Provider "${provider}"` : "The AI service"} authentication failed. Check your API key.`,
       {
         cause: error,
         provider,
-        resolution: "Provide a valid API key in Settings > AI Model Hub or server environment.",
+        resolution: isReferrerBlocked
+          ? "Remove website/HTTP-referrer restrictions on your API key in Google Cloud / AI Studio or save an unrestricted key in AI Models."
+          : isReferrerOr403
+            ? "Check that your API key is valid, has Generative Language API enabled, and has no conflicting restrictions in AI Models."
+            : "Provide a valid API key in Settings > AI Model Hub or server environment.",
       },
     );
   }

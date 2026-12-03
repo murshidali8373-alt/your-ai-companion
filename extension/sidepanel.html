@@ -2658,7 +2658,7 @@
           <div class="section-card-title">
             <span style="color: var(--accent-cyan)">🧠 Intelligent Model Routing</span>
             <span id="routingModeTag" style="font-size: 9px; color: var(--accent); font-weight: 700"
-              >AUTO ACTIVE</span
+              >STRICT MODE</span
             >
           </div>
           <p style="font-size: 10px; color: var(--text-muted); line-height: 1.4">
@@ -2732,6 +2732,112 @@
             "
           >
             Google Gemini is strictly selected by default. Auto-routing is OFF.
+          </div>
+
+          <div
+            style="
+              margin-top: 8px;
+              padding-top: 8px;
+              border-top: 1px solid var(--border);
+              display: flex;
+              flex-direction: column;
+              gap: 6px;
+            "
+          >
+            <label
+              for="modelHubApiKeyInput"
+              style="
+                font-size: 10px;
+                font-weight: 600;
+                color: var(--text-dim);
+                text-transform: uppercase;
+              "
+              >🔑 Provider API Key (Gemini / Groq / OpenAI / OpenRouter)</label
+            >
+            <div
+              id="modelHubApiKeySavedRow"
+              hidden
+              style="
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 6px;
+                padding: 5px 8px;
+                background: var(--bg-inset);
+                border: 1px solid var(--border);
+                border-radius: var(--radius-sm);
+              "
+            >
+              <span
+                id="modelHubApiKeyMaskedLabel"
+                style="font-size: 10px; color: var(--success-text); font-weight: 500"
+                >Saved locally (••••••••••••)</span
+              >
+              <div style="display: flex; gap: 4px">
+                <button
+                  id="modelHubUpdateApiKeyBtn"
+                  type="button"
+                  class="ghost"
+                  style="padding: 2px 7px; font-size: 10px; font-weight: 600"
+                >
+                  Update
+                </button>
+                <button
+                  id="modelHubClearApiKeyBtn"
+                  type="button"
+                  class="ghost"
+                  style="
+                    padding: 2px 7px;
+                    font-size: 10px;
+                    font-weight: 600;
+                    color: var(--destructive-text);
+                  "
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+            <div id="modelHubApiKeyInputWrap" style="display: flex; gap: 4px">
+              <input
+                id="modelHubApiKeyInput"
+                type="password"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Paste key (AIza..., gsk_..., sk-or-..., sk-...)"
+                style="
+                  flex: 1;
+                  padding: 5px 8px;
+                  font-size: 11px;
+                  background: var(--bg);
+                  border: 1px solid var(--border);
+                  border-radius: var(--radius-sm);
+                  color: var(--text);
+                "
+              />
+              <button
+                id="modelHubSaveApiKeyBtn"
+                type="button"
+                class="ghost"
+                style="padding: 4px 8px; font-size: 10px; font-weight: 600"
+              >
+                Save Key
+              </button>
+              <button
+                id="modelHubCancelUpdateApiKeyBtn"
+                type="button"
+                hidden
+                class="ghost"
+                style="padding: 4px 8px; font-size: 10px"
+              >
+                Cancel
+              </button>
+            </div>
+            <span
+              id="modelHubApiKeyFeedback"
+              role="status"
+              aria-live="polite"
+              style="font-size: 10px; color: var(--accent-cyan); display: none"
+            ></span>
           </div>
         </div>
 

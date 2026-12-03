@@ -240,9 +240,10 @@ export async function generate(input: {
   const allowModelFailover = input.allowModelFailover !== false;
   const call = input.call ?? callOnce;
   // Exclude providers with no server key (unless the caller supplied their own key for it).
-  const { isProviderConfigured } = await import("./provider-keys.server");
+  const { inferProviderFromApiKey, isProviderConfigured } = await import("./provider-keys.server");
+  const inferredKeyProv = inferProviderFromApiKey(input.userApiKey);
   const userKeyProvider = input.userApiKey
-    ? (input.userProvider ?? candidates[0]?.provider)
+    ? (inferredKeyProv ?? input.userProvider ?? candidates[0]?.provider)
     : undefined;
   const usable = (list: ModelEntry[]) =>
     input.call ? list : list.filter((m) => isProviderConfigured(m.provider, userKeyProvider));
@@ -261,7 +262,9 @@ export async function generate(input: {
       });
     }
     throw new AiError("auth", "No AI provider is configured on the server.", {
-      resolution: "Add GEMINI_API_KEY (or GOOGLE_API_KEY) in Project Settings → Secrets.",
+      provider: input.userProvider === "auto" ? "auto" : undefined,
+      resolution:
+        "Add any provider API key in AI Models (AI Model Hub) or GEMINI_API_KEY in Project Settings → Secrets.",
     });
   }
   const started = Date.now();
@@ -286,8 +289,10 @@ export async function generate(input: {
 
     attempts += 1;
     try {
-      const isTargetProvider = !primaryProvider || model.provider === primaryProvider;
-      const callOptions = isTargetProvider
+      const keyMatchesModelProvider = Boolean(
+        input.userApiKey && (!userKeyProvider || userKeyProvider === model.provider),
+      );
+      const callOptions = keyMatchesModelProvider
         ? {
             userApiKey: input.userApiKey,
             customBaseUrl: input.customBaseUrl,
