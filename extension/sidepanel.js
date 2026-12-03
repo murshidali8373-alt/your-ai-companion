@@ -50,7 +50,9 @@ async function getResolvedBackendBase() {
     }
   }
   const tryCandidates = async () => {
-    if (verifiedBackendBaseCache) return verifiedBackendBaseCache;
+    if (verifiedBackendBaseCache && (!base || base === verifiedBackendBaseCache)) {
+      return verifiedBackendBaseCache;
+    }
     const candidateOrigins = [];
     if (base) candidateOrigins.push(base);
     try {
@@ -97,6 +99,15 @@ async function getResolvedBackendBase() {
         chrome.storage.local.set({ lastBase: origin }).catch(() => {});
         return origin;
       }
+    }
+    if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
+      try {
+        const bgHealth = await chrome.runtime.sendMessage({ type: "GET_HEALTH" });
+        if (bgHealth?.backendReachable && typeof bgHealth.apiBase === "string") {
+          verifiedBackendBaseCache = bgHealth.apiBase;
+          return bgHealth.apiBase;
+        }
+      } catch {}
     }
     return base || DEFAULT_BASE;
   };
@@ -15869,13 +15880,29 @@ if ($("settingsSaveApiBaseBtn")) {
       try {
         const parsed = new URL(val);
         if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-          await chrome.storage.local.set({ lastBase: parsed.origin });
+          const stored = await chrome.storage.local.get("session");
+          const updates = {
+            lastBase: parsed.origin,
+            buddyApiBaseUrl: parsed.origin,
+          };
+          if (stored?.session && typeof stored.session === "object") {
+            updates.session = { ...stored.session, apiBase: parsed.origin };
+          }
+          await chrome.storage.local.set(updates);
+          verifiedBackendBaseCache = null;
+          chrome.runtime.sendMessage({ type: "INVALIDATE_API_BASE_CACHE" }).catch(() => {});
+          const healthy = await probeBuddyHealthOrigin(parsed.origin, 2000);
+          if (healthy) {
+            verifiedBackendBaseCache = parsed.origin;
+          }
           if ($("settingsHostFeedback")) {
-            $("settingsHostFeedback").textContent = `✓ Saved server: ${parsed.origin}`;
+            $("settingsHostFeedback").textContent = healthy
+              ? `✓ Saved & verified server: ${parsed.origin}`
+              : `✓ Saved server: ${parsed.origin} (not responding directly right now)`;
             $("settingsHostFeedback").style.display = "block";
             setTimeout(() => {
               if ($("settingsHostFeedback")) $("settingsHostFeedback").style.display = "none";
-            }, 2500);
+            }, 3000);
           }
           return;
         }
@@ -15902,6 +15929,9 @@ if ($("settingsDetectHostBtn")) {
       feedbackEl.style.display = "block";
     }
     try {
+      verifiedBackendBaseCache = null;
+      await chrome.runtime.sendMessage({ type: "INVALIDATE_API_BASE_CACHE" }).catch(() => {});
+
       const candidates = [];
       try {
         const allTabs = await chrome.tabs.query({});
@@ -15923,7 +15953,7 @@ if ($("settingsDetectHostBtn")) {
           }
         }
       } catch {}
-      candidates.push("http://localhost:3000", DEFAULT_BASE);
+      candidates.push("http://localhost:3000", "http://127.0.0.1:3000", DEFAULT_BASE);
       const uniqueCandidates = [...new Set(candidates)];
       let verifiedOrigin = null;
       for (const origin of uniqueCandidates) {
@@ -15933,9 +15963,24 @@ if ($("settingsDetectHostBtn")) {
           break;
         }
       }
+      if (!verifiedOrigin) {
+        const bgHealth = await chrome.runtime.sendMessage({ type: "GET_HEALTH" }).catch(() => null);
+        if (bgHealth?.backendReachable && typeof bgHealth.apiBase === "string") {
+          verifiedOrigin = bgHealth.apiBase;
+          verifiedBackendBaseCache = verifiedOrigin;
+        }
+      }
       if (verifiedOrigin) {
         if ($("settingsApiBaseInput")) $("settingsApiBaseInput").value = verifiedOrigin;
-        await chrome.storage.local.set({ lastBase: verifiedOrigin });
+        const stored = await chrome.storage.local.get("session");
+        const updates = {
+          lastBase: verifiedOrigin,
+          buddyApiBaseUrl: verifiedOrigin,
+        };
+        if (stored?.session && typeof stored.session === "object") {
+          updates.session = { ...stored.session, apiBase: verifiedOrigin };
+        }
+        await chrome.storage.local.set(updates);
         if (feedbackEl) {
           feedbackEl.textContent = `✓ Verified AI Buddy server: ${verifiedOrigin}`;
         }

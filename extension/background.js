@@ -191,24 +191,40 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
   }
 
   let lastErr = null;
+  let saw404 = false;
+  let saw404Host = null;
+  let fallback404 = null;
+  const serializedBody =
+    payload !== null && method !== "GET" && method !== "DELETE"
+      ? JSON.stringify(payload)
+      : undefined;
+
   for (const host of candidateHosts) {
     try {
       const res = await fetch(`${host}${path}${qs}`, {
         method,
         headers,
-        body:
-          payload !== null && method !== "GET" && method !== "DELETE"
-            ? JSON.stringify(payload)
-            : undefined,
+        body: serializedBody,
         credentials: "omit",
       });
       const ct = res.headers.get("content-type") || "";
       if (ct.includes("text/html")) {
+        if (res.status === 404) {
+          saw404 = true;
+          saw404Host = saw404Host || host;
+        }
         if (host === primaryBase) invalidateExtensionOriginCache();
         continue;
       }
       const data = await res.json().catch(() => null);
       if (data !== null) {
+        if (res.status === 404) {
+          saw404 = true;
+          saw404Host = saw404Host || host;
+          if (!fallback404) fallback404 = { res, data, host };
+          if (host === primaryBase) invalidateExtensionOriginCache();
+          continue;
+        }
         if (res.status >= 500 && host === primaryBase) {
           invalidateExtensionOriginCache();
         }
@@ -220,12 +236,51 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
           ...data,
         };
       }
+      if (res.status === 404) {
+        saw404 = true;
+        saw404Host = saw404Host || host;
+      }
       if (host === primaryBase) invalidateExtensionOriginCache();
     } catch (err) {
       lastErr = err;
       if (host === primaryBase) invalidateExtensionOriginCache();
     }
   }
+
+  const bridgeRes = await bridgeFetchViaOpenTab(
+    `${path}${qs}`,
+    method,
+    headers,
+    serializedBody,
+    "proxy_api",
+    primaryBase,
+  );
+  if (bridgeRes?.json && bridgeRes.status !== 404) {
+    return {
+      ok: Boolean(bridgeRes.ok && bridgeRes.json?.ok !== false),
+      status: bridgeRes.status,
+      apiBase: bridgeRes.origin,
+      ...bridgeRes.json,
+    };
+  }
+
+  if (fallback404) {
+    return {
+      ok: false,
+      status: 404,
+      apiBase: fallback404.host,
+      ...fallback404.data,
+    };
+  }
+
+  if (saw404) {
+    return {
+      ok: false,
+      status: 404,
+      message: formatHttp404BackendMessage(saw404Host || primaryBase),
+    };
+  }
+
   return {
     ok: false,
     message: lastErr instanceof Error ? lastErr.message : "Backend API unreachable.",
@@ -345,11 +400,13 @@ function sendPanelNotification(payload) {
   }
 }
 
-async function sendTabMessageToBridge(tabId, message, traceId) {
+async function sendTabMessageToBridge(tabId, message, traceId, frameId = 0) {
+  const targetFrameId = Number.isFinite(frameId) ? frameId : 0;
+  const sendOpts = targetFrameId === 0 ? { frameId: 0 } : { frameId: targetFrameId };
   const invokeSend = () =>
     new Promise((resolve) => {
       try {
-        chrome.tabs.sendMessage(tabId, message, { frameId: 0 }, (resp) => {
+        chrome.tabs.sendMessage(tabId, message, sendOpts, (resp) => {
           const lastErr = chrome.runtime?.lastError;
           if (lastErr) {
             resolve({ ok: false, lastError: lastErr.message || String(lastErr), resp: null });
@@ -367,7 +424,7 @@ async function sendTabMessageToBridge(tabId, message, traceId) {
     swLog("warn", "tabs.sendMessage:failed", {
       traceId,
       tabId,
-      frameId: 0,
+      frameId: targetFrameId,
       type: message?.type,
       error: attempt.lastError,
     });
@@ -377,15 +434,20 @@ async function sendTabMessageToBridge(tabId, message, traceId) {
     if (missingReceiver && chrome.scripting?.executeScript) {
       try {
         await chrome.scripting.executeScript({
-          target: { tabId, frameIds: [0] },
+          target: { tabId, frameIds: [targetFrameId] },
           files: ["bridge.js"],
         });
-        swLog("info", "tabs.sendMessage:bridge_reinjected", { traceId, tabId });
+        swLog("info", "tabs.sendMessage:bridge_reinjected", {
+          traceId,
+          tabId,
+          frameId: targetFrameId,
+        });
         attempt = await invokeSend();
         if (!attempt.ok) {
           swLog("warn", "tabs.sendMessage:retry_failed", {
             traceId,
             tabId,
+            frameId: targetFrameId,
             error: attempt.lastError,
           });
         }
@@ -393,6 +455,7 @@ async function sendTabMessageToBridge(tabId, message, traceId) {
         swLog("warn", "tabs.sendMessage:bridge_inject_failed", {
           traceId,
           tabId,
+          frameId: targetFrameId,
           error: String(injectErr?.message || injectErr),
         });
       }
@@ -401,6 +464,7 @@ async function sendTabMessageToBridge(tabId, message, traceId) {
     swLog("debug", "tabs.sendMessage:ack", {
       traceId,
       tabId,
+      frameId: targetFrameId,
       type: message?.type,
       respOk: Boolean(attempt.resp?.ok),
       status: attempt.resp?.status,
@@ -826,6 +890,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       .then((data) => safeReply({ ok: true, checkpoint: data.savedCheckpoint || null }))
       .catch((err) => safeReply({ ok: false, error: String(err?.message || err) }));
     return true;
+  }
+  if (msg.type === "INVALIDATE_API_BASE_CACHE") {
+    invalidateExtensionOriginCache();
+    safeReply({ ok: true });
+    return false;
   }
   if (msg.type === "GET_HEALTH") {
     getExtensionHealthReport().then(safeReply, (e) =>
@@ -2330,9 +2399,212 @@ Return strictly valid JSON with keys:
 
 const EXTENSION_ORIGIN_CACHE_TTL_MS = 60_000;
 let verifiedExtensionOriginCache = null;
+let verifiedBridgeTargetCache = null;
 
 function invalidateExtensionOriginCache() {
   verifiedExtensionOriginCache = null;
+  verifiedBridgeTargetCache = null;
+}
+
+function formatHttp404BackendMessage(baseUrl) {
+  const target = baseUrl || DEFAULT_BASE;
+  if (target === DEFAULT_BASE) {
+    return `Backend URL (${target}) returned HTTP 404 — the default Shared App URL is not published yet. Keep your running AI Buddy or AI Studio app tab open, set a live URL in Settings → Server URL, or add a Gemini API key in Settings → AI Model Hub.`;
+  }
+  return `Backend URL (${target}) returned HTTP 404 — no AI Buddy API was found at that URL. Check Settings → Server URL, click Auto while your AI Buddy app tab is open, or add a Gemini API key in Settings → AI Model Hub.`;
+}
+
+async function persistLiveResolvedOrigin(origin) {
+  if (!origin) return;
+  try {
+    const stored = await chrome.storage.local.get(["session"]);
+    const updates = { lastBase: origin };
+    if (
+      stored?.session &&
+      typeof stored.session === "object" &&
+      (stored.session.isGuest || stored.session.apiBase === DEFAULT_BASE)
+    ) {
+      updates.session = { ...stored.session, apiBase: origin };
+    }
+    await chrome.storage.local.set(updates);
+  } catch {}
+}
+
+async function findLiveBuddyBridgeTargets(preferredOrigin = null) {
+  const targets = [];
+  const aiStudioTabs = [];
+  try {
+    const allTabs = await chrome.tabs.query({});
+    for (const t of allTabs) {
+      if (!t?.id || !t.url || RESTRICTED.test(t.url)) continue;
+      try {
+        const u = new URL(t.url);
+        if (!u.protocol.startsWith("http")) continue;
+        if (u.hostname.includes("aistudio.google.com")) {
+          aiStudioTabs.push(t);
+          continue;
+        }
+        const isPreferred = Boolean(preferredOrigin && u.origin === preferredOrigin);
+        const hasBuddyTitle =
+          Boolean(t.title?.includes("AI Buddy")) || Boolean(t.title?.includes("your-ai-companion"));
+        const isCandidateHost =
+          u.hostname.includes("run.app") ||
+          u.hostname === "localhost" ||
+          u.hostname === "127.0.0.1" ||
+          u.port === "3000";
+        if (isPreferred || hasBuddyTitle || isCandidateHost) {
+          targets.push({
+            tabId: t.id,
+            frameId: 0,
+            origin: u.origin,
+            priority: hasBuddyTitle ? 0 : isPreferred ? 1 : 2,
+          });
+        }
+      } catch {}
+    }
+
+    if (aiStudioTabs.length > 0 && chrome.scripting?.executeScript) {
+      for (const t of aiStudioTabs) {
+        try {
+          const frameResults = await chrome.scripting.executeScript({
+            target: { tabId: t.id, allFrames: true },
+            func: () => ({
+              origin: window.location?.origin || "",
+              hostname: window.location?.hostname || "",
+              hasBridge: Boolean(window.__AI_BUDDY_EXTENSION__),
+              title: document.title || "",
+            }),
+          });
+          for (const fr of frameResults || []) {
+            const info = fr?.result;
+            if (!info || typeof info.origin !== "string" || !info.origin.startsWith("http")) {
+              continue;
+            }
+            if (info.hostname && info.hostname.includes("aistudio.google.com")) {
+              continue;
+            }
+            const isFrameCandidate =
+              info.hostname?.includes("run.app") ||
+              info.hostname === "localhost" ||
+              info.hostname === "127.0.0.1" ||
+              info.hasBridge ||
+              info.title?.includes("AI Buddy") ||
+              info.title?.includes("your-ai-companion");
+            if (isFrameCandidate) {
+              targets.push({
+                tabId: t.id,
+                frameId: Number.isFinite(fr.frameId) ? fr.frameId : 0,
+                origin: info.origin,
+                priority: info.title?.includes("AI Buddy") ? 0 : 1,
+              });
+            }
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+
+  targets.sort((a, b) => a.priority - b.priority);
+  const seen = new Set();
+  return targets.filter((item) => {
+    const key = `${item.tabId}:${item.frameId}:${item.origin}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function verifyBuddyBridgeTarget(target, traceId = "bridge_verify") {
+  if (!target?.tabId || !target?.origin) return false;
+  try {
+    const healthRes = await sendTabMessageToBridge(
+      target.tabId,
+      {
+        type: "AI_BUDDY_PAGE_FETCH",
+        url: `${target.origin}/api/public/extension/health`,
+        method: "GET",
+        headers: {},
+      },
+      `${traceId}:health`,
+      target.frameId,
+    );
+    return Boolean(
+      healthRes?.ok &&
+        healthRes.status !== 404 &&
+        healthRes.json &&
+        (healthRes.json.ok !== undefined || healthRes.json.checks),
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function bridgeFetchViaOpenTab(
+  path,
+  method = "GET",
+  headers = {},
+  body = undefined,
+  traceId = "bridge_fetch",
+  preferredOrigin = null,
+) {
+  const tryTarget = async (target, skipHealthCheck) => {
+    if (!skipHealthCheck && path !== "/api/public/extension/health") {
+      const healthy = await verifyBuddyBridgeTarget(target, traceId);
+      if (!healthy) return null;
+    }
+    const fetchRes = await sendTabMessageToBridge(
+      target.tabId,
+      {
+        type: "AI_BUDDY_PAGE_FETCH",
+        url: `${target.origin}${path}`,
+        method,
+        headers,
+        body,
+      },
+      traceId,
+      target.frameId,
+    );
+    if (!fetchRes || fetchRes.status === 404 || fetchRes.json === null || fetchRes.json === undefined) {
+      return null;
+    }
+    if (
+      path === "/api/public/extension/health" &&
+      (!fetchRes.ok || (fetchRes.json.ok === undefined && !fetchRes.json.checks))
+    ) {
+      return null;
+    }
+    verifiedBridgeTargetCache = {
+      tabId: target.tabId,
+      frameId: target.frameId,
+      origin: target.origin,
+      checkedAt: Date.now(),
+    };
+    verifiedExtensionOriginCache = { origin: target.origin, checkedAt: Date.now() };
+    await persistLiveResolvedOrigin(target.origin);
+    await captureGuestSessionFromResponse(null, fetchRes.json);
+    return {
+      ...fetchRes,
+      origin: target.origin,
+      tabId: target.tabId,
+      frameId: target.frameId,
+    };
+  };
+
+  if (
+    verifiedBridgeTargetCache &&
+    Date.now() - verifiedBridgeTargetCache.checkedAt < EXTENSION_ORIGIN_CACHE_TTL_MS
+  ) {
+    const cachedHit = await tryTarget(verifiedBridgeTargetCache, true);
+    if (cachedHit) return cachedHit;
+    verifiedBridgeTargetCache = null;
+  }
+
+  const targets = await findLiveBuddyBridgeTargets(preferredOrigin);
+  for (const target of targets) {
+    const res = await tryTarget(target, false);
+    if (res) return res;
+  }
+  return null;
 }
 
 async function isHealthyBuddyOrigin(origin, timeoutMs = 1800) {
@@ -2449,6 +2721,21 @@ async function resolveExtensionApiBase(session, lastBase, options = {}) {
       verifiedExtensionOriginCache = { origin, checkedAt: Date.now() };
       chrome.storage.local.set({ lastBase: origin }).catch(() => {});
       return origin;
+    }
+  }
+
+  const bridgeTargets = await findLiveBuddyBridgeTargets(normalizedExplicitOrigin);
+  for (const target of bridgeTargets) {
+    if (await verifyBuddyBridgeTarget(target, "resolve_base")) {
+      verifiedBridgeTargetCache = {
+        tabId: target.tabId,
+        frameId: target.frameId,
+        origin: target.origin,
+        checkedAt: Date.now(),
+      };
+      verifiedExtensionOriginCache = { origin: target.origin, checkedAt: Date.now() };
+      await persistLiveResolvedOrigin(target.origin);
+      return target.origin;
     }
   }
 
@@ -2752,31 +3039,17 @@ async function extractUploadedDocument(doc) {
     let data = ct.includes("application/json") ? await res.json().catch(() => null) : null;
     if (data) await captureGuestSessionFromResponse(res, data);
 
-    if (!data) {
-      const allTabs = await chrome.tabs.query({});
-      const buddyTab = allTabs.find(
-        (t) =>
-          t.url &&
-          !t.url.includes("aistudio.google.com") &&
-          (t.url.includes("run.app") || t.url.includes("localhost") || t.url.includes("127.0.0.1")),
+    if (!data || res.status === 404) {
+      const bridgeRes = await bridgeFetchViaOpenTab(
+        "/api/public/extension/extract-document",
+        "POST",
+        headers,
+        reqBody,
+        "extract_document_proxy",
+        apiBase,
       );
-      if (buddyTab?.id && buddyTab.url) {
-        const origin = new URL(buddyTab.url).origin;
-        const proxyRes = await sendTabMessageToBridge(
-          buddyTab.id,
-          {
-            type: "AI_BUDDY_PAGE_FETCH",
-            url: `${origin}/api/public/extension/extract-document`,
-            method: "POST",
-            headers,
-            body: reqBody,
-          },
-          "extract_document_proxy",
-        );
-        if (proxyRes?.ok && proxyRes.json) {
-          data = proxyRes.json;
-          await captureGuestSessionFromResponse(null, data);
-        }
+      if (bridgeRes?.json && bridgeRes.status !== 404) {
+        data = bridgeRes.json;
       }
     }
 
@@ -3137,6 +3410,9 @@ async function ask(
     let res = null;
     let body = null;
     let isHtmlAuthRedirect = false;
+    let saw404 = false;
+    let saw404Host = null;
+    let fallback404 = null;
     const candidateHosts = [
       apiBase,
       DEFAULT_BASE,
@@ -3150,6 +3426,9 @@ async function ask(
       res = null;
       body = null;
       isHtmlAuthRedirect = false;
+      saw404 = false;
+      saw404Host = null;
+      fallback404 = null;
       lastNetErr = null;
 
       for (const host of candidateHosts) {
@@ -3163,18 +3442,29 @@ async function ask(
           const contentType = tryRes.headers.get("content-type") || "";
           if (contentType.includes("text/html")) {
             const htmlText = await tryRes.text().catch(() => "");
+            res = tryRes;
             if (
               htmlText.includes("302 Found") ||
               htmlText.includes("__cookie_check") ||
               tryRes.redirected
             ) {
-              res = tryRes;
               isHtmlAuthRedirect = true;
-              continue;
+            } else if (tryRes.status === 404) {
+              saw404 = true;
+              saw404Host = saw404Host || host;
             }
+            if (host === apiBase) invalidateExtensionOriginCache();
+            continue;
           }
           const parsedJson = await tryRes.json().catch(() => null);
           if (parsedJson) {
+            if (tryRes.status === 404) {
+              saw404 = true;
+              saw404Host = saw404Host || host;
+              if (!fallback404) fallback404 = { res: tryRes, body: parsedJson, host };
+              if (host === apiBase) invalidateExtensionOriginCache();
+              continue;
+            }
             await captureGuestSessionFromResponse(tryRes, parsedJson);
             res = tryRes;
             body = parsedJson;
@@ -3182,6 +3472,11 @@ async function ask(
             apiBase = host;
             lastNetErr = null;
             break;
+          }
+          if (tryRes.status === 404) {
+            saw404 = true;
+            saw404Host = saw404Host || host;
+            if (host === apiBase) invalidateExtensionOriginCache();
           }
           res = tryRes;
         } catch (err) {
@@ -3215,54 +3510,33 @@ async function ask(
       throw lastNetErr;
     }
 
-    // If direct fetch hit Cloud Run auth bridge or failed, attempt transparent proxy via open web tab
-    if (isHtmlAuthRedirect || !body) {
+    // If direct fetch hit Cloud Run auth bridge, 404 HTML, or failed, proxy via open app tab or AI Studio frame
+    if (isHtmlAuthRedirect || !body || saw404) {
       try {
-        const allTabs = await chrome.tabs.query({});
-        const buddyTab = allTabs.find((t) => {
-          if (!t.url) return false;
-          try {
-            const u = new URL(t.url);
-            if (u.hostname.includes("aistudio.google.com")) {
-              return false;
-            }
-            return (
-              u.hostname.includes("run.app") ||
-              u.hostname === "localhost" ||
-              u.hostname === "127.0.0.1" ||
-              t.title?.includes("AI Buddy") ||
-              t.title?.includes("your-ai-companion")
-            );
-          } catch {
-            return false;
-          }
-        });
-
-        if (buddyTab?.id && buddyTab?.url) {
-          const tabOrigin = new URL(buddyTab.url).origin;
-          const proxyRes = await sendTabMessageToBridge(
-            buddyTab.id,
-            {
-              type: "AI_BUDDY_PAGE_FETCH",
-              url: `${tabOrigin}/api/public/extension/ask`,
-              method: "POST",
-              headers,
-              body: payload,
-            },
-            "ask_proxy",
-          );
-
-          if (proxyRes?.json && proxyRes.ok) {
-            await captureGuestSessionFromResponse(null, proxyRes.json);
-            body = proxyRes.json;
-            isHtmlAuthRedirect = false;
-            apiBase = tabOrigin;
-            chrome.storage.local.set({ lastBase: tabOrigin }).catch(() => {});
-          }
+        const proxyRes = await bridgeFetchViaOpenTab(
+          "/api/public/extension/ask",
+          "POST",
+          headers,
+          payload,
+          "ask_proxy",
+          apiBase,
+        );
+        if (proxyRes?.json && proxyRes.status !== 404 && (proxyRes.ok || proxyRes.json?.reply || proxyRes.json?.error || proxyRes.json?.providerFailure)) {
+          body = proxyRes.json;
+          res = { ok: proxyRes.ok, status: proxyRes.status };
+          isHtmlAuthRedirect = false;
+          saw404 = false;
+          apiBase = proxyRes.origin;
         }
       } catch {
         // Continue to fallback
       }
+    }
+
+    if (!body && fallback404) {
+      res = fallback404.res;
+      body = fallback404.body;
+      apiBase = fallback404.host;
     }
 
     const isServerStrictError = body?.activeProvider === "error";
@@ -3283,31 +3557,40 @@ async function ask(
           body?.error === "auth"));
 
     if (isHtmlAuthRedirect || (hasServerAiError && (!isServerStrictError || canTryLocalDirectGemini))) {
+      const is404Failure = Boolean((res && res.status === 404) || (saw404 && !body?.reply?.answer));
+      if (is404Failure) invalidateExtensionOriginCache();
       const serverFailureDetail =
         body?.providerFailure ||
-        (res && !res.ok
+        (is404Failure
           ? {
-              kind: body?.error || "server_error",
+              kind: "server_error",
               status: "server_error",
               provider: "backend",
-              message:
-                body?.providerFailure?.message ||
-                body?.message ||
-                (typeof body?.error === "string" &&
-                body.error !== "server_error" &&
-                body.error !== "auth"
-                  ? body.error
-                  : null) ||
-                `Backend HTTP ${res.status}`,
+              message: formatHttp404BackendMessage(saw404Host || apiBase),
             }
-          : isHtmlAuthRedirect
+          : res && !res.ok
             ? {
-                kind: "network",
-                status: "network_error",
+                kind: body?.error || "server_error",
+                status: "server_error",
                 provider: "backend",
-                message: "Backend host returned auth/HTML redirect instead of API JSON.",
+                message:
+                  body?.providerFailure?.message ||
+                  body?.message ||
+                  (typeof body?.error === "string" &&
+                  body.error !== "server_error" &&
+                  body.error !== "auth"
+                    ? body.error
+                    : null) ||
+                  `Backend HTTP ${res.status}`,
               }
-            : null);
+            : isHtmlAuthRedirect
+              ? {
+                  kind: "network",
+                  status: "network_error",
+                  provider: "backend",
+                  message: "Backend host returned auth/HTML redirect instead of API JSON.",
+                }
+              : null);
       const autonomousResult = await generateAutonomousCompanionReply({
         question,
         intent,
@@ -3350,6 +3633,8 @@ async function ask(
       );
     }
     if (res && !res.ok && !body.reply?.answer) {
+      const is404Failure = res.status === 404 || saw404;
+      const errMsg404 = is404Failure ? formatHttp404BackendMessage(saw404Host || apiBase) : null;
       const autonomousResult = await generateAutonomousCompanionReply({
         question,
         intent,
@@ -3369,7 +3654,7 @@ async function ask(
           kind: body?.error || "server_error",
           status: "server_error",
           provider: "backend",
-          message: body?.message || body?.error || `Server returned error (${res.status}).`,
+          message: errMsg404 || body?.message || body?.error || `Server returned error (${res.status}).`,
         },
       });
       if (autonomousResult) {
@@ -9379,7 +9664,7 @@ async function getExtensionHealthReport() {
       "selectedProvider",
       "autoRoutingEnabled",
     ]);
-  const apiBase = await resolveExtensionApiBase(session, lastBase);
+  let apiBase = await resolveExtensionApiBase(session, lastBase);
   const bearerToken =
     session && !session.isGuest ? session.accessToken || session.access_token || null : null;
   let authValid = Boolean(bearerToken);
@@ -9387,44 +9672,75 @@ async function getExtensionHealthReport() {
   let configuredProviders = {};
   let serverAiConfigured = false;
   let healthErr = null;
+  const headers = await buildExtensionAuthHeaders({}, session);
+
+  const applyHealthJson = (data) => {
+    if (!data || typeof data !== "object") return false;
+    backendReachable =
+      typeof data.backendReachable === "boolean"
+        ? data.backendReachable
+        : typeof data.checks?.backend?.ok === "boolean"
+          ? data.checks.backend.ok
+          : Boolean(data.ok);
+    configuredProviders = data.providers || data.configuredProviders || {};
+    const configuredList = Array.isArray(data.providers?.configuredProviders)
+      ? data.providers.configuredProviders
+      : [];
+    serverAiConfigured =
+      Boolean(data.aiConfigured) ||
+      Boolean(data.checks?.ai?.ok) ||
+      Boolean(data.providers?.geminiConfigured) ||
+      configuredList.length > 0 ||
+      Object.values(configuredProviders).some((p) => p === true || p?.configured === true);
+    if (bearerToken && typeof data.authValid === "boolean") {
+      authValid = data.authValid;
+    }
+    return backendReachable;
+  };
+
   try {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
-    const headers = await buildExtensionAuthHeaders({}, session);
     const res = await fetch(`${apiBase}/api/public/extension/health`, {
       method: "GET",
       headers,
       signal: ctrl.signal,
     }).finally(() => clearTimeout(timer));
-    if (res.ok) {
+    const ct = res.headers?.get?.("content-type") || "";
+    if (res.ok && !ct.includes("text/html")) {
       const data = await res.json().catch(() => null);
-      if (data && typeof data === "object") {
-        backendReachable =
-          typeof data.backendReachable === "boolean"
-            ? data.backendReachable
-            : typeof data.checks?.backend?.ok === "boolean"
-              ? data.checks.backend.ok
-              : Boolean(data.ok);
-        configuredProviders = data.providers || data.configuredProviders || {};
-        const configuredList = Array.isArray(data.providers?.configuredProviders)
-          ? data.providers.configuredProviders
-          : [];
-        serverAiConfigured =
-          Boolean(data.aiConfigured) ||
-          Boolean(data.checks?.ai?.ok) ||
-          Boolean(data.providers?.geminiConfigured) ||
-          configuredList.length > 0 ||
-          Object.values(configuredProviders).some((p) => p === true || p?.configured === true);
-        if (bearerToken && typeof data.authValid === "boolean") {
-          authValid = data.authValid;
-        }
+      if (!applyHealthJson(data)) {
+        healthErr = "Invalid health payload";
       }
     } else {
-      healthErr = `HTTP ${res.status}`;
+      invalidateExtensionOriginCache();
+      healthErr =
+        res.status === 404
+          ? "HTTP 404 (not published / invalid backend URL)"
+          : ct.includes("text/html")
+            ? "Auth/HTML redirect on direct fetch"
+            : `HTTP ${res.status}`;
     }
   } catch (err) {
+    invalidateExtensionOriginCache();
     healthErr = err instanceof Error ? err.message : String(err);
   }
+
+  if (!backendReachable) {
+    const bridgeRes = await bridgeFetchViaOpenTab(
+      "/api/public/extension/health",
+      "GET",
+      headers,
+      undefined,
+      "health_proxy",
+      apiBase,
+    );
+    if (bridgeRes?.ok && bridgeRes.json && applyHealthJson(bridgeRes.json)) {
+      apiBase = bridgeRes.origin;
+      healthErr = null;
+    }
+  }
+
   const hasDirectKey = Boolean(userApiKey && String(userApiKey).trim());
   const aiConfigured = serverAiConfigured || hasDirectKey;
   const aiOperational = (backendReachable && serverAiConfigured) || hasDirectKey;

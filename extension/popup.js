@@ -70,7 +70,7 @@ if ($("upgradeConnect")) {
 $("connect").onclick = async () => {
   const { lastBase, session } = await chrome.storage.local.get(["lastBase", "session"]);
   const targetBase = normalizeBaseUrl(session?.apiBase || lastBase);
-  const resolvedBase = targetBase || DEFAULT_BASE;
+  let resolvedBase = targetBase || DEFAULT_BASE;
   await chrome.storage.local.set({ lastBase: resolvedBase });
 
   try {
@@ -117,6 +117,13 @@ $("connect").onclick = async () => {
       }
       render();
       return;
+    }
+  } catch {}
+
+  try {
+    const h = await sendPopupRuntimeMessage({ type: "GET_HEALTH" }).catch(() => null);
+    if (h?.backendReachable && typeof h.apiBase === "string") {
+      resolvedBase = normalizeBaseUrl(h.apiBase);
     }
   } catch {}
 
