@@ -23,6 +23,7 @@ import {
   createDocxBuffer,
   createPdfBuffer,
   createXlsxBuffer,
+  cropPdfLabelBuffer,
   deleteWorkspaceArtifact,
   getWorkspaceArtifact,
   getWorkspaceArtifactMeta,
@@ -33,6 +34,7 @@ import {
   updateDocxBufferNonDestructively,
   updateXlsxBufferNonDestructively,
 } from "@/lib/engines/file-parsers.server";
+import { LABEL_PII_WARNING, validateExternalLabelAction } from "@/shared/label-crop";
 import { analyzeSpreadsheetData, detectMissingValuesReport, detectStatisticalOutliers } from "@/lib/engines/data-intelligence-engine";
 import {
   checkApiRateLimit,
@@ -92,6 +94,24 @@ const updateSchema = z.object({
     .optional(),
   docxReplacements: z.array(z.object({ find: z.string(), replace: z.string() })).optional(),
   docxAppendParagraphs: z.array(z.string()).optional(),
+});
+
+const cropLabelSchema = z.object({
+  action: z.literal("crop_label"),
+  artifactId: z.string().optional(),
+  filename: z.string().max(200).optional(),
+  base64Data: z.string().max(20_000_000).optional(),
+  preset: z.enum(["content_auto", "4x6_thermal", "a6", "custom"]).optional(),
+  customBox: z
+    .object({
+      x: z.number(),
+      y: z.number(),
+      width: z.number().positive(),
+      height: z.number().positive(),
+    })
+    .optional(),
+  externalUploadTarget: z.string().max(300).optional(),
+  externalUploadApproved: z.boolean().optional(),
 });
 
 function decodeBase64Payload(raw: string): Buffer {
@@ -526,6 +546,108 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
                 ...guestPayload,
               },
               400,
+              guestHeaders,
+            );
+          }
+
+          if (action === "crop_label") {
+            const req = cropLabelSchema.parse(rawBody);
+            if (req.externalUploadTarget) {
+              const extCheck = validateExternalLabelAction({
+                destination: req.externalUploadTarget,
+                hasExplicitUserApproval: req.externalUploadApproved === true,
+              });
+              if (!extCheck.allowed) {
+                span.finish("blocked", extCheck.reason || "External label upload blocked");
+                return extensionJsonResponse(
+                  request,
+                  {
+                    ok: false,
+                    requiresApproval: true,
+                    piiWarning: LABEL_PII_WARNING,
+                    message: extCheck.reason || LABEL_PII_WARNING,
+                    ...guestPayload,
+                  },
+                  403,
+                  guestHeaders,
+                );
+              }
+            }
+
+            let sourceBuffer: Buffer | null = null;
+            let sourceName = req.filename ? sanitizeContentDispositionFilename(req.filename) : "shipping_label.pdf";
+            let originalArtifactId: string | undefined;
+
+            if (req.artifactId) {
+              const sourceArt = getWorkspaceArtifact(req.artifactId, ownerId);
+              if (sourceArt) {
+                sourceBuffer = sourceArt.buffer;
+                sourceName = sourceArt.filename;
+                originalArtifactId = sourceArt.artifactId;
+              }
+            }
+            if (!sourceBuffer && req.base64Data) {
+              sourceBuffer = decodeBase64Payload(req.base64Data);
+            }
+            if (!sourceBuffer || sourceBuffer.byteLength === 0) {
+              span.finish("blocked", "Missing PDF label data for local crop");
+              return extensionJsonResponse(
+                request,
+                {
+                  ok: false,
+                  message: "Label PDF buffer not found for local crop.",
+                  ...guestPayload,
+                },
+                404,
+                guestHeaders,
+              );
+            }
+
+            const cropped = await cropPdfLabelBuffer({
+              sourceBuffer,
+              preset: req.preset ?? "content_auto",
+              customBox: req.customBox,
+            });
+            const croppedName = sourceName.replace(/\.pdf$/i, "_cropped.pdf");
+            const croppedArt = storeWorkspaceArtifact({
+              ownerId,
+              filename: croppedName.endsWith(".pdf") ? croppedName : `${croppedName}.pdf`,
+              mimeType: "application/pdf",
+              buffer: cropped.buffer,
+              keepBytes: !scope.isGuest,
+              summary: `Cropped label locally (${cropped.originalDimensions.width}x${cropped.originalDimensions.height}pt -> ${cropped.croppedDimensions.width}x${cropped.croppedDimensions.height}pt). Original preserved.`,
+              verified: true,
+              parsedPreview: {
+                extension: "pdf",
+                originalDimensions: cropped.originalDimensions,
+                croppedDimensions: cropped.croppedDimensions,
+                cropBox: cropped.cropBox,
+                originalArtifactId,
+                originalPreserved: true,
+                localOnly: true,
+              },
+            });
+
+            span.finish("ok", `Locally cropped PDF label ${croppedArt.filename}`);
+            return extensionJsonResponse(
+              request,
+              {
+                ok: true,
+                artifactId: croppedArt.artifactId,
+                croppedArtifactId: croppedArt.artifactId,
+                originalArtifactId,
+                originalPreserved: true,
+                filename: croppedArt.filename,
+                mimeType: "application/pdf",
+                originalDimensions: cropped.originalDimensions,
+                croppedDimensions: cropped.croppedDimensions,
+                cropBox: cropped.cropBox,
+                wasOversized: cropped.wasOversized,
+                croppedBase64: `data:application/pdf;base64,${cropped.buffer.toString("base64")}`,
+                piiWarning: LABEL_PII_WARNING,
+                ...guestPayload,
+              },
+              200,
               guestHeaders,
             );
           }

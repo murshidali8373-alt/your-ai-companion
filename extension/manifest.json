@@ -35,11 +35,5 @@
   ],
   "side_panel": {
     "default_path": "sidepanel.html"
-  },
-  "web_accessible_resources": [
-    {
-      "resources": ["assets/*", "icons/*", "models/*", "vendor/*"],
-      "matches": ["<all_urls>"]
-    }
-  ]
+  }
 }

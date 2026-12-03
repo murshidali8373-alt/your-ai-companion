@@ -17,14 +17,14 @@ if (!window.__AI_BUDDY_BRIDGE_BOUND__) {
   };
 
   const bridgeLog = (level, event, detail = {}) => {
+    if (level !== "error" && level !== "warn") return;
     try {
-      const logger = console[level] || console.info;
+      const logger = level === "error" ? console.error : console.warn;
       logger("[AI Buddy][Bridge]", {
         ts: new Date().toISOString(),
         event,
         frame: window.top === window ? "top" : "subframe",
-        path: window.location.pathname,
-        ...detail,
+        error: detail?.error ? String(detail.error).slice(0, 160) : undefined,
       });
     } catch {}
   };

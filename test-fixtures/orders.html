@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sample Seller Panel — Orders (With RTD Tab)</title>
+    <style>
+      body {
+        font-family: system-ui, -apple-system, sans-serif;
+        margin: 24px auto;
+        max-width: 960px;
+        padding: 0 16px;
+        color: #111827;
+        background: #f9fafb;
+      }
+      .header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        margin-bottom: 16px;
+      }
+      .tabs {
+        display: flex;
+        gap: 8px;
+        margin-bottom: 16px;
+        border-bottom: 1px solid #e5e7eb;
+        padding-bottom: 10px;
+      }
+      .tab-btn {
+        padding: 8px 14px;
+        border-radius: 6px;
+        border: 1px solid #d1d5db;
+        background: #ffffff;
+        cursor: pointer;
+        font-weight: 600;
+      }
+      .tab-btn.active {
+        background: #111827;
+        color: #ffffff;
+        border-color: #111827;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        overflow: hidden;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 12px 14px;
+        border-bottom: 1px solid #e5e7eb;
+      }
+      th {
+        background: #f3f4f6;
+        font-size: 13px;
+        text-transform: uppercase;
+        color: #4b5563;
+      }
+      .status-pill {
+        display: inline-block;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      .status-pending {
+        background: #fef3c7;
+        color: #92400e;
+      }
+      .status-accepted {
+        background: #d1fae5;
+        color: #065f46;
+      }
+      .accept-btn {
+        padding: 6px 14px;
+        border: none;
+        border-radius: 6px;
+        background: #2563eb;
+        color: #ffffff;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .accept-btn:disabled {
+        background: #9ca3af;
+        cursor: default;
+      }
+      .note {
+        margin-top: 14px;
+        font-size: 13px;
+        color: #4b5563;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <h1>Sample Seller Panel — Orders</h1>
+      <span id="summaryBadge">Showing 5 Pending</span>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" aria-selected="true" id="tabPending" class="tab-btn active">
+        Pending (5)
+      </button>
+      <button type="button" role="tab" aria-selected="false" id="tabRtd" class="tab-btn">
+        Ready to Ship (0)
+      </button>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Order ID</th>
+          <th>Product</th>
+          <th>Buyer Label</th>
+          <th>Status</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody id="ordersBody">
+        <tr data-order-id="ORD-1001" data-status="pending">
+          <td>ORD-1001</td>
+          <td>Cotton Kurta — Size M</td>
+          <td>Sample Buyer 1</td>
+          <td><span class="status-pill status-pending">Pending</span></td>
+          <td><button type="button" class="accept-btn">Accept</button></td>
+        </tr>
+        <tr data-order-id="ORD-1002" data-status="pending">
+          <td>ORD-1002</td>
+          <td>Steel Flask 1L</td>
+          <td>Sample Buyer 2</td>
+          <td><span class="status-pill status-pending">Pending</span></td>
+          <td><button type="button" class="accept-btn">Accept</button></td>
+        </tr>
+        <tr data-order-id="ORD-1003" data-status="pending">
+          <td>ORD-1003</td>
+          <td>Desk Lamp LED</td>
+          <td>Sample Buyer 3</td>
+          <td><span class="status-pill status-pending">Pending</span></td>
+          <td><button type="button" class="accept-btn">Accept</button></td>
+        </tr>
+        <tr data-order-id="ORD-1004" data-status="pending">
+          <td>ORD-1004</td>
+          <td>Notebook Set (Pack of 4)</td>
+          <td>Sample Buyer 4</td>
+          <td><span class="status-pill status-pending">Pending</span></td>
+          <td><button type="button" class="accept-btn">Accept</button></td>
+        </tr>
+        <tr data-order-id="ORD-1005" data-status="pending">
+          <td>ORD-1005</td>
+          <td>Canvas Tote Bag</td>
+          <td>Sample Buyer 5</td>
+          <td><span class="status-pill status-pending">Pending</span></td>
+          <td><button type="button" class="accept-btn">Accept</button></td>
+        </tr>
+      </tbody>
+    </table>
+
+    <p class="note">
+      Static local test fixture (synthetic sample data only). Click any "Accept" button to transition
+      that row to "Accepted".
+    </p>
+
+    <script>
+      (function () {
+        const pendingTab = document.getElementById("tabPending");
+        const rtdTab = document.getElementById("tabRtd");
+        const summaryBadge = document.getElementById("summaryBadge");
+        const rows = Array.from(document.querySelectorAll("#ordersBody tr"));
+
+        function refreshCounts() {
+          const pendingCount = rows.filter((r) => r.getAttribute("data-status") === "pending").length;
+          const acceptedCount = rows.filter((r) => r.getAttribute("data-status") === "accepted").length;
+          pendingTab.textContent = "Pending (" + pendingCount + ")";
+          rtdTab.textContent = "Ready to Ship (" + acceptedCount + ")";
+          summaryBadge.textContent =
+            "Pending: " + pendingCount + " | Accepted: " + acceptedCount;
+        }
+
+        document.querySelectorAll(".accept-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const row = btn.closest("tr");
+            if (!row || row.getAttribute("data-status") === "accepted") return;
+            row.setAttribute("data-status", "accepted");
+            const pill = row.querySelector(".status-pill");
+            if (pill) {
+              pill.textContent = "Accepted";
+              pill.className = "status-pill status-accepted";
+            }
+            btn.textContent = "Accepted";
+            btn.disabled = true;
+            refreshCounts();
+          });
+        });
+
+        pendingTab.addEventListener("click", () => {
+          pendingTab.classList.add("active");
+          pendingTab.setAttribute("aria-selected", "true");
+          rtdTab.classList.remove("active");
+          rtdTab.setAttribute("aria-selected", "false");
+        });
+        rtdTab.addEventListener("click", () => {
+          rtdTab.classList.add("active");
+          rtdTab.setAttribute("aria-selected", "true");
+          pendingTab.classList.remove("active");
+          pendingTab.setAttribute("aria-selected", "false");
+        });
+      })();
+    </script>
+  </body>
+</html>

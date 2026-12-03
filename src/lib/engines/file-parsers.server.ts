@@ -1204,6 +1204,74 @@ export async function createPdfBuffer(params: {
   return { buffer, verified, verificationPassed };
 }
 
+export async function cropPdfLabelBuffer(params: {
+  sourceBuffer: Buffer;
+  preset?: "content_auto" | "4x6_thermal" | "a6" | "custom";
+  customBox?: { x: number; y: number; width: number; height: number };
+}): Promise<{
+  buffer: Buffer;
+  pageCount: number;
+  originalDimensions: { width: number; height: number };
+  croppedDimensions: { width: number; height: number };
+  cropBox: { x: number; y: number; width: number; height: number };
+  wasOversized: boolean;
+}> {
+  const { computeCropBox, detectOversizedLabel } = await import("@/shared/label-crop");
+  const pdfDoc = await PDFDocument.load(params.sourceBuffer);
+  const pages = pdfDoc.getPages();
+  if (pages.length === 0) {
+    throw new Error("Source PDF has no pages to crop.");
+  }
+
+  const firstSize = pages[0]!.getSize();
+  const preset = params.preset ?? "content_auto";
+  const oversizeInfo = detectOversizedLabel({
+    pageWidthPt: firstSize.width,
+    pageHeightPt: firstSize.height,
+  });
+
+  let finalCrop = computeCropBox(firstSize.width, firstSize.height, preset, {
+    coordOrigin: "bottom-left",
+    customBox: params.customBox,
+  });
+
+  for (const page of pages) {
+    const { width: pw, height: ph } = page.getSize();
+    const box = computeCropBox(pw, ph, preset, {
+      coordOrigin: "bottom-left",
+      customBox: params.customBox,
+    });
+    finalCrop = box;
+    page.setCropBox(box.x, box.y, box.width, box.height);
+    page.setMediaBox(box.x, box.y, box.width, box.height);
+  }
+
+  const croppedBytes = await pdfDoc.save();
+  const outBuffer = Buffer.from(croppedBytes);
+
+  // Verify the saved PDF opens cleanly with updated cropBox dimensions
+  const checkDoc = await PDFDocument.load(outBuffer);
+  const checkSize = checkDoc.getPages()[0]?.getSize() ?? {
+    width: finalCrop.width,
+    height: finalCrop.height,
+  };
+
+  return {
+    buffer: outBuffer,
+    pageCount: checkDoc.getPageCount(),
+    originalDimensions: {
+      width: Math.round(firstSize.width * 100) / 100,
+      height: Math.round(firstSize.height * 100) / 100,
+    },
+    croppedDimensions: {
+      width: Math.round(checkSize.width * 100) / 100,
+      height: Math.round(checkSize.height * 100) / 100,
+    },
+    cropBox: finalCrop,
+    wasOversized: oversizeInfo.isOversized,
+  };
+}
+
 // ============================================================================
 // 4. UNIFIED FILE PARSER DISPATCHER (CSV / TSV / TXT / JSON / XLSX / DOCX / PDF)
 // ============================================================================

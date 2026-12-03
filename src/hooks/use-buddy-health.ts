@@ -112,16 +112,12 @@ export function useBuddyHealth(options: UseBuddyHealthOptions = {}) {
 
       logsRef.current = [...logsRef.current, entry];
 
-      // Console logging with distinct styling for diagnostics
+      // Only log actionable warnings and errors cleanly without verbose console.log noise
       const prefix = `[AI-BUDDY-HEALTH][${category.toUpperCase()}][${level.toUpperCase()}]`;
       if (level === "error") {
-        console.error(prefix, message, details ?? "");
+        console.error(prefix, message);
       } else if (level === "warn") {
-        console.warn(prefix, message, details ?? "");
-      } else if (level === "success") {
-        console.log(`%c${prefix} ${message}`, "color: #10b981; font-weight: bold;", details ?? "");
-      } else {
-        console.log(prefix, message, details ?? "");
+        console.warn(prefix, message);
       }
 
       return entry;

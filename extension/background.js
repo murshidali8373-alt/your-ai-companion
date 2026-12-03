@@ -2,8 +2,7 @@
 const RESTRICTED =
   /^(chrome|edge|about|chrome-extension|devtools|view-source):|chromewebstore\.google\.com|chrome\.google\.com\/webstore/;
 
-const DEFAULT_HOST = "https://ais-dev-5t53lwemhepi2nbkqb2reo-152127168827.asia-east1.run.app";
-const FALLBACK_PRE_HOST = "https://ais-pre-5t53lwemhepi2nbkqb2reo-152127168827.asia-east1.run.app";
+const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
 const MAX_CONVERSATION_TURNS = 3;
 let conversationBuffer = [];
 
@@ -49,21 +48,30 @@ function summarizeMessagePayload(msg) {
 }
 
 function swLog(level, stage, detail = {}) {
+  const safeDetail = {};
+  for (const [k, v] of Object.entries(detail || {})) {
+    if (/^(?:pageText|visibleText|html|apiKey|userApiKey|accessToken|refreshToken|token|key|secret|password|otp|cvv|value)$/i.test(k)) {
+      continue;
+    }
+    safeDetail[k] = typeof v === "string" ? redactSensitiveForSw(v).slice(0, 160) : v;
+  }
   const entry = {
     ts: new Date().toISOString(),
     source: "SW",
     level,
     stage,
-    ...detail,
+    ...safeDetail,
   };
   commLogBuffer.push(entry);
   if (commLogBuffer.length > MAX_COMM_LOGS) {
     commLogBuffer.shift();
   }
-  try {
-    const logger = console[level] || console.info;
-    logger("[AI Buddy][SW]", entry);
-  } catch {}
+  if (level === "error" || level === "warn") {
+    try {
+      const logger = level === "error" ? console.error : console.warn;
+      logger("[AI Buddy][SW]", stage, safeDetail.error || safeDetail.status || "");
+    } catch {}
+  }
 }
 
 // --- SELF-HEALING RUNTIME MONITOR & ERROR REPORTER ---
@@ -159,8 +167,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
   const primaryBase = await resolveExtensionApiBase(session, lastBase);
   const candidateHosts = [
     primaryBase,
-    DEFAULT_HOST,
-    FALLBACK_PRE_HOST,
+    DEFAULT_BASE,
     "http://127.0.0.1:3000",
     "http://localhost:3000",
   ].filter((h, idx, arr) => Boolean(h) && arr.indexOf(h) === idx);
@@ -1005,6 +1012,47 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     safeReply({ ok: true, sessionContext: swSelfHealState.activeTaskSessionContext });
     return false;
   }
+  if (msg.type === "COLLECT_BULK_ACTION_ITEMS") {
+    collectBulkActionItemsOnPage(msg.actionLabel, msg.limit).then(safeReply, (e) =>
+      safeReply({ ok: false, message: String(e?.message || e), items: [] }),
+    );
+    return true;
+  }
+  if (msg.type === "VERIFY_BULK_ITEM") {
+    verifyBulkItemOnPage(msg.item).then(safeReply, (e) =>
+      safeReply({ verified: false, reason: String(e?.message || e) }),
+    );
+    return true;
+  }
+  if (msg.type === "FETCH_LOCAL_DATA_URL") {
+    (async () => {
+      try {
+        const res = await fetch(msg.url);
+        if (!res.ok) {
+          safeReply({ ok: false, message: `HTTP ${res.status}` });
+          return;
+        }
+        const blob = await res.blob();
+        const buf = await blob.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 8192) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        }
+        const b64 = btoa(bin);
+        const mime = blob.type || "application/octet-stream";
+        safeReply({
+          ok: true,
+          mimeType: mime,
+          base64Data: `data:${mime};base64,${b64}`,
+          sizeBytes: bytes.length,
+        });
+      } catch (e) {
+        safeReply({ ok: false, message: String(e?.message || e) });
+      }
+    })();
+    return true;
+  }
   swLog("warn", "onMessage:unhandled_type", { traceId, type: msg.type });
   return false;
 });
@@ -1657,8 +1705,8 @@ function mapFriendlyErrorSw(input = {}) {
     codeLower === "unknown_provider" ||
     /not configured|missing_api|api[_ ]?key.*missing|add .*_api_key|selected ai provider.*not configured/i.test(msgLower)
   ) {
-    const nextStep = "Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein.";
-    return { code: "provider_not_configured", userMessage: `${providerLabel} abhi configured nahi hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    const nextStep = "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein).";
+    return { code: "provider_not_configured", userMessage: `${providerLabel} abhi configured nahi hai — ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
   }
   if (status === 429 || codeLower === "rate_limit" || codeLower === "rate_limited" || /rate\s*limit|too many requests|429|quota/i.test(msgLower)) {
     let retryAfter = typeof input.retryAfterSeconds === "number" && input.retryAfterSeconds > 0 ? Math.ceil(input.retryAfterSeconds) : null;
@@ -2391,8 +2439,7 @@ async function resolveExtensionApiBase(session, lastBase, options = {}) {
     }
   } catch {}
   candidateOrigins.push(
-    DEFAULT_HOST,
-    FALLBACK_PRE_HOST,
+    DEFAULT_BASE,
     "http://127.0.0.1:3000",
     "http://localhost:3000",
   );
@@ -2405,7 +2452,7 @@ async function resolveExtensionApiBase(session, lastBase, options = {}) {
     }
   }
 
-  return normalizedExplicitOrigin || DEFAULT_HOST;
+  return normalizedExplicitOrigin || DEFAULT_BASE;
 }
 
 function parseDelimitedTextExt(rawText, forcedDelimiter) {
@@ -2686,6 +2733,10 @@ async function extractUploadedDocument(doc) {
     preferredProvider: effectiveProvider,
     preferredModel: effectiveModel,
     autoRouting: isAutoRouting,
+    isShippingLabel: doc.isShippingLabel === true ? true : undefined,
+    llmApproved: doc.llmApproved === true ? true : undefined,
+    imageWidth: typeof doc.imageWidth === "number" ? doc.imageWidth : undefined,
+    imageHeight: typeof doc.imageHeight === "number" ? doc.imageHeight : undefined,
   });
 
   // 1. Try server endpoint (or proxy via active web tab)
@@ -3088,8 +3139,7 @@ async function ask(
     let isHtmlAuthRedirect = false;
     const candidateHosts = [
       apiBase,
-      DEFAULT_HOST,
-      FALLBACK_PRE_HOST,
+      DEFAULT_BASE,
       "http://127.0.0.1:3000",
       "http://localhost:3000",
     ].filter((h, idx, arr) => Boolean(h) && arr.indexOf(h) === idx);
@@ -3420,7 +3470,7 @@ async function ask(
       message: err instanceof Error ? err.message : String(err || "Network error"),
       provider: effectivePreferredProvider || "gemini",
       model: preferredModel || null,
-      details: `Could not reach AI Buddy service at ${apiBase || DEFAULT_HOST}`,
+      details: `Could not reach AI Buddy service at ${apiBase || DEFAULT_BASE}`,
     });
     return {
       error: friendly.code === "timeout" ? "timeout" : "network",
@@ -5727,6 +5777,156 @@ async function findContentOnPage(query, options = {}) {
   return result;
 }
 
+async function collectBulkActionItemsOnPage(actionLabel, maxLimit = 50) {
+  const tab = await activeTab();
+  if (!tab?.id || !tab.url || RESTRICTED.test(tab.url)) {
+    return { ok: false, message: "Cannot inspect items on this browser page.", items: [] };
+  }
+  const collectFn = (wantedLabel, cap) => {
+    const normalize = (t) => String(t || "").replace(/\s+/g, " ").trim();
+    const q = normalize(wantedLabel).toLowerCase();
+    const cssPath = (el) => {
+      if (el.id) {
+        try {
+          if (document.querySelectorAll(`#${CSS.escape(el.id)}`).length === 1) {
+            return `#${CSS.escape(el.id)}`;
+          }
+        } catch {}
+      }
+      const parts = [];
+      let cur = el;
+      while (cur && cur.nodeType === 1 && parts.length < 6) {
+        let p = cur.tagName.toLowerCase();
+        const parent = cur.parentElement;
+        if (parent) {
+          const same = [...parent.children].filter((c) => c.tagName === cur.tagName);
+          if (same.length > 1) p += `:nth-of-type(${same.indexOf(cur) + 1})`;
+        }
+        parts.unshift(p);
+        cur = parent;
+      }
+      return parts.join(" > ");
+    };
+    const isVisible = (el) => {
+      const r = el.getBoundingClientRect();
+      const s = window.getComputedStyle(el);
+      return (r.width > 0 || r.height > 0) && s.display !== "none" && s.visibility !== "hidden";
+    };
+    const bodyText = normalize(document.body?.innerText || "").toLowerCase();
+    const hasOtpCaptchaLogin =
+      Boolean(document.querySelector('input[type="password"], [id*="captcha" i], [class*="captcha" i], iframe[src*="recaptcha" i]')) ||
+      /\b(?:enter\s+otp|verify\s+otp|one[\s_-]?time\s+password|i\s+am\s+not\s+a\s+robot)\b/i.test(bodyText);
+
+    const btns = [...document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]')].filter(
+      (b) => isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true",
+    );
+    const items = [];
+    const seenRowSel = new Set();
+    for (const btn of btns) {
+      if (items.length >= cap) break;
+      const btnText = normalize(btn.innerText || btn.value || btn.getAttribute("aria-label") || "");
+      const lower = btnText.toLowerCase();
+      if (!lower || !q) continue;
+      if (!(lower === q || lower.startsWith(q + " ") || lower.includes(q))) continue;
+      const row = btn.closest('tr, [role="row"], .order-row, .order-card, .card, li, article') || btn.parentElement;
+      const rowSelector = row ? cssPath(row) : "";
+      if (rowSelector && seenRowSel.has(rowSelector)) continue;
+      if (rowSelector) seenRowSel.add(rowSelector);
+      const rowText = normalize(row?.innerText || "").slice(0, 140);
+      const itemLabel = rowText && rowText.length <= 70 ? rowText : `${btnText} (#${items.length + 1})`;
+      items.push({
+        index: items.length + 1,
+        label: itemLabel,
+        buttonLabel: btnText,
+        selector: cssPath(btn),
+        rowSelector: rowSelector || undefined,
+        beforeRowText: rowText,
+      });
+    }
+    return {
+      ok: true,
+      hasOtpCaptchaLogin,
+      items,
+    };
+  };
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: collectFn,
+      args: [String(actionLabel || "accept"), Math.min(50, Math.max(1, Number(maxLimit) || 50))],
+    });
+    return res?.[0]?.result || { ok: false, items: [] };
+  } catch (e) {
+    return { ok: false, message: String(e?.message || e), items: [] };
+  }
+}
+
+async function verifyBulkItemOnPage(item) {
+  const tab = await activeTab();
+  if (!tab?.id || !tab.url || RESTRICTED.test(tab.url)) {
+    return { verified: false, reason: "Active page unavailable during verification" };
+  }
+  await new Promise((r) => setTimeout(r, 350));
+  const verifyFn = (it) => {
+    const normalize = (t) => String(t || "").replace(/\s+/g, " ").trim();
+    const bodyText = normalize(document.body?.innerText || "").toLowerCase();
+    const hasOtpCaptchaLogin =
+      Boolean(document.querySelector('input[type="password"], [id*="captcha" i], [class*="captcha" i], iframe[src*="recaptcha" i]')) ||
+      /\b(?:enter\s+otp|verify\s+otp|one[\s_-]?time\s+password|i\s+am\s+not\s+a\s+robot)\b/i.test(bodyText);
+    if (hasOtpCaptchaLogin) {
+      return {
+        verified: false,
+        otpOrCaptchaDetected: true,
+        reason: "OTP / CAPTCHA / login prompt detected on page",
+      };
+    }
+
+    const errBanner = document.querySelector('[role="alert"].error, .alert-danger, .toast-error, .error-banner');
+    const errTxt = errBanner ? normalize(errBanner.innerText || "") : "";
+    if (errTxt && /fail|error|unable|invalid|rejected/i.test(errTxt)) {
+      return { verified: false, failed: true, reason: errTxt.slice(0, 120) };
+    }
+
+    const btnEl = it?.selector ? document.querySelector(it.selector) : null;
+    const rowEl = it?.rowSelector ? document.querySelector(it.rowSelector) : null;
+
+    if (!btnEl && !rowEl) {
+      return { verified: true, reason: "Row removed from pending list after action" };
+    }
+    if (!btnEl && rowEl) {
+      return { verified: true, reason: "Action button removed after completion" };
+    }
+    if (rowEl && it?.beforeRowText) {
+      const afterRowText = normalize(rowEl.innerText || "").slice(0, 140);
+      if (afterRowText !== it.beforeRowText) {
+        return { verified: true, reason: "Row status/text updated cleanly" };
+      }
+    }
+    if (btnEl) {
+      const afterBtnText = normalize(btnEl.innerText || btnEl.value || "").toLowerCase();
+      if (
+        btnEl.disabled ||
+        btnEl.getAttribute("aria-disabled") === "true" ||
+        /\b(?:accepted|approved|completed|done|submitted|dispatched|confirmed)\b/i.test(afterBtnText)
+      ) {
+        return { verified: true, reason: "Button disabled/updated to completed state" };
+      }
+    }
+    return { verified: false, reason: "row status/badge change confirm nahi ho paaya" };
+  };
+
+  try {
+    const res = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: verifyFn,
+      args: [item || {}],
+    });
+    return res?.[0]?.result || { verified: false, reason: "verification script returned empty result" };
+  } catch (e) {
+    return { verified: false, reason: String(e?.message || e) };
+  }
+}
+
 async function executeAction(action, selector, value, options = {}) {
   const tab = await activeTab();
   if (!tab?.id || !tab.url || RESTRICTED.test(tab.url)) {
@@ -6530,24 +6730,41 @@ async function executeAction(action, selector, value, options = {}) {
           if (!nested) uniqueCandidates.push(c);
         }
 
+        const CONSEQUENTIAL_CLICK_RE =
+          /\b(?:send|submit|publish|pay|delete|purchase|buy|checkout|remove\s+account|place\s*order|confirm\s*order|confirm\s*payment|file\s*return)\b|bhej\s*do|bhejo/i;
+
         if (uniqueCandidates.length > 0) {
           if (typeof opts?.candidateIndex === "number" && opts.candidateIndex >= 1) {
             el = uniqueCandidates[opts.candidateIndex - 1]?.el || null;
           } else {
             const topScore = uniqueCandidates[0].score;
+            const secondScore = uniqueCandidates[1]?.score ?? 0;
+            const topText = uniqueCandidates[0].normText || "";
+            const isConseqTarget =
+              act === "click_submit" ||
+              act === "click_delete" ||
+              act === "submit" ||
+              Boolean(opts?.isConsequential) ||
+              CONSEQUENTIAL_CLICK_RE.test(`${cleanTarget} ${topText}`);
             const tied = uniqueCandidates.filter(
               (c, i) =>
                 i === 0 ||
                 c.score === topScore ||
                 (c.score >= topScore - 2 && c.normText === uniqueCandidates[0].normText),
             );
-            const isLowConfidenceClick = topScore < 48 && uniqueCandidates.length > 1;
+            const hasLowConfidenceScore = topScore < 65;
+            const hasNarrowScoreLead = uniqueCandidates.length > 1 && topScore - secondScore < 15;
+            const isLowConfidenceClick =
+              (topScore < 48 && uniqueCandidates.length > 1) ||
+              (isConseqTarget && (hasLowConfidenceScore || hasNarrowScoreLead));
             if (tied.length > 1 || isLowConfidenceClick) {
               const shownPool = (tied.length > 1 ? tied : uniqueCandidates).slice(0, 3);
               return {
                 ok: false,
                 ambiguous: true,
                 lowConfidence: isLowConfidenceClick,
+                requiresConfirmation: isConseqTarget,
+                isConsequential: isConseqTarget,
                 action: "click",
                 target: val || opts?.text || cleanTarget,
                 candidates: shownPool.map((c, idx) => ({
@@ -6559,7 +6776,9 @@ async function executeAction(action, selector, value, options = {}) {
                   tag: c.el.tagName.toLowerCase(),
                   selector: getUniqueSelector(c.el),
                 })),
-                message: `Found ${shownPool.length} matching controls for "${val || opts?.text}". Please choose which one to click.`,
+                message: isConseqTarget
+                  ? `Uncertain or multiple matching consequential controls for "${val || opts?.text}". Confirmation required before clicking.`
+                  : `Found ${shownPool.length} matching controls for "${val || opts?.text}". Please choose which one to click.`,
               };
             }
             el = uniqueCandidates[0].el;
@@ -6578,20 +6797,73 @@ async function executeAction(action, selector, value, options = {}) {
               return t && (t === term || (t.includes(term) && t.length < 50));
             });
             if (matchedLeaf) {
-              el =
+              const candidateEl =
                 matchedLeaf.closest?.(
                   'button, a, [role="button"], [role="tab"], [role="link"], [role="menuitem"], summary, label',
                 ) || matchedLeaf;
+              const leafLabel = normalize(
+                candidateEl.innerText || candidateEl.textContent || "",
+              ).slice(0, 60);
+              if (
+                CONSEQUENTIAL_CLICK_RE.test(`${cleanTarget} ${leafLabel}`) &&
+                !opts?.userApproved
+              ) {
+                return {
+                  ok: false,
+                  ambiguous: true,
+                  lowConfidence: true,
+                  requiresConfirmation: true,
+                  isConsequential: true,
+                  action: "click",
+                  target: val || opts?.text || cleanTarget,
+                  candidates: [
+                    {
+                      index: 1,
+                      text: leafLabel,
+                      context: getContextLabel(candidateEl) || null,
+                      tag: candidateEl.tagName.toLowerCase(),
+                      selector: getUniqueSelector(candidateEl),
+                    },
+                  ],
+                  message: `Low-confidence match "${leafLabel}" looks consequential. Please confirm before clicking.`,
+                };
+              }
+              el = candidateEl;
               break;
             }
           }
         }
 
-        // Form submit fallback
+        // Form submit fallback — require explicit confirmation unless user already approved
         if (!el && (act === "click_submit" || act === "submit" || cleanTarget.includes("submit"))) {
-          el = queryAllDeep(
+          const fallbackSubmit = queryAllDeep(
             'button[type="submit"], input[type="submit"], form button:not([type="button"])',
           ).find(isVisible);
+          if (fallbackSubmit && !opts?.userApproved) {
+            const subLabel = normalize(
+              fallbackSubmit.innerText || fallbackSubmit.value || "Submit",
+            ).slice(0, 60);
+            return {
+              ok: false,
+              ambiguous: true,
+              lowConfidence: true,
+              requiresConfirmation: true,
+              isConsequential: true,
+              action: "click",
+              target: subLabel,
+              candidates: [
+                {
+                  index: 1,
+                  text: subLabel,
+                  context: getContextLabel(fallbackSubmit) || null,
+                  tag: fallbackSubmit.tagName.toLowerCase(),
+                  selector: getUniqueSelector(fallbackSubmit),
+                },
+              ],
+              message: `Submit target was resolved via fallback ("${subLabel}"). Please confirm before submitting.`,
+            };
+          }
+          el = fallbackSubmit;
         }
       }
 
@@ -8437,11 +8709,26 @@ async function extractPageData(selector, extractType = "order_id", query, option
         };
       }
 
+      const detectHasNextPage = () => {
+        const nextBtn =
+          document.querySelector(
+            'a[rel="next"], button[aria-label*="next" i], .pagination .next',
+          ) ||
+          queryAllDeep('a, button, [role="button"], [role="link"]').find((c) => {
+            const label = normalize(c.innerText || c.getAttribute?.("aria-label") || "");
+            return /^(?:next|agla|next\s+page)\b/i.test(label);
+          });
+        if (!nextBtn) return false;
+        return !(nextBtn.disabled || nextBtn.getAttribute?.("aria-disabled") === "true");
+      };
+
       return {
         ok: true,
         count: finalList.length,
         type: "order_id",
         extracted: finalList,
+        hasNextPage: detectHasNextPage(),
+        pageUrl: location.href,
         summary: `Extracted ${finalList.length} ${pendingOnly.length > 0 ? "pending " : ""}order IDs from page.`,
       };
     }
@@ -8455,11 +8742,24 @@ async function extractPageData(selector, extractType = "order_id", query, option
       }
     });
 
+    const nextCtrl =
+      document.querySelector('a[rel="next"], button[aria-label*="next" i], .pagination .next') ||
+      queryAllDeep('a, button, [role="button"], [role="link"]').find((c) =>
+        /^(?:next|agla|next\s+page)\b/i.test(
+          normalize(c.innerText || c.getAttribute?.("aria-label") || ""),
+        ),
+      );
+    const hasNext = Boolean(
+      nextCtrl && !(nextCtrl.disabled || nextCtrl.getAttribute?.("aria-disabled") === "true"),
+    );
+
     return {
       ok: extracted.length > 0,
       count: extracted.length,
       type: "list",
       extracted,
+      hasNextPage: hasNext,
+      pageUrl: location.href,
       summary:
         extracted.length > 0
           ? `Extracted ${extracted.length} items from page.`
@@ -9312,6 +9612,8 @@ async function executePlanStepInTab(step, options = {}) {
       verified: extractRes.ok,
       result: extractRes.summary || "Data extracted successfully.",
       extractedData: extractRes.extracted,
+      hasNextPage: Boolean(extractRes.hasNextPage),
+      pageUrl: extractRes.pageUrl || null,
     };
   }
 
@@ -9515,10 +9817,36 @@ async function executePlanStepInTab(step, options = {}) {
 
   let actRes = await executeAction(step.action, sanitizedSelector, step.value, execOpts);
 
-  // Closed-loop recoverable retry: if target not found on first try and alternateTargets/text exists, settle DOM and retry once
+  // Safety rule 1(b): never re-run fill/send/type/consequential steps, and never retry browser steps on transient/rate-limit/ambiguous errors
+  const isSideEffectStep =
+    /^(?:fill_field|fill_from_document|type|select|check|uncheck|click_submit|click_delete|purchase|send_message|submit)$/i.test(
+      String(step.action || ""),
+    ) ||
+    Boolean(step.isConsequential) ||
+    Boolean(options?.isConsequential) ||
+    /\b(?:send|submit|publish|pay|delete|purchase)\b/i.test(
+      `${step.title || ""} ${step.textTarget || ""}`,
+    );
+  const isTransientOrAmbiguous =
+    Boolean(
+      actRes?.transientError ||
+        actRes?.rateLimited ||
+        actRes?.ambiguous ||
+        actRes?.lowConfidence ||
+        actRes?.requiresConfirmation,
+    ) ||
+    /timeout|timed?\s*out|network|429|5\d{2}|rate\s*limit/i.test(String(actRes?.message || ""));
+  const isNotFoundFailure =
+    Boolean(actRes?.notFound) ||
+    /not found|could not find|no matching/i.test(String(actRes?.message || ""));
+
   if (
     !actRes?.ok &&
     !actRes?.stale &&
+    String(step.action || "") === "click" &&
+    !isSideEffectStep &&
+    !isTransientOrAmbiguous &&
+    isNotFoundFailure &&
     Array.isArray(step.alternateTargets) &&
     step.alternateTargets.length > 0
   ) {
@@ -9551,6 +9879,10 @@ async function executePlanStepInTab(step, options = {}) {
     result: actRes?.message || `Executed ${step.action}`,
     extractedData: actRes?.extractedData,
     undoRecord: actRes?.undoRecord,
+    ambiguous: Boolean(actRes?.ambiguous),
+    lowConfidence: Boolean(actRes?.lowConfidence),
+    requiresConfirmation: Boolean(actRes?.requiresConfirmation),
+    candidates: actRes?.candidates,
     error: actRes?.ok ? undefined : actRes?.message,
   };
 }

@@ -1,6 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const DEFAULT_BASE = "https://ais-dev-5t53lwemhepi2nbkqb2reo-152127168827.asia-east1.run.app";
-const FALLBACK_PRE_BASE = "https://ais-pre-5t53lwemhepi2nbkqb2reo-152127168827.asia-east1.run.app";
+const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
 const RESTRICTED =
   /^(chrome|edge|about|chrome-extension|devtools|view-source):|chromewebstore\.google\.com|chrome\.google\.com\/webstore/;
 
@@ -89,7 +88,6 @@ async function getResolvedBackendBase() {
     } catch {}
     candidateOrigins.push(
       DEFAULT_BASE,
-      FALLBACK_PRE_BASE,
       "http://127.0.0.1:3000",
       "http://localhost:3000",
     );
@@ -192,25 +190,39 @@ function summarizeSidepanelPayload(payload) {
   return summary;
 }
 
+function redactSensitiveSpText(raw) {
+  return String(raw || "")
+    .replace(/\bBearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, "[REDACTED_KEY]")
+    .replace(/\bsk-(?:proj-|or-v1-)?[0-9A-Za-z_-]{16,}\b/g, "[REDACTED_KEY]");
+}
+
 function spLog(level, stage, detail = {}) {
+  const safeDetail = {};
+  for (const [k, v] of Object.entries(detail || {})) {
+    if (/^(?:pageText|visibleText|html|apiKey|userApiKey|accessToken|refreshToken|token|key|secret|password|otp|cvv|value)$/i.test(k)) {
+      continue;
+    }
+    safeDetail[k] = typeof v === "string" ? redactSensitiveSpText(v).slice(0, 140) : v;
+  }
   const entry = {
     ts: new Date().toISOString(),
     source: "SidePanel",
     level,
     stage,
-    ...detail,
+    ...safeDetail,
   };
   spCommLogBuffer.push(entry);
   if (spCommLogBuffer.length > MAX_SP_COMM_LOGS) {
     spCommLogBuffer.shift();
   }
-  try {
-    const logger = console[level] || console.info;
-    logger("[AI Buddy][SidePanel]", entry);
-  } catch {}
+  if (level === "error" || level === "warn") {
+    try {
+      const logger = level === "error" ? console.error : console.warn;
+      logger("[AI Buddy][SidePanel]", stage, safeDetail.error || safeDetail.status || "");
+    } catch {}
+  }
 }
-
-window.__aiBuddyGetCommLogs = () => spCommLogBuffer.slice();
 
 async function sendRuntimeMessage(payload, opts = {}) {
   const traceId = `sp_${Date.now().toString(36)}_${++spTraceSeq}`;
@@ -599,6 +611,836 @@ let lastDetectedPageContext = null;
 let lastPageSnapshot = null;
 let pendingUniversalDraft = null;
 let crossSiteTransferSource = null;
+
+// ============================================================================
+// SILENT PAGE MODEL, GROUNDED Q&A, SEQUENTIAL BULK & LOCAL LABEL CROP
+// ============================================================================
+
+let silentPageModel = null;
+let cachedSitePlaybooks = null;
+let pendingBulkBatch = null;
+let bulkSequencePaused = false;
+let bulkSequenceStopped = false;
+let activeLabelCropCandidate = null;
+let lastCropDismissedKey = "";
+
+const CLIENT_LABEL_PII_WARNING =
+  "Warning: Shipping label par customer ka naam, address aur phone number (personal data) hota hai. External upload ya AI ko bhejne se pehle explicit approval zaroori hai.";
+
+const FALLBACK_SITE_PLAYBOOKS = [
+  {
+    id: "meesho_orders_v1",
+    name: "Meesho Supplier Orders Flow",
+    source: "user-provided, unverified",
+    domainPatterns: ["^supplier\\.meesho\\.com$"],
+    contextTypes: ["seller_listing_panel"],
+    steps: [
+      {
+        id: "open_pending",
+        label: "Pending Orders tab khol kar list check karo",
+        buttonLabels: ["Pending", "Pending Orders"],
+        optional: false,
+      },
+      {
+        id: "accept_orders",
+        label: "Pending orders select karke Accept button click karo",
+        buttonLabels: ["Accept", "Accept Orders", "Accept Selected"],
+        optional: false,
+      },
+      {
+        id: "rtd_optional",
+        label: "Ready to Ship / RTD button dabao",
+        buttonLabels: ["Ready to Ship", "RTD"],
+        optional: true,
+        skipMessage: "yahan iski zaroorat nahi dikh rahi",
+      },
+      {
+        id: "download_label",
+        label: "Shipping label ya manifest download karo",
+        buttonLabels: ["Label", "Download Label", "Print Label", "Manifest"],
+        optional: true,
+        skipMessage: "yahan iski zaroorat nahi dikh rahi",
+      },
+    ],
+  },
+  {
+    id: "universal_queue_workflow_v1",
+    name: "Universal Portal Queue & Form Flow",
+    source: "built-in-generic",
+    domainPatterns: [".*"],
+    contextTypes: ["seller_listing_panel", "generic_form", "government_tax_portal", "unknown"],
+    steps: [
+      {
+        id: "open_queue_tab",
+        label: "Pending / Queue tab kholo",
+        buttonLabels: ["Pending", "Open", "Queue", "Review", "Active"],
+        optional: true,
+        skipMessage: "yahan iski zaroorat nahi dikh rahi",
+      },
+      {
+        id: "primary_action",
+        label: "Primary action button run karo (approval ke baad)",
+        buttonLabels: ["Accept", "Approve", "Process", "Submit", "Dispatch", "Save"],
+        optional: true,
+        skipMessage: "yahan iski zaroorat nahi dikh rahi",
+      },
+      {
+        id: "export_or_download",
+        label: "Document / label / receipt download karo",
+        buttonLabels: ["Download", "Export", "Label", "Print", "Receipt"],
+        optional: true,
+        skipMessage: "yahan iski zaroorat nahi dikh rahi",
+      },
+    ],
+  },
+];
+
+async function loadSitePlaybooksClient() {
+  if (Array.isArray(cachedSitePlaybooks)) return cachedSitePlaybooks;
+  try {
+    const url = chrome.runtime?.getURL ? chrome.runtime.getURL("site-playbooks.json") : "./site-playbooks.json";
+    const resp = await fetch(url);
+    if (resp.ok) {
+      const json = await resp.json();
+      if (Array.isArray(json?.playbooks) && json.playbooks.length > 0) {
+        cachedSitePlaybooks = json.playbooks;
+        return cachedSitePlaybooks;
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  cachedSitePlaybooks = FALLBACK_SITE_PLAYBOOKS;
+  return cachedSitePlaybooks;
+}
+
+function buildSilentPageModelClient(snapshot) {
+  if (!snapshot) return null;
+  const norm = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+  const statusTabs = Array.isArray(snapshot.statusTabs) ? [...snapshot.statusTabs] : [];
+  const seenTab = new Set(statusTabs.map((t) => `${String(t.label || "").toLowerCase()}|${t.count}`));
+  for (const ctrl of snapshot.controls || []) {
+    const raw = norm(ctrl.name);
+    if (!raw || raw.length > 75) continue;
+    const m =
+      raw.match(/^([a-zA-Z][a-zA-Z0-9\s\-/&]{1,40}?)\s*[\(\[]\s*(\d{1,6})\s*[\)\]]$/) ||
+      raw.match(/^([a-zA-Z][a-zA-Z0-9\s\-/&]{2,35}?)\s*(?::\s*|\s+)(\d{1,6})$/);
+    if (m && !/\b(?:page|step|20\d\d)\b/i.test(m[1])) {
+      const key = `${m[1].trim().toLowerCase()}|${Number(m[2])}`;
+      if (!seenTab.has(key)) {
+        seenTab.add(key);
+        statusTabs.push({
+          label: m[1].trim(),
+          rawText: raw,
+          count: Number(m[2]),
+          selector: ctrl.selector,
+          ref: ctrl.ref,
+        });
+      }
+    }
+  }
+  const fileElements = Array.isArray(snapshot.fileElements) ? snapshot.fileElements : [];
+  const oversizedLabels = fileElements.filter((f) => f.isShippingLabel && f.isOversized);
+  return {
+    url: norm(snapshot.url),
+    title: norm(snapshot.title),
+    controls: (snapshot.controls || []).map((c) => ({
+      ref: c.ref,
+      role: c.role,
+      name: norm(c.name),
+      selector: c.selector,
+      disabled: c.disabled,
+    })),
+    tables: (snapshot.tables || []).map((t, idx) => ({
+      index: idx,
+      headers: t.headers || [],
+      rowCount: Array.isArray(t.rows) ? t.rows.length : 0,
+    })),
+    statusTabs,
+    fileElements,
+    oversizedLabels,
+    statusCounts: { ...(snapshot.statusCounts || {}) },
+    capturedAt: snapshot.capturedAt || new Date().toISOString(),
+  };
+}
+
+function updateSilentPageModelClient(snapshot) {
+  if (!snapshot) return null;
+  lastPageSnapshot = snapshot;
+  silentPageModel = buildSilentPageModelClient(snapshot);
+  // Silently surface oversized shipping label crop offer when detected (no chat spam)
+  const oversized = silentPageModel?.oversizedLabels?.[0];
+  if (oversized) {
+    const key = `${oversized.name}|${oversized.naturalWidth || oversized.width}x${oversized.naturalHeight || oversized.height}`;
+    if (key !== lastCropDismissedKey) {
+      offerLocalLabelCrop({
+        sourceType: oversized.kind === "pdf" ? "page_pdf" : "page_image",
+        fileName: oversized.name || "shipping_label",
+        selector: oversized.selector,
+        srcOrHref: oversized.srcOrHref,
+        width: oversized.naturalWidth || oversized.width,
+        height: oversized.naturalHeight || oversized.height,
+        reason: oversized.oversizeReason || "Shipping label canvas page se bada dikh raha hai.",
+      });
+    }
+  }
+  return silentPageModel;
+}
+
+function computeDeterministicCountClient(question, snapshot) {
+  const q = String(question || "").replace(/\s+/g, " ").trim();
+  const lower = q.toLowerCase();
+  const model = buildSilentPageModelClient(snapshot);
+  if (!model) {
+    return {
+      confirmed: false,
+      count: null,
+      status: "unknown",
+      answer: "unknown — abhi active page snapshot readable nahi hai.",
+    };
+  }
+  const statusKws = [
+    "pending qc",
+    "qc pending",
+    "under review",
+    "ready to ship",
+    "in progress",
+    "pending",
+    "approved",
+    "accepted",
+    "rejected",
+    "completed",
+    "paused",
+    "active",
+    "draft",
+    "failed",
+    "cancelled",
+    "shipped",
+    "processing",
+    "open",
+    "closed",
+    "live",
+  ];
+  const entityKws = [
+    "orders",
+    "order",
+    "tickets",
+    "ticket",
+    "invoices",
+    "invoice",
+    "listings",
+    "listing",
+    "items",
+    "item",
+    "rows",
+    "row",
+    "entries",
+    "entry",
+    "records",
+    "record",
+    "tasks",
+    "task",
+    "requests",
+    "request",
+  ];
+  const matchedStatus = statusKws.find((k) => lower.includes(k));
+  const matchedEntity = entityKws.find((k) => lower.includes(k));
+  const noun = matchedStatus || matchedEntity || "items";
+
+  const countTabs = model.statusTabs.filter((t) => typeof t.count === "number");
+  if (countTabs.length > 0) {
+    let hit = matchedStatus
+      ? countTabs.find((t) => t.label.toLowerCase().includes(matchedStatus))
+      : undefined;
+    if (!hit && matchedEntity) {
+      const singular = matchedEntity.replace(/s$/, "");
+      hit = countTabs.find(
+        (t) =>
+          t.label.toLowerCase().includes(singular) ||
+          t.label.toLowerCase().includes("pending") ||
+          t.label.toLowerCase().includes("all") ||
+          t.label.toLowerCase().includes("total"),
+      );
+    }
+    if (!hit && countTabs.length === 1) hit = countTabs[0];
+    if (hit && hit.count !== null) {
+      const pagNote =
+        snapshot?.pagination?.hasNextPage && snapshot.pagination.pageIndicatorText
+          ? ` (Pagination: ${snapshot.pagination.pageIndicatorText})`
+          : "";
+      return {
+        confirmed: true,
+        count: hit.count,
+        status: "confirmed",
+        sourceLabel: hit.rawText,
+        answer: `Page par '${hit.rawText}' dikh raha hai — total ${hit.count} ${hit.label.toLowerCase()} hain.${pagNote}`,
+      };
+    }
+  }
+
+  if (matchedStatus && Object.keys(model.statusCounts).length > 0) {
+    const badgeHit = Object.entries(model.statusCounts).find(([k]) =>
+      k.toLowerCase().includes(matchedStatus),
+    );
+    if (badgeHit) {
+      const src = `${badgeHit[0]} (${badgeHit[1]})`;
+      return {
+        confirmed: true,
+        count: badgeHit[1],
+        status: "confirmed",
+        sourceLabel: src,
+        answer: `Page par '${src}' badges dikh rahe hain — total ${badgeHit[1]} ${badgeHit[0]} hain.`,
+      };
+    }
+  }
+
+  const pagText = String(snapshot?.pagination?.pageIndicatorText || "").trim();
+  const ofMatch = pagText.match(/\bof\s+(\d+)\b/i);
+  if (ofMatch && !matchedStatus) {
+    return {
+      confirmed: true,
+      count: Number(ofMatch[1]),
+      status: "confirmed",
+      sourceLabel: pagText,
+      answer: `Page par '${pagText}' dikh raha hai — total ${ofMatch[1]} ${noun} hain.`,
+    };
+  }
+
+  const nonEmptyTables = (snapshot?.tables || []).filter((t) => Array.isArray(t.rows) && t.rows.length > 0);
+  if (nonEmptyTables.length > 0) {
+    const tbl = nonEmptyTables[0];
+    if (matchedStatus) {
+      const matchingRows = tbl.rows.filter((r) =>
+        r.some((c) => String(c || "").toLowerCase().includes(matchedStatus)),
+      );
+      if (matchingRows.length > 0) {
+        return {
+          confirmed: true,
+          count: matchingRows.length,
+          status: "confirmed",
+          sourceLabel: `table rows (${matchingRows.length})`,
+          answer: `Visible table mein '${matchedStatus}' status wale ${matchingRows.length} rows dikh rahe hain (source: table rows).`,
+        };
+      }
+      return {
+        confirmed: false,
+        count: null,
+        status: "unknown",
+        answer: `unknown — is page par '${matchedStatus}' ka confirmed count nahi dikh raha.`,
+      };
+    }
+    return {
+      confirmed: true,
+      count: tbl.rows.length,
+      status: "confirmed",
+      sourceLabel: `${tbl.rows.length} visible table row(s)`,
+      answer: `Page ki table mein abhi ${tbl.rows.length} ${noun} rows dikh rahe hain (source: table rows).`,
+    };
+  }
+
+  return {
+    confirmed: false,
+    count: null,
+    status: "unknown",
+    answer: `unknown — is page par ${noun} ka exact count DOM mein confirm nahi ho paaya.`,
+  };
+}
+
+async function buildGroundedHowToClient(snapshot) {
+  if (!snapshot) return null;
+  const playbooks = await loadSitePlaybooksClient();
+  let host = "";
+  try {
+    host = new URL(snapshot.url || "").hostname.toLowerCase();
+  } catch {}
+  const ctxType = lastDetectedPageContext?.effectiveType || null;
+  let playbook =
+    playbooks.find((pb) =>
+      (pb.domainPatterns || []).some((p) => {
+        if (p === ".*") return false;
+        try {
+          return host && new RegExp(p, "i").test(host);
+        } catch {
+          return false;
+        }
+      }),
+    ) ||
+    playbooks.find((pb) => ctxType && (pb.contextTypes || []).includes(ctxType)) ||
+    playbooks[0];
+
+  const pool = [...(snapshot.controls || []), ...(snapshot.forms || [])];
+  const steps = [];
+  const skippedNotes = [];
+  const usedNames = new Set();
+
+  if (playbook) {
+    for (const step of playbook.steps || []) {
+      let matchedCtrl = null;
+      for (const wanted of step.buttonLabels || []) {
+        const wl = wanted.toLowerCase();
+        matchedCtrl = pool.find((el) => {
+          const n = String(el.name || el.placeholder || "").trim().toLowerCase();
+          return n === wl || n.startsWith(wl + " ") || n.startsWith(wl + "(") || n.includes(wl);
+        });
+        if (matchedCtrl) break;
+      }
+      if (matchedCtrl) {
+        const label = String(matchedCtrl.name || step.buttonLabels?.[0] || step.label).trim();
+        usedNames.add(label);
+        steps.push(`"${label}" par click/use karein (${step.label}).`);
+      } else if (step.optional) {
+        skippedNotes.push(
+          `${step.buttonLabels?.[0] || step.label} page par nahi mila — ${step.skipMessage || "yahan iski zaroorat nahi dikh rahi"}.`,
+        );
+      }
+    }
+  }
+
+  if (steps.length < 2) {
+    for (const c of pool) {
+      if (steps.length >= 5) break;
+      const n = String(c.name || c.placeholder || "").trim();
+      if (!n || c.disabled || usedNames.has(n)) continue;
+      usedNames.add(n);
+      if (c.role === "textbox" || c.role === "textarea" || c.role === "select") {
+        steps.push(`"${n}" field fill/select karein.`);
+      } else {
+        steps.push(`"${n}" button/tab par click karein.`);
+      }
+    }
+  }
+
+  if (steps.length === 0) return null;
+  const numbered = steps.slice(0, 5).map((s, i) => `${i + 1}. ${s}`);
+  if (skippedNotes.length > 0) {
+    numbered.push("", `Note: ${skippedNotes.join(" ")}`);
+  }
+  return {
+    steps: steps.slice(0, 5),
+    skippedNotes,
+    playbookUsed: playbook ? { id: playbook.id, source: playbook.source } : null,
+    answer: numbered.join("\n"),
+  };
+}
+
+function hideBulkApprovalCard() {
+  if ($("bulkApprovalCard")) $("bulkApprovalCard").hidden = true;
+}
+
+function hideLabelCropCard() {
+  if ($("labelCropCard")) $("labelCropCard").hidden = true;
+}
+
+function offerLocalLabelCrop(candidate) {
+  activeLabelCropCandidate = candidate;
+  const card = $("labelCropCard");
+  if (!card) return;
+  if ($("labelCropInfo")) {
+    $("labelCropInfo").textContent = candidate.reason
+      ? `${candidate.fileName || "Label"}: ${candidate.reason} Isko local crop karke preview dikhaun? (Original safe rahega)`
+      : `"${candidate.fileName || "Label"}" ko local crop karke preview dikhaun?`;
+  }
+  if ($("labelCropPiiWarning")) {
+    $("labelCropPiiWarning").textContent = CLIENT_LABEL_PII_WARNING;
+  }
+  if ($("labelCropPreviewWrap")) $("labelCropPreviewWrap").hidden = true;
+  if ($("labelCropPreviewImg")) $("labelCropPreviewImg").hidden = true;
+  if ($("labelCropDownloadLink")) $("labelCropDownloadLink").hidden = true;
+  card.hidden = false;
+}
+
+async function runLocalLabelCrop(requestedPreset) {
+  const active = getActiveBuddy();
+  const isHindi = active.defaultLanguage !== "english";
+  const cand = activeLabelCropCandidate;
+  if (!cand) {
+    const noneMsg = isHindi
+      ? "Abhi koi oversized shipping label ya PDF select nahi hai. Pehle label PDF/image upload karein ya label page kholein."
+      : "No shipping label image or PDF is currently detected. Upload a label or open a page containing a label.";
+    appendHistory("buddy", noneMsg);
+    return true;
+  }
+
+  const preset = requestedPreset || $("labelCropPreset")?.value || "content_auto";
+  setRigEmotion("working", "Cropping…");
+  $("statusText").textContent = "Cropping shipping label locally (original preserved)…";
+
+  // 1. PDF path -> local server pdf-lib crop_label endpoint (no LLM, no external upload)
+  if (cand.sourceType === "pdf" || cand.sourceType === "page_pdf" || /\.pdf$/i.test(cand.fileName || "")) {
+    let base64Data = cand.base64Data;
+    if (!base64Data && cand.srcOrHref && /^https?:\/\//i.test(cand.srcOrHref)) {
+      const fetched = await sendRuntimeMessage({ type: "FETCH_LOCAL_DATA_URL", url: cand.srcOrHref });
+      if (fetched?.ok && fetched.base64Data) base64Data = fetched.base64Data;
+    }
+    const wsRes = await sendRuntimeMessage({
+      type: "WORKSPACE_API",
+      action: "crop_label",
+      payload: {
+        artifactId: cand.artifactId || undefined,
+        filename: cand.fileName || "shipping_label.pdf",
+        base64Data: base64Data || undefined,
+        preset,
+      },
+    });
+    if (wsRes?.ok) {
+      setRigEmotion("success", "Cropped!");
+      if ($("labelCropPreviewWrap")) $("labelCropPreviewWrap").hidden = false;
+      if ($("labelCropPreviewImg")) $("labelCropPreviewImg").hidden = true;
+      if ($("labelCropResultNote")) {
+        $("labelCropResultNote").textContent =
+          `Cropped copy ready: ${wsRes.croppedDimensions?.width}x${wsRes.croppedDimensions?.height}pt (Original ${wsRes.originalDimensions?.width}x${wsRes.originalDimensions?.height}pt intact).`;
+      }
+      if ($("labelCropDownloadLink") && wsRes.croppedBase64) {
+        $("labelCropDownloadLink").href = wsRes.croppedBase64;
+        $("labelCropDownloadLink").download = wsRes.filename || "shipping_label_cropped.pdf";
+        $("labelCropDownloadLink").hidden = false;
+      }
+      const msg = isHindi
+        ? `✂️ "${cand.fileName}" ko locally crop kar diya (${wsRes.croppedDimensions?.width}x${wsRes.croppedDimensions?.height}pt). Original PDF surakshit rakha hai — cropped copy "${wsRes.filename}" save/download ke liye ready hai. External upload nahi kiya gaya.`
+        : `✂️ Locally cropped "${cand.fileName}" (${wsRes.croppedDimensions?.width}x${wsRes.croppedDimensions?.height}pt). Original preserved intact; cropped copy "${wsRes.filename}" is ready.`;
+      appendHistory("buddy", msg);
+      $("statusText").textContent = "Cropped PDF copy saved (original preserved).";
+      loadWorkspaceArtifacts().catch(() => {});
+      return true;
+    }
+    setRigEmotion("error", "Crop Failed");
+    appendHistory("buddy", `⚠️ PDF crop failed: ${wsRes?.message || "Could not load PDF data locally."}`);
+    return true;
+  }
+
+  // 2. Image path -> 100% browser-local HTML5 <canvas> bounding-box whitespace trim
+  let imgDataUrl = cand.base64Data;
+  if (!imgDataUrl && cand.srcOrHref) {
+    const fetched = await sendRuntimeMessage({ type: "FETCH_LOCAL_DATA_URL", url: cand.srcOrHref });
+    if (fetched?.ok && fetched.base64Data) imgDataUrl = fetched.base64Data;
+  }
+  if (!imgDataUrl) {
+    setRigEmotion("concerned", "Need File");
+    appendHistory(
+      "buddy",
+      isHindi
+        ? "⚠️ Label image pixels browser se seedhe fetch nahi ho paaye. Kripya label file yahan 📎 attach karein taaki main use 100% locally crop kar sakun."
+        : "⚠️ Could not read image pixels directly from the page. Please attach the label file here to crop it 100% locally.",
+    );
+    return true;
+  }
+
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error("Image decode failed"));
+      i.src = imgDataUrl;
+    });
+
+    const srcCanvas = document.createElement("canvas");
+    srcCanvas.width = img.naturalWidth || img.width || 1;
+    srcCanvas.height = img.naturalHeight || img.height || 1;
+    const sctx = srcCanvas.getContext("2d");
+    sctx.drawImage(img, 0, 0);
+
+    // Scan pixels for non-white bounding box
+    const px = sctx.getImageData(0, 0, srcCanvas.width, srcCanvas.height).data;
+    let minX = srcCanvas.width, minY = srcCanvas.height, maxX = -1, maxY = -1;
+    for (let y = 0; y < srcCanvas.height; y += 2) {
+      for (let x = 0; x < srcCanvas.width; x += 2) {
+        const idx = (y * srcCanvas.width + x) * 4;
+        const r = px[idx], g = px[idx + 1], b = px[idx + 2], a = px[idx + 3];
+        if (a > 20 && (r < 245 || g < 245 || b < 245)) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+
+    let cropX = 0, cropY = 0, cropW = srcCanvas.width, cropH = srcCanvas.height;
+    if (maxX > minX && maxY > minY) {
+      const pad = 12;
+      cropX = Math.max(0, minX - pad);
+      cropY = Math.max(0, minY - pad);
+      cropW = Math.min(srcCanvas.width - cropX, maxX - minX + pad * 2);
+      cropH = Math.min(srcCanvas.height - cropY, maxY - minY + pad * 2);
+    } else if (preset === "4x6_thermal" || preset === "a6") {
+      cropW = Math.round(srcCanvas.width * 0.72);
+      cropH = Math.round(srcCanvas.height * 0.56);
+      cropX = Math.round((srcCanvas.width - cropW) / 2);
+      cropY = 20;
+    }
+
+    const dstCanvas = document.createElement("canvas");
+    dstCanvas.width = Math.max(10, cropW);
+    dstCanvas.height = Math.max(10, cropH);
+    const dctx = dstCanvas.getContext("2d");
+    dctx.drawImage(srcCanvas, cropX, cropY, cropW, cropH, 0, 0, cropW, cropH);
+    const croppedPng = dstCanvas.toDataURL("image/png");
+
+    // Save cropped copy to workspace cleanly (original stays intact)
+    const outName = String(cand.fileName || "shipping_label").replace(/\.[^.]+$/, "") + "_cropped.png";
+    if ($("labelCropPreviewWrap")) $("labelCropPreviewWrap").hidden = false;
+    if ($("labelCropPreviewImg")) {
+      $("labelCropPreviewImg").src = croppedPng;
+      $("labelCropPreviewImg").hidden = false;
+    }
+    if ($("labelCropResultNote")) {
+      $("labelCropResultNote").textContent =
+        `Local preview ready (${cropW}x${cropH}px). Original (${srcCanvas.width}x${srcCanvas.height}px) kept intact.`;
+    }
+    if ($("labelCropDownloadLink")) {
+      $("labelCropDownloadLink").href = croppedPng;
+      $("labelCropDownloadLink").download = outName;
+      $("labelCropDownloadLink").hidden = false;
+    }
+
+    setRigEmotion("success", "Cropped!");
+    const okMsg = isHindi
+      ? `✂️ "${cand.fileName}" ko locally crop kar diya (${srcCanvas.width}x${srcCanvas.height}px -> ${cropW}x${cropH}px). Upar preview aur download link ready hai — original image bilkul untouched hai aur kisi external site par upload nahi hui.`
+      : `✂️ Locally cropped "${cand.fileName}" (${srcCanvas.width}x${srcCanvas.height}px -> ${cropW}x${cropH}px). Preview & download link ready above; original preserved untouched.`;
+    appendHistory("buddy", okMsg);
+    $("statusText").textContent = "Local image crop preview ready (original kept).";
+    return true;
+  } catch (err) {
+    setRigEmotion("error", "Crop Failed");
+    appendHistory("buddy", `⚠️ Local crop error: ${err?.message || err}`);
+    return true;
+  }
+}
+
+async function startBulkConsequentialPlan(actionLabel, targetNoun) {
+  const active = getActiveBuddy();
+  const isHindi = active.defaultLanguage !== "english";
+  setRigEmotion("planning", "Counting Items…");
+  $("statusText").textContent = `Scanning "${actionLabel}" buttons on current page…`;
+
+  const collected = await sendRuntimeMessage({
+    type: "COLLECT_BULK_ACTION_ITEMS",
+    actionLabel,
+    limit: 50,
+  });
+
+  if (collected?.hasOtpCaptchaLogin) {
+    setRigEmotion("permission_required", "User Required");
+    const gateMsg = isHindi
+      ? "🛑 Page par Login / OTP / CAPTCHA screen dikh rahi hai. Security ke liye pehle aap khud verify/login karein, phir batayein."
+      : "🛑 Login / OTP / CAPTCHA screen detected on page. Please complete verification yourself first.";
+    appendHistory("buddy", gateMsg);
+    return true;
+  }
+
+  const items = Array.isArray(collected?.items) ? collected.items : [];
+  if (!collected?.ok || items.length === 0) {
+    setRigEmotion("confused", "Not Found");
+    const noneMsg = isHindi
+      ? `Is page par "${actionLabel}" ke liye koi clickable item/row nahi mila.`
+      : `No clickable "${actionLabel}" items were found on the current page.`;
+    appendHistory("buddy", `⚠️ ${noneMsg}`);
+    $("statusText").textContent = noneMsg;
+    return true;
+  }
+
+  const totalCount = items.length;
+  const preview = items
+    .slice(0, 4)
+    .map((it, idx) => `${idx + 1}. ${it.label}`)
+    .concat(totalCount > 4 ? [`...aur ${totalCount - 4} aur`] : [])
+    .join("\n");
+
+  pendingBulkBatch = {
+    actionLabel,
+    targetNoun: targetNoun || "orders",
+    totalCount,
+    approvedCount: null,
+    items,
+    status: "awaiting_approval",
+  };
+  bulkSequencePaused = false;
+  bulkSequenceStopped = false;
+
+  if ($("bulkApprovalTitle")) {
+    $("bulkApprovalTitle").textContent = `📦 ${totalCount} ${pendingBulkBatch.targetNoun} ${actionLabel} karun?`;
+  }
+  if ($("bulkApprovalSummary")) {
+    $("bulkApprovalSummary").textContent = `${totalCount} items mile:\n${preview}`;
+  }
+  if ($("bulkProgressText")) $("bulkProgressText").hidden = true;
+  if ($("bulkApproveBtn")) $("bulkApproveBtn").hidden = false;
+  if ($("bulkPauseBtn")) $("bulkPauseBtn").hidden = true;
+  if ($("bulkStopBtn")) $("bulkStopBtn").hidden = true;
+  if ($("bulkCancelBtn")) $("bulkCancelBtn").hidden = false;
+  if ($("bulkApprovalCard")) $("bulkApprovalCard").hidden = false;
+
+  const askMsg = isHindi
+    ? `Page par ${totalCount} ${pendingBulkBatch.targetNoun} mile:\n${preview}\n\n${totalCount} ${pendingBulkBatch.targetNoun} ${actionLabel} karun? (Approve dabayein ya "haan" likhein)`
+    : `Found ${totalCount} ${pendingBulkBatch.targetNoun} on this page:\n${preview}\n\nApprove batch to ${actionLabel} ${totalCount} ${pendingBulkBatch.targetNoun}?`;
+  setRigEmotion("concerned", "Confirm Batch");
+  $("statusText").textContent = `${totalCount} ${pendingBulkBatch.targetNoun} ${actionLabel} karun?`;
+  appendHistory("buddy", askMsg);
+  speakResponse(`${totalCount} ${pendingBulkBatch.targetNoun} ${actionLabel} karun?`, "concerned");
+  return true;
+}
+
+async function executeApprovedBulkBatch() {
+  const batch = pendingBulkBatch;
+  if (!batch || batch.status === "running") return;
+  batch.approvedCount = batch.totalCount;
+  batch.status = "running";
+  bulkSequencePaused = false;
+  bulkSequenceStopped = false;
+
+  if ($("bulkApproveBtn")) $("bulkApproveBtn").hidden = true;
+  if ($("bulkCancelBtn")) $("bulkCancelBtn").hidden = true;
+  if ($("bulkPauseBtn")) {
+    $("bulkPauseBtn").hidden = false;
+    $("bulkPauseBtn").textContent = "Pause";
+  }
+  if ($("bulkStopBtn")) $("bulkStopBtn").hidden = false;
+  if ($("bulkProgressText")) $("bulkProgressText").hidden = false;
+
+  const approvedCap = Math.min(batch.approvedCount, batch.items.length);
+  const outcomes = [];
+  let executedCount = 0;
+  let doneCount = 0;
+  let failedCount = 0;
+  let unverifiedCount = 0;
+  let stopNote = "";
+
+  setRigEmotion("working", "Running Batch…");
+
+  for (let i = 0; i < approvedCap; i++) {
+    if (bulkSequenceStopped) {
+      stopNote = "Stopped by user.";
+      break;
+    }
+    while (bulkSequencePaused && !bulkSequenceStopped) {
+      if ($("bulkProgressText")) {
+        $("bulkProgressText").textContent = `⏸️ Paused at ${i}/${approvedCap} (done ${doneCount}, failed ${failedCount}).`;
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    if (bulkSequenceStopped) {
+      stopNote = "Stopped by user.";
+      break;
+    }
+
+    const item = batch.items[i];
+    if ($("bulkProgressText")) {
+      $("bulkProgressText").textContent = `Running ${i + 1}/${approvedCap}: ${item.label} (done ${doneCount}, failed ${failedCount}, unverified ${unverifiedCount})`;
+    }
+    $("statusText").textContent = `Executing ${i + 1}/${approvedCap}: ${item.label}`;
+
+    executedCount += 1;
+    // Execute ONCE — NEVER auto-retry a consequential browser click
+    const clickRes = await sendRuntimeMessage({
+      type: "EXECUTE_ACTION",
+      action: "click",
+      selector: item.selector,
+      value: item.buttonLabel || batch.actionLabel,
+      options: { userApproved: true },
+    });
+
+    if (!clickRes?.ok) {
+      failedCount += 1;
+      outcomes.push({
+        index: item.index,
+        label: item.label,
+        status: "failed",
+        reason: clickRes?.message || "click failed",
+      });
+      continue;
+    }
+
+    const verRes = await sendRuntimeMessage({
+      type: "VERIFY_BULK_ITEM",
+      item,
+    });
+    if (verRes?.otpOrCaptchaDetected) {
+      failedCount += 1;
+      outcomes.push({
+        index: item.index,
+        label: item.label,
+        status: "failed",
+        reason: verRes.reason || "OTP / CAPTCHA / login screen detected",
+      });
+      stopNote = "Stopped: OTP / CAPTCHA / login screen detected — hand off to user.";
+      break;
+    }
+    if (verRes?.verified) {
+      doneCount += 1;
+      outcomes.push({ index: item.index, label: item.label, status: "done" });
+    } else if (verRes?.failed) {
+      failedCount += 1;
+      outcomes.push({
+        index: item.index,
+        label: item.label,
+        status: "failed",
+        reason: verRes.reason || "page error after click",
+      });
+    } else {
+      unverifiedCount += 1;
+      outcomes.push({
+        index: item.index,
+        label: item.label,
+        status: "unverified",
+        reason: verRes?.reason || "row status/count change unconfirmed",
+      });
+    }
+  }
+
+  pendingBulkBatch = null;
+  if ($("bulkPauseBtn")) $("bulkPauseBtn").hidden = true;
+  if ($("bulkStopBtn")) $("bulkStopBtn").hidden = true;
+
+  const failReasons = outcomes
+    .filter((o) => o.status === "failed")
+    .slice(0, 3)
+    .map((o) => `${o.label}: ${o.reason || "failed"}`)
+    .join("; ");
+  const reportText = `📦 Bulk Report (${executedCount}/${approvedCap} attempted): done ${doneCount}, failed ${failedCount}${failReasons ? ` (${failReasons})` : ""}, unverified ${unverifiedCount}.${stopNote ? ` ${stopNote}` : ""}`;
+  if ($("bulkProgressText")) $("bulkProgressText").textContent = reportText;
+  setRigEmotion(failedCount > 0 || stopNote ? "concerned" : "success", failedCount > 0 ? "Check Results" : "Batch Done");
+  $("statusText").textContent = reportText;
+  appendHistory("buddy", reportText);
+  speakResponse(`Batch complete: done ${doneCount}, failed ${failedCount}, unverified ${unverifiedCount}.`, failedCount > 0 ? "concerned" : "happy");
+}
+
+if ($("bulkApproveBtn")) {
+  $("bulkApproveBtn").onclick = () => {
+    executeApprovedBulkBatch();
+  };
+}
+if ($("bulkPauseBtn")) {
+  $("bulkPauseBtn").onclick = () => {
+    bulkSequencePaused = !bulkSequencePaused;
+    $("bulkPauseBtn").textContent = bulkSequencePaused ? "Resume" : "Pause";
+  };
+}
+if ($("bulkStopBtn")) {
+  $("bulkStopBtn").onclick = () => {
+    bulkSequenceStopped = true;
+    bulkSequencePaused = false;
+  };
+}
+if ($("bulkCancelBtn")) {
+  $("bulkCancelBtn").onclick = () => {
+    pendingBulkBatch = null;
+    hideBulkApprovalCard();
+    appendHistory("buddy", "Bulk action batch cancel kar diya hai.");
+  };
+}
+if ($("labelCropRunBtn")) {
+  $("labelCropRunBtn").onclick = () => {
+    runLocalLabelCrop($("labelCropPreset")?.value || "content_auto");
+  };
+}
+if ($("labelCropDismissBtn")) {
+  $("labelCropDismissBtn").onclick = () => {
+    if (activeLabelCropCandidate) {
+      lastCropDismissedKey = `${activeLabelCropCandidate.fileName}|${activeLabelCropCandidate.width || 0}x${activeLabelCropCandidate.height || 0}`;
+    }
+    hideLabelCropCard();
+  };
+}
 
 const PAGE_CONTEXT_LABELS_CLIENT = {
   seller_listing_panel: { labelEn: "Seller / Listing Panel", labelHi: "seller / listing panel" },
@@ -1345,7 +2187,7 @@ const BuddyStateManager = {
     sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }, { silent: true })
       .then((snapRes) => {
         if (snapRes?.snapshot) {
-          lastPageSnapshot = snapRes.snapshot;
+          updateSilentPageModelClient(snapRes.snapshot);
           updatePageContextBannerUI(classifyPageContextClient(snapRes.snapshot, userContextOverride));
         }
       })
@@ -2795,6 +3637,90 @@ const BuddyChatScroll = {
   },
 };
 
+const HSN_GST_DISCLAIMER_CLIENT =
+  "suggestion - verify on the official GST portal or with your CA";
+
+function enforceHsnGstDisclaimerClient(rawText) {
+  const text = String(rawText || "");
+  if (!text.trim()) return text;
+  const hasHsnGst =
+    /\b(?:hsn|sac|gst\s*(?:rate|slab|tax|code|category|%)|cgst|sgst|igst|gstin)\b|\b(?:0|5|12|18|28)\s*%\s*gst\b/i.test(
+      text,
+    );
+  if (!hasHsnGst) return text;
+  let out = text
+    .replace(/\b(?:100%\s*certain|guaranteed|definitely|certainly|pakka|exact\s+mandatory)\b/gi, "likely")
+    .replace(/\bconfirmed\s+(?:hsn|sac|gst)\b/gi, "suggested HSN/GST")
+    .replace(/\bexact\s+(?:hsn|sac)\s+code\s+is\b/gi, "possible HSN/SAC code could be")
+    .replace(/\b(?:official|exact|mandatory)\s+gst\s+rate\s+is\b/gi, "typical GST slab may be");
+  if (!out.toLowerCase().includes(HSN_GST_DISCLAIMER_CLIENT.toLowerCase())) {
+    out = `${out.trim()}\n\nNote: ${HSN_GST_DISCLAIMER_CLIENT}`;
+  }
+  return out;
+}
+
+function parseReviewGroupsClient(rawText) {
+  const lines = String(rawText || "").split(/\r?\n/);
+  const verifiedErrors = [];
+  const probableRisks = [];
+  const optionalImprovements = [];
+  const preambleLines = [];
+  let section = null;
+  let sawVerified = false;
+  let sawRisks = false;
+  let sawImprovements = false;
+  for (const rawLine of lines) {
+    const clean = rawLine.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim();
+    if (/^verified\s+errors?\b/i.test(clean)) {
+      section = "verified";
+      sawVerified = true;
+      continue;
+    }
+    if (/^probable\s+risks?\b/i.test(clean)) {
+      section = "risks";
+      sawRisks = true;
+      continue;
+    }
+    if (/^optional\s+improvements?\b/i.test(clean)) {
+      section = "improvements";
+      sawImprovements = true;
+      continue;
+    }
+    if (!clean) continue;
+    const item = clean.replace(/^[-*•]\s+/, "").trim();
+    if (!item) continue;
+    if (section === "verified") verifiedErrors.push(item);
+    else if (section === "risks") probableRisks.push(item);
+    else if (section === "improvements") optionalImprovements.push(item);
+    else preambleLines.push(rawLine.trim());
+  }
+  return {
+    verifiedErrors,
+    probableRisks,
+    optionalImprovements,
+    preambleLines,
+    hasStructuredGroups: sawVerified && (sawRisks || sawImprovements),
+  };
+}
+
+function renderReviewGroupBox(title, cssKind, items) {
+  const groupEl = document.createElement("div");
+  groupEl.className = `review-group ${cssKind}`;
+  const titleEl = document.createElement("div");
+  titleEl.className = "review-group-title";
+  titleEl.textContent = title;
+  const listEl = document.createElement("ul");
+  listEl.className = "review-group-list";
+  const rows = Array.isArray(items) && items.length > 0 ? items : ["None"];
+  rows.forEach((entry) => {
+    const li = document.createElement("li");
+    li.textContent = entry;
+    listEl.appendChild(li);
+  });
+  groupEl.append(titleEl, listEl);
+  return groupEl;
+}
+
 function appendHistory(role, text, opts = {}) {
   const box = $("historyBox");
   if (!box) return;
@@ -2814,7 +3740,41 @@ function appendHistory(role, text, opts = {}) {
     timeEl.textContent = timeText;
     bubble.append(body, timeEl);
   } else {
-    bubble.appendChild(renderSafeMarkdownFragment(text));
+    const displayText = enforceHsnGstDisclaimerClient(text);
+    const parsedReview = parseReviewGroupsClient(displayText);
+    if (parsedReview.hasStructuredGroups) {
+      if (parsedReview.preambleLines.length > 0) {
+        bubble.appendChild(renderSafeMarkdownFragment(parsedReview.preambleLines.join("\n")));
+      }
+      const card = document.createElement("div");
+      card.className = "review-groups-card";
+      card.appendChild(
+        renderReviewGroupBox(
+          "VERIFIED ERRORS (Observed in DOM)",
+          "verified",
+          parsedReview.verifiedErrors,
+        ),
+      );
+      card.appendChild(
+        renderReviewGroupBox(
+          "PROBABLE RISKS (Inference)",
+          "risk",
+          parsedReview.probableRisks.map((r) =>
+            /inference/i.test(r) ? r : `Inference: ${r}`,
+          ),
+        ),
+      );
+      card.appendChild(
+        renderReviewGroupBox(
+          "OPTIONAL IMPROVEMENTS",
+          "improvement",
+          parsedReview.optionalImprovements,
+        ),
+      );
+      bubble.appendChild(card);
+    } else {
+      bubble.appendChild(renderSafeMarkdownFragment(displayText));
+    }
     if (Array.isArray(opts?.candidates) && opts.candidates.length > 0) {
       const candRow = document.createElement("div");
       candRow.className = "msg-candidates-row";
@@ -2928,7 +3888,7 @@ function buildDisambiguationSelectHandler(disAction, disTarget) {
       return;
     }
     const isConseq =
-      /purchase|buy|pay|delete|remove account|confirm payment|place\s*order|checkout|confirm\s*order|\bsubmit\b|file\s*return/i.test(
+      /purchase|buy|pay|delete|remove account|confirm payment|place\s*order|checkout|confirm\s*order|\bsubmit\b|\bsend\b|\bpublish\b|file\s*return|bhej\s*do|bhejo/i.test(
         `${chosenLabel} ${disTarget || ""}`,
       );
     await executeNaturalBrowserAction(
@@ -2985,11 +3945,11 @@ function mapFriendlyErrorLocal(res) {
       retryable: false,
     };
   }
-  if (res?.providerFailure?.kind === "missing_key" || /api.?key.*not configured|provider.*not configured|no key/.test(lower)) {
+  if (res?.providerFailure?.kind === "missing_key" || /api.?key.*not configured|provider.*not configured|no key/i.test(lower)) {
     return {
       code: "provider_not_configured",
-      userMessage: "Selected AI provider ki key configure nahi hai — AI Models tab mein provider check karein.",
-      nextStep: "Settings / AI Models tab mein valid provider ya key set karein.",
+      userMessage: "Koi AI provider configure nahi hai — pehle Settings mein provider chuno.",
+      nextStep: "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ya API key set karein).",
       technicalDetails: raw,
       retryAfterSeconds: null,
       retryable: false,
@@ -4078,18 +5038,19 @@ async function executeFind(query, mode = "find", extraOpts = {}) {
     if ($("highlightBtn")) $("highlightBtn").hidden = false;
     pointArmAtElement(pointCoords);
     recordSessionAction(`Found "${query}" (${res.totalMatches} match)`, "confirmed");
+    const exactDomLabel = res.targetMatch?.textSnippet || query;
     const msg =
       mode === "point"
         ? isHindi
-          ? `Maine page par "${query}" par point aur highlight kar diya hai (click nahi kiya hai).`
-          : `Pointing to "${query}" on this page (visual highlight only, not clicked).`
+          ? `Ye raha '${exactDomLabel}' — page par point aur highlight kar diya hai (click nahi kiya hai).`
+          : `Here is '${exactDomLabel}' — pointing & highlighted on this page (not clicked).`
         : isHindi
-          ? `Maine page par "${query}" (${res.totalMatches} match) dhoondh liya hai! Lamba Haath se point kar raha hoon.`
-          : `Found ${res.totalMatches} match${res.totalMatches > 1 ? "es" : ""} for "${query}". Pointing with Lamba Haath!`;
+          ? `Ye raha '${exactDomLabel}' (${res.totalMatches} match)! Lamba Haath se point kar raha hoon.`
+          : `Located '${exactDomLabel}' (${res.totalMatches} match${res.totalMatches > 1 ? "es" : ""}). Pointing with Lamba Haath!`;
     $("statusText").textContent = msg;
     appendHistory(
       "buddy",
-      `🎯 ${msg}${res.targetMatch?.textSnippet ? `\nElement: "${res.targetMatch.textSnippet}"` : ""}`,
+      `🎯 ${msg}\nElement: "${exactDomLabel}"`,
     );
     speakResponse(
       isHindi
@@ -5313,6 +6274,71 @@ function parseActionIntent(text) {
     return { type: "HELP" };
   }
 
+  // 2a-1. PENDING BULK BATCH CONFIRM / CANCEL
+  const bulkBatchState =
+    (typeof pendingBulkBatch !== "undefined" ? pendingBulkBatch : null) ||
+    ctx?.pendingBulkBatch ||
+    null;
+  if (bulkBatchState && bulkBatchState.status === "awaiting_approval") {
+    if (/^(?:haan|ha|yes|ok|okay|theek\s+hai|approve|kar\s+do|karo|chalao|proceed)[.!?\s]*$/i.test(lower)) {
+      return { type: "APPROVE_BULK_BATCH" };
+    }
+    if (/^(?:cancel|nahi|nhi|no|mat\s+karo|rehne\s+do|band\s+karo|stop)[.!?\s]*$/i.test(lower)) {
+      return { type: "CANCEL_BULK_BATCH" };
+    }
+  }
+
+  // 2a-2. LOCAL LABEL CROP ("crop karun", "label crop karo", "crop 4x6")
+  if (
+    /\b(?:crop\s+(?:karo|kar\s*do|kro|it|label|this|pdf|image)|label\s+crop|4x6\s+crop|a6\s+crop)\b/i.test(
+      lower,
+    )
+  ) {
+    const preset = /\b4\s*x\s*6\b|\bthermal\b/i.test(lower)
+      ? "4x6_thermal"
+      : /\ba6\b/i.test(lower)
+        ? "a6"
+        : "content_auto";
+    return { type: "CROP_LABEL", preset };
+  }
+
+  // 2a-3. DETERMINISTIC PAGE COUNT QUERY ("kitne orders hain", "how many pending")
+  if (
+    /\b(?:kitn[aei]|how\s+many|count(?:\s+batao|\s+of)?|total\s+(?:number\s+of\s+)?(?:orders?|tickets?|invoices?|items?|rows?|entries?|records?|listings?|tasks?|pending|approved|rejected|active|paused|shipped)|number\s+of)\b/i.test(
+      lower,
+    ) &&
+    !/\b(?:states?\s+in\s+india|days?\s+in|baje\s+hain)\b/i.test(lower)
+  ) {
+    return { type: "GROUNDED_COUNT", query: trimmed };
+  }
+
+  // 2a-4. GROUNDED PAGE HOW-TO ("kaise karna hai", "how to do this")
+  if (
+    /^(?:is\s+page\s+par\s+|yahan\s+|ye\s+|orders?\s+)?(?:kaise\s+kar(?:na|ein|te)|how\s+to(?:\s+(?:do|process|handle|use))?|steps\s+batao)/i.test(
+      lower,
+    ) ||
+    /\b(?:kaise\s+karna\s+hai|kaise\s+karein|how\s+to\s+(?:accept|process|submit|fill|do\s+this))\b/i.test(lower)
+  ) {
+    return { type: "GROUNDED_HOW_TO", query: trimmed };
+  }
+
+  // 2a-5. BULK CONSEQUENTIAL BATCH ACTION ("saare orders accept kar do", "accept all orders")
+  const bulkConseqMatch =
+    normStripped.match(
+      /^(?:saar[aei]|sabhi|all|har)\s+(?:pending\s+)?([a-z0-9\s]{2,30}?)\s+(?:ko\s+)?(accept|approve|reject|submit|dispatch|delete|remove|cancel|process|complete|confirm|mark)\s*(?:kar\s*do|karo|kro|kardo)?[.!?\s]*$/i,
+    ) ||
+    normStripped.match(
+      /^(accept|approve|reject|submit|dispatch|delete|remove|cancel|process|complete|confirm)\s+(?:all|every)\s+(?:pending\s+)?([a-z0-9\s]{2,30}?)[.!?\s]*$/i,
+    );
+  if (bulkConseqMatch) {
+    const isLeadingVerb = /^(accept|approve|reject|submit|dispatch|delete|remove|cancel|process|complete|confirm)$/i.test(
+      bulkConseqMatch[1] || "",
+    );
+    const verb = (isLeadingVerb ? bulkConseqMatch[1] : bulkConseqMatch[2] || "accept").trim();
+    const noun = (isLeadingVerb ? bulkConseqMatch[2] : bulkConseqMatch[1] || "orders").trim();
+    return { type: "BULK_CONSEQUENTIAL", actionLabel: verb, targetNoun: noun };
+  }
+
   // 2b. BROWSER HISTORY (BACK / FORWARD / REFRESH)
   if (
     /^(?:go\s+back|back|previous\s+page|pichle\s+page\s+(?:par|pe|pr)\s+(?:jao|wapas\s+jao|chalo)|wapas\s+jao|peeche\s+(?:jao|chalo))[.!?\s]*$/i.test(
@@ -6169,7 +7195,7 @@ function parseActionIntent(text) {
 
     if (clean.length > 0) {
       const isConsequential =
-        /purchase|buy|pay|delete|remove account|confirm payment|place\s*order|checkout|confirm\s*order|\bsubmit\b|file\s*return|transfer\s*money|send\s*money/i.test(
+        /purchase|buy|pay|delete|remove account|confirm payment|place\s*order|checkout|confirm\s*order|\bsubmit\b|\bsend\b|\bpublish\b|file\s*return|transfer\s*money|send\s*money|bhej\s*do|bhejo/i.test(
           clean,
         );
       return { type: "CLICK", target: clean, isConsequential };
@@ -7943,33 +8969,58 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       },
     });
 
-    if (res?.ambiguous && Array.isArray(res.candidates) && res.candidates.length > 1) {
-      pendingDisambiguation = {
-        action: res.action || intent.action || "click",
-        target: intent.target,
-        candidates: res.candidates,
-      };
-      const listText = res.candidates
-        .map((c) => `${c.index}. "${c.text}"${c.context ? ` — [${c.context}]` : ` (${c.tag})`}`)
-        .join("\n");
-      const askMsg = isHindi
-        ? `🤔 Page par "${intent.target}" ke ${res.candidates.length} alag-alag controls mile:\n${listText}\nKaunsa click karna hai? ("pehla", "doosra", ya number 1-${res.candidates.length} likhein)`
-        : `🤔 Found ${res.candidates.length} controls matching "${intent.target}":\n${listText}\nWhich one should I click? Reply with 1-${res.candidates.length} (e.g. "first", "second").`;
-      setRigEmotion("confused", "Which one?");
-      $("statusText").textContent = `Clarification needed for "${intent.target}"`;
-      appendHistory("buddy", askMsg, {
-        candidates: res.candidates,
-        onSelectCandidate: buildDisambiguationSelectHandler(
-          res.action || intent.action || "click",
-          intent.target,
-        ),
-      });
-      recordSessionAction(
-        `Asked user to pick among ${res.candidates.length} "${intent.target}" controls`,
-        "unconfirmed",
-      );
-      speakResponse(askMsg, "confused");
-      return true;
+    if (
+      res?.ambiguous ||
+      res?.lowConfidence ||
+      res?.requiresConfirmation
+    ) {
+      const cands = Array.isArray(res?.candidates) ? res.candidates : [];
+      if (cands.length === 1 && (res.requiresConfirmation || res.isConsequential)) {
+        pendingAction = {
+          type: res.action || intent.action || "click",
+          selector: cands[0].selector || resolvedSel,
+          value: cands[0].text || intent.target,
+          text: cands[0].text || intent.target,
+          userApproved: true,
+        };
+        if ($("confirmDesc")) {
+          $("confirmDesc").textContent = isHindi
+            ? `Low-confidence match mila hai ("${pendingAction.text}"). Confirm karein tabhi execute hoga.`
+            : `Low-confidence consequential match ("${pendingAction.text}"). Please confirm before executing.`;
+        }
+        if ($("confirmCard")) $("confirmCard").hidden = false;
+        setRigEmotion("concerned", "Confirm");
+        $("statusText").textContent = `Confirmation needed for "${pendingAction.text}"…`;
+        return true;
+      }
+      if (cands.length > 1) {
+        pendingDisambiguation = {
+          action: res.action || intent.action || "click",
+          target: intent.target,
+          candidates: cands,
+        };
+        const listText = cands
+          .map((c) => `${c.index}. "${c.text}"${c.context ? ` — [${c.context}]` : ` (${c.tag})`}`)
+          .join("\n");
+        const askMsg = isHindi
+          ? `🤔 Page par "${intent.target}" ke ${cands.length} alag-alag controls mile:\n${listText}\nKaunsa click karna hai? ("pehla", "doosra", ya number 1-${cands.length} likhein)`
+          : `🤔 Found ${cands.length} controls matching "${intent.target}":\n${listText}\nWhich one should I click? Reply with 1-${cands.length} (e.g. "first", "second").`;
+        setRigEmotion("confused", "Which one?");
+        $("statusText").textContent = `Clarification needed for "${intent.target}"`;
+        appendHistory("buddy", askMsg, {
+          candidates: cands,
+          onSelectCandidate: buildDisambiguationSelectHandler(
+            res.action || intent.action || "click",
+            intent.target,
+          ),
+        });
+        recordSessionAction(
+          `Asked user to pick among ${cands.length} "${intent.target}" controls`,
+          "unconfirmed",
+        );
+        speakResponse(askMsg, "confused");
+        return true;
+      }
     }
 
     if (res?.stale) {
@@ -8346,7 +9397,285 @@ async function executeNaturalBrowserAction(intent, trimmed) {
     return true;
   }
 
+  if (intent.type === "APPROVE_BULK_BATCH") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    await executeApprovedBulkBatch();
+    return true;
+  }
+
+  if (intent.type === "CANCEL_BULK_BATCH") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    pendingBulkBatch = null;
+    hideBulkApprovalCard();
+    appendHistory("buddy", "Theek hai, bulk action batch cancel kar diya.");
+    return true;
+  }
+
+  if (intent.type === "CROP_LABEL") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    await runLocalLabelCrop(intent.preset);
+    return true;
+  }
+
+  if (intent.type === "GROUNDED_COUNT") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    setRigEmotion("analyzing", "Counting…");
+    let snap = lastPageSnapshot;
+    const snapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }).catch(() => null);
+    if (snapRes?.snapshot) {
+      snap = snapRes.snapshot;
+      updateSilentPageModelClient(snap);
+    }
+    const res = computeDeterministicCountClient(trimmed, snap);
+    setRigEmotion(res.confirmed ? "happy" : "concerned", res.confirmed ? "Counted" : "Unknown");
+    $("statusText").textContent = res.answer;
+    appendHistory("buddy", `📊 ${res.answer}`);
+    speakResponse(res.answer, res.confirmed ? "happy" : "concerned");
+    return true;
+  }
+
+  if (intent.type === "GROUNDED_HOW_TO") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    setRigEmotion("thinking", "Reading Steps…");
+    let snap = lastPageSnapshot;
+    const snapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }).catch(() => null);
+    if (snapRes?.snapshot) {
+      snap = snapRes.snapshot;
+      updateSilentPageModelClient(snap);
+    }
+    const howTo = await buildGroundedHowToClient(snap);
+    if (howTo?.answer) {
+      setRigEmotion("happy", "Ready");
+      $("statusText").textContent = "Grounded steps ready.";
+      appendHistory("buddy", howTo.answer);
+      speakResponse(howTo.answer, "happy");
+      return true;
+    }
+    return false;
+  }
+
+  if (intent.type === "BULK_CONSEQUENTIAL") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    return await startBulkConsequentialPlan(intent.actionLabel, intent.targetNoun);
+  }
+
   return false;
+}
+
+let bulkBatchStopRequested = false;
+
+function isBulkListingCommandClient(text) {
+  const q = String(text || "").trim();
+  if (!q) return false;
+  return (
+    /\b(?:saar[aei]|sabhi|all|bulk|batch|multiple|next\s*pages?|har\s*page)\b.*?\b(?:listings?|orders?|products?|catalog|entries|rows?|items?)\b/i.test(
+      q,
+    ) ||
+    /\b(?:50|\d{2,3})\s*(?:\+\s*)?(?:listings?|orders?|products?|entries|rows?|items?)\b/i.test(q)
+  );
+}
+
+async function runBulkListingBatchesClient(instruction) {
+  const batchSize = 10;
+  const maxPages = 10;
+  const maxBatches = 20;
+  bulkBatchStopRequested = false;
+  const seenKeys = new Set();
+  const batchSummaries = [];
+  let pagesVisited = 0;
+  let totalDiscovered = 0;
+  let totalProcessed = 0;
+  let batchesCompleted = 0;
+  let prevFingerprint = null;
+  let stopReason = "completed_all";
+  let stopMessage = "Completed all items.";
+  const requestTimestamps = [];
+
+  appendHistory("user", instruction);
+  if ($("promptInput")) $("promptInput").value = "";
+  const planId = `bulk_${Date.now()}`;
+  activePlan = {
+    id: planId,
+    title: `Bulk Batch: ${instruction.slice(0, 36)}`,
+    originalInstruction: instruction,
+    steps: [
+      { id: `${planId}_1`, stepNumber: 1, title: "Collect & batch page items", action: "extract", status: "running" },
+    ],
+    currentStepIndex: 0,
+    status: "running",
+    extractedData: [],
+  };
+  renderTaskPlanUI();
+  setRigEmotion("working", "Batching…");
+
+  const updateBulkProgress = (percent, label) => {
+    if ($("progressBarFill")) $("progressBarFill").style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    if ($("progressStepsLabel")) $("progressStepsLabel").textContent = label;
+    if ($("progressPercentLabel")) $("progressPercentLabel").textContent = `${Math.round(percent)}%`;
+    if ($("statusText")) $("statusText").textContent = label;
+  };
+
+  for (let page = 1; page <= maxPages; page++) {
+    if (bulkBatchStopRequested || activePlan?.status === "cancelled") {
+      stopReason = "stopped_by_user";
+      stopMessage = `Stopped by user after processing ${totalProcessed} item(s).`;
+      break;
+    }
+
+    updateBulkProgress(
+      totalDiscovered > 0 ? Math.min(90, (totalProcessed / totalDiscovered) * 100) : 8,
+      `Reading page ${page}…`,
+    );
+
+    const extStepRes = await sendRuntimeMessage({
+      type: "EXECUTE_STEP",
+      step: { id: `bulk_ext_${page}`, title: `Extract page ${page}`, action: "extract", value: "list" },
+      options: { limit: 50 },
+    });
+    pagesVisited = page;
+
+    if (!extStepRes?.ok || !Array.isArray(extStepRes.extractedData) || extStepRes.extractedData.length === 0) {
+      stopReason = page === 1 ? "error" : "no_more_pages";
+      stopMessage =
+        page === 1
+          ? extStepRes?.error || "No list/table items found on this page to batch."
+          : `No additional items on page ${page}; processed ${totalProcessed} item(s).`;
+      break;
+    }
+
+    const pageItems = extStepRes.extractedData;
+    const fp = JSON.stringify(pageItems.map((it) => (typeof it === "string" ? it : it.orderId || JSON.stringify(it))));
+    if (page > 1 && prevFingerprint === fp) {
+      stopReason = "page_unchanged";
+      stopMessage = `Stopped early on page ${page}: page content unchanged after pagination (${totalProcessed} item(s) processed).`;
+      break;
+    }
+    prevFingerprint = fp;
+
+    const freshItems = [];
+    for (const item of pageItems) {
+      const k = typeof item === "string" ? item : item.orderId || JSON.stringify(item);
+      if (!seenKeys.has(k)) {
+        seenKeys.add(k);
+        freshItems.push(item);
+      }
+    }
+    totalDiscovered += freshItems.length;
+
+    for (let offset = 0; offset < freshItems.length; offset += batchSize) {
+      if (bulkBatchStopRequested || activePlan?.status === "cancelled") {
+        stopReason = "stopped_by_user";
+        stopMessage = `Stopped by user after ${totalProcessed} of ${totalDiscovered} item(s).`;
+        break;
+      }
+      if (batchesCompleted >= maxBatches) {
+        stopReason = "max_batches_reached";
+        stopMessage = `Reached safe batch limit (${maxBatches} batches, ${totalProcessed} item(s) processed).`;
+        break;
+      }
+
+      // Respect 60 req/min /ask limit before dispatching batch
+      const now = Date.now();
+      while (requestTimestamps.length > 0 && requestTimestamps[0] <= now - 60_000) {
+        requestTimestamps.shift();
+      }
+      if (requestTimestamps.length >= 60) {
+        const waitSec = Math.max(1, Math.ceil((requestTimestamps[0] + 60_000 - now) / 1000));
+        stopReason = "rate_limited";
+        stopMessage = `Paused due to rate limit (60 req/min). Retry after ${waitSec}s — ${totalProcessed} item(s) processed.`;
+        break;
+      }
+
+      const slice = freshItems.slice(offset, offset + batchSize);
+      const batchNo = batchesCompleted + 1;
+      updateBulkProgress(
+        Math.min(95, Math.round((totalProcessed / Math.max(1, totalDiscovered)) * 100)),
+        `Processing batch ${batchNo} (page ${page}: ${slice.length} items, ${totalProcessed}/${totalDiscovered} done)…`,
+      );
+
+      requestTimestamps.push(Date.now());
+      const active = getActiveBuddy();
+      const { preferredModel, selectedProvider: storedProv, autoRoutingEnabled: storedAuto } =
+        await chrome.storage.local.get(["preferredModel", "selectedProvider", "autoRoutingEnabled"]);
+      const batchPrompt = `${instruction}\n\n[Batch ${batchNo} / Page ${page}, ${slice.length} items]:\n${slice
+        .map((it, idx) => `${idx + 1}. ${typeof it === "string" ? it : JSON.stringify(it)}`)
+        .join("\n")}`;
+
+      const askRes = await sendRuntimeMessage({
+        type: "ASK",
+        question: batchPrompt,
+        intent: "answer",
+        buddySlug: active.slug,
+        preferredProvider: selectedProvider || storedProv || "gemini",
+        preferredModel: preferredModel && preferredModel !== "auto" ? preferredModel : undefined,
+        autoRouting: Boolean(autoRoutingEnabled || storedAuto),
+      });
+
+      if (askRes?.status === 429 || askRes?.friendlyError?.code === "rate_limit_429" || askRes?.providerFailure?.kind === "rate_limit") {
+        const retrySec = Number(askRes?.friendlyError?.retryAfterSeconds || askRes?.retryAfterSeconds || 15);
+        stopReason = "rate_limited";
+        stopMessage = `Rate limit reached (429). Retry after ${retrySec}s. Processed ${totalProcessed} item(s) before stopping.`;
+        break;
+      }
+
+      if (!askRes || askRes.error || askRes.activeProvider === "error") {
+        stopReason = "error";
+        stopMessage = `Stopped at batch ${batchNo}: ${askRes?.friendlyError?.userMessage || askRes?.message || "Backend request failed"} (${totalProcessed} item(s) processed).`;
+        break;
+      }
+
+      totalProcessed += slice.length;
+      batchesCompleted += 1;
+      activePlan.extractedData.push(...slice);
+      const ansText = askRes?.reply?.answer || `Batch ${batchNo} reviewed.`;
+      batchSummaries.push(`Batch ${batchNo} (Page ${page}, ${slice.length} items):\n${ansText}`);
+      updateBulkProgress(
+        Math.min(99, Math.round((totalProcessed / Math.max(1, totalDiscovered)) * 100)),
+        `Completed batch ${batchNo} (${totalProcessed}/${totalDiscovered} items)…`,
+      );
+    }
+
+    if (stopReason !== "completed_all") break;
+    if (!extStepRes.hasNextPage) {
+      stopReason = "completed_all";
+      stopMessage = `Processed all ${totalProcessed} item(s) across ${pagesVisited} page(s) in ${batchesCompleted} batch(es).`;
+      break;
+    }
+
+    const nextRes = await sendRuntimeMessage({
+      type: "EXECUTE_ACTION",
+      action: "paginate",
+      value: "next",
+      options: { targetPage: "next" },
+    });
+    if (!nextRes?.ok) {
+      stopReason = "no_more_pages";
+      stopMessage = `Reached last page after ${totalProcessed} item(s) (${nextRes?.message || "no next page"}).`;
+      break;
+    }
+    await sendRuntimeMessage({ type: "WAIT_FOR_PAGE_SETTLE", timeoutMs: 2500 }).catch(() => {});
+  }
+
+  activePlan.status = stopReason === "completed_all" ? "completed" : stopReason === "stopped_by_user" ? "cancelled" : "paused";
+  if (activePlan.steps?.[0]) {
+    activePlan.steps[0].status = stopReason === "completed_all" ? "completed" : "paused";
+  }
+  renderTaskPlanUI();
+  updateBulkProgress(stopReason === "completed_all" ? 100 : Math.min(99, Math.round((totalProcessed / Math.max(1, totalDiscovered)) * 100)), stopMessage);
+  setRigEmotion(stopReason === "completed_all" ? "happy" : "concerned", stopReason === "completed_all" ? "Done" : "Stopped");
+
+  const finalReport = [
+    `📦 Bulk Batch Summary (${totalProcessed} items across ${batchesCompleted} batch(es), ${pagesVisited} page(s)):`,
+    `Status: ${stopMessage}`,
+    ...(batchSummaries.length > 0 ? ["", ...batchSummaries] : []),
+  ].join("\n");
+  appendHistory("buddy", finalReport);
 }
 
 async function sendQuery(question, intent, options = {}) {
@@ -8459,7 +9788,7 @@ async function sendQuery(question, intent, options = {}) {
           return;
         }
         const isConseq =
-          /purchase|buy|pay|delete|remove account|confirm payment|place\s*order|checkout|confirm\s*order|\bsubmit\b|file\s*return/i.test(
+          /purchase|buy|pay|delete|remove account|confirm payment|place\s*order|checkout|confirm\s*order|\bsubmit\b|\bsend\b|\bpublish\b|file\s*return|bhej\s*do|bhejo/i.test(
             `${chosen.text || ""} ${disTarget || ""}`,
           );
         await executeNaturalBrowserAction(
@@ -8510,6 +9839,11 @@ async function sendQuery(question, intent, options = {}) {
     if (parsed.type === "FORM_FILL" && pendingSlot && pendingSlot === prevPendingSlot) {
       pendingSlot = null;
     }
+    return;
+  }
+
+  if (parsed.type === "ASK" && isBulkListingCommandClient(trimmed)) {
+    await runBulkListingBatchesClient(trimmed);
     return;
   }
 
@@ -8608,11 +9942,16 @@ async function sendQuery(question, intent, options = {}) {
       : shouldInterpretWithGemini && (!intent || intent === "answer")
         ? "interpret_command"
         : intent || "answer";
+    const isShippingLabelDoc =
+      activeUploadedDocument?.documentType === "shipping_label" &&
+      activeUploadedDocument?.llmApproved !== true;
     const uploadedDocumentSummary = activeUploadedDocument
       ? {
           fileName: activeUploadedDocument.fileName,
           documentType: activeUploadedDocument.documentType || "other",
-          availableFields: Object.keys(activeUploadedDocument.fields || {}),
+          availableFields: isShippingLabelDoc
+            ? []
+            : Object.keys(activeUploadedDocument.fields || {}),
         }
       : undefined;
     const actionContextPayload = {
@@ -8643,6 +9982,9 @@ async function sendQuery(question, intent, options = {}) {
     if (!res || res.error || res.activeProvider === "error") {
       BuddyStateManager.setProcessingStage("error", { label: "Unavailable" });
       const friendly = res?.friendlyError || mapFriendlyErrorLocal(res);
+      if (friendly.code === "provider_not_configured" && typeof syncFirstRunProviderBanner === "function") {
+        syncFirstRunProviderBanner(true);
+      }
       const errMsg =
         res?.pageReadable === false && !isGeneralChatQuery
           ? "I cannot read the current webpage right now. Please refresh or allow page access."
@@ -8662,7 +10004,7 @@ async function sendQuery(question, intent, options = {}) {
     }
 
     if (res.snapshot) {
-      lastPageSnapshot = res.snapshot;
+      updateSilentPageModelClient(res.snapshot);
     }
     if (res.detectedPageContext) {
       updatePageContextBannerUI(res.detectedPageContext);
@@ -8791,7 +10133,7 @@ async function sendQuery(question, intent, options = {}) {
 
     // If AI planned real action(s), execute them instead of only explaining!
     const CONSEQUENTIAL_RE =
-      /pay|checkout|purchase|\bbuy\b|place\s*order|delete|remove\s*account|confirm\s*order|\bsubmit\b|file\s*return/i;
+      /\bsubmit\b|file\s*return|pay|checkout|purchase|\bbuy\b|place\s*order|delete|remove\s*account|confirm\s*order|confirm\s*payment|\bsend\b|\bpublish\b|transfer\s*money|bhej\s*do|bhejo/i;
     const { permissionLevel, requireConsent } = await getPermissionSettings();
     const consentRequired = requireConsent !== false;
     const readOnlyMode = permissionLevel === "observe" || permissionLevel === "explain";
@@ -8974,8 +10316,12 @@ async function sendQuery(question, intent, options = {}) {
       (res.targetSelector || res.targetText)
     ) {
       const actionLabel = res.targetText || res.targetSelector || "target";
+      const isUncertainConsequential =
+        Boolean(res.lowConfidenceTarget || res.reply?.confidence === "low" || res.ambiguous) &&
+        CONSEQUENTIAL_RE.test(actionLabel);
       if (
         permissionLevel === "suggest" ||
+        isUncertainConsequential ||
         (consentRequired && CONSEQUENTIAL_RE.test(actionLabel))
       ) {
         pendingAction = {
@@ -8983,11 +10329,16 @@ async function sendQuery(question, intent, options = {}) {
           selector: res.targetSelector || undefined,
           value: res.targetText || undefined,
           text: actionLabel,
+          userApproved: true,
         };
         if ($("confirmDesc")) {
           $("confirmDesc").textContent = isHindi
-            ? `Kripya confirm karein: Buddy "${actionLabel}" execute karne ja raha hai. Proceed?`
-            : `Confirmation required: Buddy is about to execute "${actionLabel}". Proceed?`;
+            ? isUncertainConsequential
+              ? `Low-confidence target mila hai ("${actionLabel}"). Confirm karein tabhi execute hoga.`
+              : `Kripya confirm karein: Buddy "${actionLabel}" execute karne ja raha hai. Proceed?`
+            : isUncertainConsequential
+              ? `Low-confidence consequential match ("${actionLabel}"). Please confirm before executing.`
+              : `Confirmation required: Buddy is about to execute "${actionLabel}". Proceed?`;
         }
         if ($("confirmCard")) $("confirmCard").hidden = false;
         setRigEmotion("concerned", "Confirm");
@@ -9003,34 +10354,55 @@ async function sendQuery(question, intent, options = {}) {
           value: res.targetText || undefined,
         });
         if (
-          clickRes?.ambiguous &&
-          Array.isArray(clickRes.candidates) &&
-          clickRes.candidates.length > 1
+          clickRes?.ambiguous ||
+          clickRes?.lowConfidence ||
+          clickRes?.requiresConfirmation
         ) {
-          pendingDisambiguation = {
-            action: execActionName,
-            target: actionLabel,
-            candidates: clickRes.candidates,
-          };
-          const listText = clickRes.candidates
-            .map((c) => `${c.index}. "${c.text}"${c.context ? ` — [${c.context}]` : ` (${c.tag})`}`)
-            .join("\n");
-          const askMsg = isHindi
-            ? `🤔 "${actionLabel}" ke ${clickRes.candidates.length} controls mile:\n${listText}\nKaunsa chahiye?`
-            : `🤔 Found ${clickRes.candidates.length} controls matching "${actionLabel}":\n${listText}\nWhich one should I pick?`;
-          setRigEmotion("confused", "Which one?");
-          $("statusText").textContent = askMsg;
-          appendHistory("buddy", askMsg, {
-            candidates: clickRes.candidates,
-            onSelectCandidate: buildDisambiguationSelectHandler(execActionName, actionLabel),
-          });
-          recordSessionAction(
-            `Asked user to pick among ${clickRes.candidates.length} "${actionLabel}" controls`,
-            "unconfirmed",
-          );
-          speakResponse(askMsg, "confused");
-          suppressPostActionStatus = true;
-          suppressPostActionSpeech = true;
+          const cands = Array.isArray(clickRes?.candidates) ? clickRes.candidates : [];
+          if (cands.length === 1 && (clickRes.requiresConfirmation || clickRes.isConsequential)) {
+            pendingAction = {
+              type: execActionName,
+              selector: cands[0].selector || res.targetSelector || undefined,
+              value: cands[0].text || res.targetText || undefined,
+              text: cands[0].text || actionLabel,
+              userApproved: true,
+            };
+            if ($("confirmDesc")) {
+              $("confirmDesc").textContent = isHindi
+                ? `Low-confidence target ("${pendingAction.text}"). Confirm karein tabhi click hoga.`
+                : `Low-confidence consequential target ("${pendingAction.text}"). Confirm before clicking.`;
+            }
+            if ($("confirmCard")) $("confirmCard").hidden = false;
+            setRigEmotion("concerned", "Confirm");
+            $("statusText").textContent = `Confirmation needed for ${pendingAction.text}…`;
+            suppressPostActionStatus = true;
+            suppressPostActionSpeech = true;
+          } else if (cands.length > 1) {
+            pendingDisambiguation = {
+              action: execActionName,
+              target: actionLabel,
+              candidates: cands,
+            };
+            const listText = cands
+              .map((c) => `${c.index}. "${c.text}"${c.context ? ` — [${c.context}]` : ` (${c.tag})`}`)
+              .join("\n");
+            const askMsg = isHindi
+              ? `🤔 "${actionLabel}" ke ${cands.length} controls mile:\n${listText}\nKaunsa chahiye?`
+              : `🤔 Found ${cands.length} controls matching "${actionLabel}":\n${listText}\nWhich one should I pick?`;
+            setRigEmotion("confused", "Which one?");
+            $("statusText").textContent = askMsg;
+            appendHistory("buddy", askMsg, {
+              candidates: cands,
+              onSelectCandidate: buildDisambiguationSelectHandler(execActionName, actionLabel),
+            });
+            recordSessionAction(
+              `Asked user to pick among ${cands.length} "${actionLabel}" controls`,
+              "unconfirmed",
+            );
+            speakResponse(askMsg, "confused");
+            suppressPostActionStatus = true;
+            suppressPostActionSpeech = true;
+          }
         } else if (clickRes?.ok) {
           const hasErrFb = Boolean(clickRes.hasErrorFeedback);
           setRigEmotion(
@@ -10064,13 +11436,6 @@ function renderTaskPlanUI() {
   if ($("planApproveBtn")) {
     $("planApproveBtn").hidden = activePlan.status !== "awaiting_approval";
   }
-  if (
-    $("planLogsBox") &&
-    !$("planLogsBox").hidden &&
-    typeof refreshPlanLogsBoxContent === "function"
-  ) {
-    refreshPlanLogsBoxContent();
-  }
 
   // Pause button label
   $("planPauseResumeBtn").textContent = isPlanPaused ? "▶️ Resume" : "⏸️ Pause";
@@ -10252,8 +11617,8 @@ function normalizePlannerSteps(rawSteps, planId) {
     const title = String(raw.title || `${action} step ${idx + 1}`).trim();
     const isConsequential =
       Boolean(raw.isConsequential) ||
-      /purchase|click_delete|click_submit|send_message/i.test(action) ||
-      /\b(?:purchase|buy|pay|delete|remove\s+account|place\s+order)\b/i.test(title);
+      /purchase|click_delete|click_submit|send_message|submit/i.test(action) ||
+      /\b(?:purchase|buy|pay|delete|remove\s+account|place\s+order|submit|send|publish)\b/i.test(title);
     normalized.push({
       id: `${planId}_${idx + 1}`,
       stepNumber: idx + 1,
@@ -10528,13 +11893,40 @@ async function runPlanLoop() {
         });
         if (isStaleRun()) return;
 
-        // Automatic recoverable alternate-locator + alternate clickMethod retry (max 1 auto-retry before AI recovery/manual Retry)
+        // Safety rule 1(b): NEVER auto-retry fill/send/type/select/consequential steps or transient/API/ambiguous errors.
+        // Alternate-locator lookup runs ONLY once for non-consequential navigation clicks where primary selector was not found.
+        const isSideEffectStep =
+          /^(?:fill_field|fill_from_document|type|select|check|uncheck|click_submit|click_delete|purchase|send_message|submit)$/i.test(
+            String(currentStep.action || ""),
+          ) ||
+          Boolean(currentStep.isConsequential) ||
+          Boolean(currentStep.requiresApproval) ||
+          /\b(?:send|submit|publish|pay|delete|purchase)\b/i.test(
+            `${currentStep.title || ""} ${currentStep.textTarget || ""}`,
+          );
+        const isTransientOrAmbiguousErr =
+          Boolean(
+            res?.transientError ||
+              res?.rateLimited ||
+              res?.ambiguous ||
+              res?.lowConfidence ||
+              res?.requiresConfirmation,
+          ) ||
+          /timeout|timed?\s*out|network|429|5\d{2}|rate\s*limit/i.test(
+            String(res?.error || res?.message || ""),
+          );
+        const isNotFoundErr = /not found|could not find|no matching/i.test(
+          String(res?.error || res?.message || ""),
+        );
+
         if (
           !res?.ok &&
           !res?.awaitingApproval &&
+          !isSideEffectStep &&
+          !isTransientOrAmbiguousErr &&
+          isNotFoundErr &&
           (currentStep.retryCount || 0) < 1 &&
-          currentStep.action !== "navigate" &&
-          currentStep.action !== "open_website"
+          currentStep.action === "click"
         ) {
           currentStep.retryCount = (currentStep.retryCount || 0) + 1;
           currentStep.locatorStrategyIndex = currentStep.retryCount;
@@ -10559,15 +11951,15 @@ async function runPlanLoop() {
           });
         }
 
-        // Max 1 AI-assisted recovery on non-consequential steps if local alternate retry also failed
+        // Max 1 AI-assisted recovery on non-consequential navigation steps if local alternate retry failed (never on fill/send/transient)
         if (
           !res?.ok &&
           !res?.awaitingApproval &&
+          !isSideEffectStep &&
+          !isTransientOrAmbiguousErr &&
           !currentStep.isConsequential &&
           !currentStep._aiRecovered &&
-          currentStep.action !== "navigate" &&
-          currentStep.action !== "open_website" &&
-          currentStep.action !== "download"
+          currentStep.action === "click"
         ) {
           currentStep._aiRecovered = true;
           try {
@@ -11071,22 +12463,61 @@ async function handleUploadedDocumentFile(file) {
       return;
     }
 
-    // For CSV/TSV/TXT/JSON/PDF, sync to File Workspace in parallel while preserving ID/OCR EXTRACT_DOCUMENT
+    const looksLikeShippingLabel =
+      /(?:shipping[\s_-]*label|airway[\s_-]*bill|waybill|awb|docket|courier[\s_-]*label|meesho[\s_-]*label|label[\s_-]*\d*\.(?:pdf|png|jpe?g))/i.test(
+        file.name,
+      ) ||
+      Boolean(
+        textContent &&
+          /(?:awb\s*(?:no|number|#)|waybill|ship\s*to|deliver\s*to|customer\s*address|return\s*address)/i.test(
+            textContent,
+          ),
+      );
+
+    let uploadedArtifactId = null;
+    // For CSV/TSV/TXT/JSON/PDF, sync to File Workspace locally
     if (isTextLike || isPdf) {
-      sendRuntimeMessage({
-        type: "WORKSPACE_API",
-        action: "upload",
-        payload: {
-          filename: file.name,
-          mimeType: resolvedMime,
-          base64Data: isPdf ? base64Data : undefined,
-          textContent: isTextLike ? textContent : undefined,
-        },
-      })
-        .then((wsRes) => {
-          if (wsRes?.ok) loadWorkspaceArtifacts().catch(() => {});
-        })
-        .catch(() => {});
+      try {
+        const wsRes = await sendRuntimeMessage({
+          type: "WORKSPACE_API",
+          action: "upload",
+          payload: {
+            filename: file.name,
+            mimeType: resolvedMime,
+            base64Data: isPdf ? base64Data : undefined,
+            textContent: isTextLike ? textContent : undefined,
+          },
+        });
+        if (wsRes?.ok) {
+          uploadedArtifactId = wsRes.artifactId || null;
+          loadWorkspaceArtifacts().catch(() => {});
+        }
+      } catch {}
+    }
+
+    if (looksLikeShippingLabel) {
+      activeLabelCropCandidate = {
+        sourceType: isPdf ? "pdf" : "image",
+        fileName: file.name,
+        mimeType: resolvedMime,
+        base64Data,
+        artifactId: uploadedArtifactId,
+        reason: "Shipping label detect hua hai (local crop available).",
+      };
+      setActiveUploadedDocument({
+        fileName: file.name,
+        documentType: "shipping_label",
+        fields: {},
+        llmApproved: false,
+      });
+      offerLocalLabelCrop(activeLabelCropCandidate);
+      setRigEmotion("privacy", "Label Privacy");
+      $("statusText").textContent = "Shipping label loaded locally (LLM upload skipped for PII).";
+      const labelMsg = isHindi
+        ? `🔒 "${file.name}" shipping label detect hua hai. ${CLIENT_LABEL_PII_WARNING}\nMaine customer data AI/external site par nahi bheja hai. Local crop karne ke liye upar "Crop Locally" dabayein ya chat mein "crop karo" likhein (original file intact rahegi).`
+        : `🔒 Detected shipping label "${file.name}". ${CLIENT_LABEL_PII_WARNING}\nPersonal data was NOT sent to any LLM or external site. Click "Crop Locally" or say "crop label" for a local cropped copy.`;
+      appendHistory("buddy", labelMsg);
+      return;
     }
 
     const extractRes = await sendRuntimeMessage({
@@ -11098,6 +12529,26 @@ async function handleUploadedDocumentFile(file) {
         textContent,
       },
     });
+
+    if (extractRes?.labelPiiApprovalRequired) {
+      activeLabelCropCandidate = {
+        sourceType: isPdf ? "pdf" : "image",
+        fileName: file.name,
+        mimeType: resolvedMime,
+        base64Data,
+        artifactId: uploadedArtifactId,
+        reason: extractRes.oversizeReason || "Shipping label detect hua hai.",
+      };
+      offerLocalLabelCrop(activeLabelCropCandidate);
+      setActiveUploadedDocument({
+        fileName: file.name,
+        documentType: "shipping_label",
+        fields: {},
+        llmApproved: false,
+      });
+      appendHistory("buddy", `🔒 ${extractRes.notes || CLIENT_LABEL_PII_WARNING}`);
+      return;
+    }
 
     const hasFields = Object.keys(extractRes?.fields || {}).length > 0;
     const hasTable = Boolean(extractRes?.table?.rowCount > 0);
@@ -11392,15 +12843,6 @@ if ($("planApproveBtn")) {
   };
 }
 
-if ($("planInspectLogsBtn")) {
-  $("planInspectLogsBtn").onclick = () => {
-    const box = $("planLogsBox");
-    if (!box) return;
-    box.hidden = !box.hidden;
-    if (!box.hidden) refreshPlanLogsBoxContent();
-  };
-}
-
 if ($("planSkipBtn")) {
   $("planSkipBtn").onclick = async () => {
     if (!activePlan || activePlan.currentStepIndex >= activePlan.steps.length) return;
@@ -11452,6 +12894,7 @@ if ($("planSkipBtn")) {
 
 if ($("planStopBtn")) {
   $("planStopBtn").onclick = () => {
+    bulkBatchStopRequested = true;
     if (!activePlan) return;
     const hadInFlight =
       planLoopRunning || (activePlan.steps || []).some((s) => s.status === "running");
@@ -11648,6 +13091,7 @@ if ($("confirmApproveBtn")) {
         options: {
           candidateIndex: actionToRun.candidateIndex,
           fallbackSelector: actionToRun.fallbackSelector,
+          userApproved: true,
         },
       });
 
@@ -12685,45 +14129,6 @@ let proactiveQuietMode = false;
 let pendingWorkflowDraft = null;
 let cachedWorkspaceArtifacts = [];
 
-function refreshPlanLogsBoxContent() {
-  const box = $("planLogsBox");
-  if (!box) return;
-  const lines = [];
-  if (latestOrchestrationMeta?.path) {
-    const agents =
-      latestOrchestrationMeta.agentsAssigned || latestOrchestrationMeta.selectedAgents || [];
-    lines.push(
-      `[Orchestrator] path=${latestOrchestrationMeta.path} | agents=${agents.join(", ") || "none"}`,
-    );
-  }
-  if (latestOrchestrationMeta?.dagSummary || latestOrchestrationMeta?.subtaskCounts) {
-    const d = latestOrchestrationMeta.dagSummary || {};
-    const c = latestOrchestrationMeta.subtaskCounts || {};
-    lines.push(
-      `[DAG] total=${c.total ?? 0}, completed=${c.completed ?? 0}, failed=${c.failed ?? 0}, awaiting=${c.awaitingApproval ?? 0}, waves=${d.parallelWaves ?? 0}, maxConcurrency=${d.maxObservedConcurrency ?? 1}`,
-    );
-  }
-  if (Array.isArray(latestSessionContext?.decisions)) {
-    latestSessionContext.decisions.slice(-6).forEach((dec) => {
-      lines.push(
-        `[Decision:${dec.madeBy || dec.agentId || "agent"}] ${dec.summary || dec.decision || ""} — ${dec.rationale || ""}`,
-      );
-    });
-  }
-  if (Array.isArray(latestSessionContext?.executionHistory)) {
-    latestSessionContext.executionHistory.slice(-6).forEach((h) => {
-      lines.push(`[Exec:${h.agentId}] ${h.action} (${h.outcome}): ${h.detail}`);
-    });
-  }
-  if (Array.isArray(activePlan?.steps)) {
-    activePlan.steps.forEach((s) => {
-      lines.push(
-        `[Step ${s.stepNumber}] ${s.status}: ${s.title}${s.error ? ` (err: ${s.error})` : ""}`,
-      );
-    });
-  }
-  box.textContent = lines.length > 0 ? lines.join("\n") : "No orchestration logs captured yet.";
-}
 
 function updateLiveOrchestrationState(meta, sessionCtx, costTelemetry) {
   latestOrchestrationMeta = meta;
@@ -12788,7 +14193,6 @@ function updateLiveOrchestrationState(meta, sessionCtx, costTelemetry) {
     $("planCostBadge").textContent = `${tok} tok · ${calls} calls`;
     $("planCostBadge").hidden = false;
   }
-  refreshPlanLogsBoxContent();
 }
 
 async function syncProactiveQuietState() {
@@ -13949,9 +15353,44 @@ function renderProviderRowsSafe(list, providers, detailResolver) {
   });
 }
 
+function hasAnyConfiguredProvider(userApiKey) {
+  const anyServer = Object.values(cachedProviderStatuses || {}).some(
+    (p) => Boolean(p?.configured || p?.status === "connected"),
+  );
+  return anyServer || Boolean(userApiKey && String(userApiKey).trim());
+}
+
+function syncFirstRunProviderBanner(forceShow = false, userApiKey = null) {
+  const banner = $("firstRunProviderBanner");
+  const textEl = $("firstRunProviderBannerText");
+  const configured = hasAnyConfiguredProvider(userApiKey);
+  const shouldShow = forceShow || !configured;
+  if (banner) {
+    banner.hidden = !shouldShow;
+  }
+  if (textEl && shouldShow) {
+    textEl.textContent = "⚠️ Koi AI provider configure nahi hai — pehle Settings mein provider chuno.";
+  }
+}
+
+if ($("firstRunOpenSettingsBtn")) {
+  $("firstRunOpenSettingsBtn").onclick = () => {
+    const modelsTabBtn = $("tabBtnModels");
+    if (modelsTabBtn) {
+      modelsTabBtn.click();
+    } else {
+      $("tabBtnSettings")?.click();
+    }
+  };
+}
+
 async function loadModelHubStatus() {
   const list = $("providerStatusList");
   if (!list) return;
+  if ($("activeProviderStatusBadge")) {
+    $("activeProviderStatusBadge").textContent = "Checking…";
+    $("activeProviderStatusBadge").className = "step-status-tag pending";
+  }
   list.textContent = "";
   const loadingEl = document.createElement("div");
   loadingEl.style.color = "var(--text-muted)";
@@ -14051,6 +15490,9 @@ async function loadModelHubStatus() {
         });
 
         updateProviderNoticeUI(selectedProvider);
+        syncFirstRunProviderBanner(false, userApiKey);
+      } else {
+        syncFirstRunProviderBanner(true, userApiKey);
       }
 
       populateModelSelectorWithDiscovery(data.models, preferredModel || "gemini-3.8-flash");
@@ -14112,6 +15554,7 @@ async function loadModelHubStatus() {
       cachedProviderStatuses[p.id] = p;
     });
     updateProviderNoticeUI(selectedProvider);
+    syncFirstRunProviderBanner(false, userApiKey);
     populateModelSelectorWithDiscovery(null, preferredModel || "gemini-3.8-flash");
     renderProviderRowsSafe(list, fallbackProviders, (_p, info) =>
       info.configured
@@ -14480,7 +15923,7 @@ if ($("settingsDetectHostBtn")) {
           }
         }
       } catch {}
-      candidates.push("http://localhost:3000", DEFAULT_BASE, FALLBACK_PRE_BASE);
+      candidates.push("http://localhost:3000", DEFAULT_BASE);
       const uniqueCandidates = [...new Set(candidates)];
       let verifiedOrigin = null;
       for (const origin of uniqueCandidates) {
@@ -14647,183 +16090,10 @@ chrome.runtime?.onMessage?.addListener?.((msg) => {
     }
     return false;
   }
-  if (msg.type === "SELF_HEAL_EVENT" && msg.session) {
-    handleIncomingSelfHealSession(msg.session);
-    return false;
-  }
   return false;
 });
 
-// --- SELF-HEALING SIDEPANEL MONITOR & GRANULAR APPROVAL CONTROLLER ---
-let activeSelfHealSession = null;
-
-function renderSelfHealCard(session, previewText) {
-  const card = $("selfHealCard");
-  if (!card) return;
-  if (!session) {
-    card.hidden = true;
-    return;
-  }
-  activeSelfHealSession = session;
-  const badge = $("selfHealAttributionBadge");
-  const summary = $("selfHealSummary");
-  const preview = $("selfHealPreview");
-  if (badge) {
-    badge.textContent = `${session.report?.attribution || "triaged"} · ${session.status}`;
-  }
-  if (summary) {
-    summary.textContent =
-      session.diagnosis?.rootCause ||
-      session.report?.errorMessage ||
-      "Self-healing diagnostic ready.";
-  }
-  if (preview) {
-    if (previewText) {
-      preview.textContent = previewText;
-      preview.hidden = false;
-    } else {
-      preview.hidden = true;
-    }
-  }
-  card.hidden = false;
-}
-
-function handleIncomingSelfHealSession(session) {
-  // Only prompt the user with the repair card for internal AI Buddy code issues needing escalation
-  if (session?.localRecovery?.shouldCallAi && session?.report?.attribution === "ai_buddy_code") {
-    renderSelfHealCard(session, session.localRecovery?.description || "");
-  }
-}
-
-async function dispatchSelfHealAction(action, approvedAction) {
-  if (!activeSelfHealSession?.repairId) return;
-  const summary = $("selfHealSummary");
-  const actionBtns = [
-    $("selfHealDiagnoseBtn"),
-    $("selfHealShowCodeBtn"),
-    $("selfHealPrepareBtn"),
-    $("selfHealApplyBtn"),
-    $("selfHealPrBtn"),
-    $("selfHealCancelBtn"),
-  ].filter(Boolean);
-  actionBtns.forEach((b) => {
-    b.disabled = true;
-  });
-  if (summary) summary.textContent = `Running ${action}…`;
-  try {
-    const res = await sendRuntimeMessage({
-      type: "SELF_HEAL_ACTION",
-      payload: {
-        action,
-        repairId: activeSelfHealSession.repairId,
-        approvedAction,
-      },
-    });
-    if (res?.session) {
-      activeSelfHealSession = res.session;
-    }
-    let previewText = res?.message || (res?.ok === false ? "Self-heal action failed." : "");
-    if (res?.excerpts?.length) {
-      previewText = res.excerpts
-        .map((ex) => `// ${ex.file}:${ex.startLine}-${ex.endLine}\n${ex.snippet}`)
-        .join("\n\n");
-    } else if (res?.diffPreviews?.length) {
-      previewText = res.diffPreviews.map((d) => d.unifiedDiff).join("\n\n");
-    } else if (res?.verificationResults?.length) {
-      previewText =
-        `${res.message}\n\n` +
-        res.verificationResults
-          .map((v) => `${v.passed ? "PASS" : "FAIL"} ${v.name}: ${v.summary}`)
-          .join("\n");
-    } else if (res?.preparedPatch) {
-      previewText = `${res.message}\n\n${res.preparedPatch}`;
-    } else if (res?.prUrl) {
-      previewText = `${res.message}\nPR: ${res.prUrl}`;
-    }
-    renderSelfHealCard(activeSelfHealSession, previewText);
-  } catch (err) {
-    renderSelfHealCard(
-      activeSelfHealSession,
-      err?.message || "Self-healing worker request failed.",
-    );
-  } finally {
-    actionBtns.forEach((b) => {
-      b.disabled = false;
-    });
-  }
-}
-
-if ($("selfHealDiagnoseBtn")) {
-  $("selfHealDiagnoseBtn").onclick = () => dispatchSelfHealAction("diagnose", "diagnose_only");
-}
-if ($("selfHealShowCodeBtn")) {
-  $("selfHealShowCodeBtn").onclick = () =>
-    dispatchSelfHealAction("show_code", "show_affected_code");
-}
-if ($("selfHealPrepareBtn")) {
-  $("selfHealPrepareBtn").onclick = () =>
-    dispatchSelfHealAction("prepare_repair", "prepare_repair");
-}
-if ($("selfHealApplyBtn")) {
-  $("selfHealApplyBtn").onclick = () =>
-    dispatchSelfHealAction("apply_repair_and_test", "apply_repair_and_test");
-}
-if ($("selfHealPrBtn")) {
-  $("selfHealPrBtn").onclick = () => dispatchSelfHealAction("create_github_pr", "create_github_pr");
-}
-if ($("selfHealCancelBtn")) {
-  $("selfHealCancelBtn").onclick = async () => {
-    if (activeSelfHealSession?.repairId) {
-      await sendRuntimeMessage({
-        type: "SELF_HEAL_ACTION",
-        payload: { action: "cancel", repairId: activeSelfHealSession.repairId },
-      });
-    }
-    renderSelfHealCard(null);
-  };
-}
-
-if ($("settingsSelfHealStatusBtn")) {
-  $("settingsSelfHealStatusBtn").onclick = async () => {
-    const btn = $("settingsSelfHealStatusBtn");
-    const fb = $("settingsSelfHealFeedback");
-    btn.disabled = true;
-    btn.textContent = "Checking…";
-    if (fb) {
-      fb.textContent = "Checking Self-Healing telemetry & Knowledge Base...";
-      fb.style.display = "block";
-    }
-    try {
-      const res = await sendRuntimeMessage({ type: "SELF_HEAL_GET_STATUS" });
-      if (fb) {
-        if (res?.usage) {
-          fb.textContent = `KB: ${res.kbCount || 0} repairs · Local recoveries: ${res.usage.localRecoveriesCount} · Suppressed dupes: ${res.usage.suppressedDuplicatesCount} · AI calls/hr: ${res.usage.aiCallsThisHour}`;
-        } else {
-          fb.textContent = res?.offline
-            ? `Offline mode · ${(res.recentReports || []).length} local buffered report(s).`
-            : "Self-Healing telemetry ready.";
-        }
-      }
-      if (res?.sessions?.length) {
-        const latest = res.sessions[0];
-        if (latest && latest.status !== "cancelled") {
-          renderSelfHealCard(
-            {
-              repairId: latest.repairId,
-              status: latest.status,
-              report: { attribution: latest.attribution, errorMessage: latest.errorMessage },
-            },
-            "",
-          );
-        }
-      }
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "🩺 Self-Heal Status";
-    }
-  };
-}
-
+// --- SELF-HEALING SIDEPANEL MONITOR ---
 window.addEventListener("error", (ev) => {
   sendRuntimeMessage(
     {

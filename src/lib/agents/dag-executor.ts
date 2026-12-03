@@ -601,8 +601,12 @@ export async function executeAgentDag(params: {
         const startMs = Date.now();
         let attempt = 0;
         let lastErr: unknown = null;
+        const isBrowserSideEffect =
+          Boolean(st.requiresApproval) ||
+          /\b(?:click|fill|send|submit|publish|pay|delete)\b/i.test(`${st.id} ${st.title}`);
+        const effectiveRetryLimit = isBrowserSideEffect ? 0 : st.retryLimit;
 
-        while (attempt <= st.retryLimit) {
+        while (attempt <= effectiveRetryLimit) {
           if (controller.isCancelled()) {
             st.status = "cancelled";
             return;
@@ -894,7 +898,14 @@ export async function executeTaskDag(
         detail: `${st.agentId}:${st.capabilityId} (${st.title})`,
       });
       let attempt = 0;
-      const maxAttempts = Math.max(1, (st.retryLimit ?? 1) + 1);
+      const isBrowserSideEffectCapability =
+        /^(?:fill_form|smart_fill|click_element|send_reply|submit_form|universal_action|send_email|send_message)$/i.test(
+          String(st.capabilityId || ""),
+        ) ||
+        /\b(?:click|fill|send|submit|publish|pay|delete)\b/i.test(String(st.capabilityId || "")) ||
+        Boolean(st.permissions?.isConsequential);
+      // Safety rule 1(b): never auto-re-run browser click/fill/send actions on transient or other errors
+      const maxAttempts = isBrowserSideEffectCapability ? 1 : Math.max(1, (st.retryLimit ?? 1) + 1);
       let finalRes: AgentExecutionResult | null = null;
       let lastErrMsg = "";
 
@@ -917,14 +928,14 @@ export async function executeTaskDag(
             sessionCtx.approvalState.prompt = res.approvalPrompt || res.summary;
             break;
           }
-          if (!res.recoverable || attempt >= maxAttempts) {
+          if (!res.recoverable || isBrowserSideEffectCapability || attempt >= maxAttempts) {
             break;
           }
           st.retryCount += 1;
         } catch (err) {
           lastErrMsg = err instanceof Error ? err.message : String(err);
+          if (isBrowserSideEffectCapability || attempt >= maxAttempts) break;
           st.retryCount += 1;
-          if (attempt >= maxAttempts) break;
         }
       }
 

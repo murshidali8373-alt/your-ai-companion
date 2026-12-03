@@ -341,3 +341,104 @@ export function checkCrossTabTransferGuard(params: {
     reason: `Cross-site data guard: Blocked copying data from ${srcOrigin} to ${dstOrigin} without explicit user request.`,
   };
 }
+
+export const CONSEQUENTIAL_TARGET_RE =
+  /\b(?:send|submit|publish|pay|delete|purchase|buy|checkout|remove\s+account|place\s*order|confirm\s*order|confirm\s*payment|file\s*return|transfer|wire)\b|bhej\s*do|bhejo/i;
+
+export const CONSEQUENTIAL_ACTION_TYPES = new Set([
+  "send",
+  "submit",
+  "publish",
+  "pay",
+  "delete",
+  "purchase",
+  "click_submit",
+  "click_delete",
+  "send_message",
+]);
+
+export function isConsequentialActionOrTarget(params: {
+  actionType?: string | null;
+  targetText?: string | null;
+  selector?: string | null;
+}): boolean {
+  const act = String(params.actionType || "")
+    .toLowerCase()
+    .trim();
+  if (CONSEQUENTIAL_ACTION_TYPES.has(act)) return true;
+  const combined = `${params.targetText || ""} ${params.selector || ""}`.trim();
+  return CONSEQUENTIAL_TARGET_RE.test(combined);
+}
+
+export interface TargetSafetyGateResult {
+  allowed: boolean;
+  mustAsk: boolean;
+  isConsequential: boolean;
+  reason: string | null;
+}
+
+/**
+ * Safety Gate 1(a):
+ * A low-confidence or ambiguous target match must NEVER trigger a consequential action
+ * (send / submit / publish / pay / delete / etc.). It must pause and ask the user.
+ */
+export function evaluateTargetSafetyGate(params: {
+  actionType?: string | null;
+  targetText?: string | null;
+  selector?: string | null;
+  confidence?: "high" | "medium" | "low" | string | null;
+  lowConfidenceTarget?: boolean;
+  ambiguous?: boolean;
+  candidateCount?: number | null;
+  topScore?: number | null;
+  secondScore?: number | null;
+}): TargetSafetyGateResult {
+  const isConsequential = isConsequentialActionOrTarget({
+    actionType: params.actionType,
+    targetText: params.targetText,
+    selector: params.selector,
+  });
+
+  const hasLowScore =
+    typeof params.topScore === "number" && Number.isFinite(params.topScore) && params.topScore < 65;
+  const hasNarrowMargin =
+    typeof params.topScore === "number" &&
+    typeof params.secondScore === "number" &&
+    Number.isFinite(params.topScore) &&
+    Number.isFinite(params.secondScore) &&
+    params.secondScore > 0 &&
+    params.topScore - params.secondScore < 15;
+  const multipleCandidates = typeof params.candidateCount === "number" && params.candidateCount > 1;
+  const isUncertain =
+    Boolean(params.lowConfidenceTarget) ||
+    Boolean(params.ambiguous) ||
+    params.confidence === "low" ||
+    hasLowScore ||
+    hasNarrowMargin;
+
+  if (isConsequential && (isUncertain || multipleCandidates)) {
+    return {
+      allowed: false,
+      mustAsk: true,
+      isConsequential: true,
+      reason:
+        "Low-confidence or ambiguous target detected for a consequential action (send/submit/publish/pay/delete). Ask the user for clarification/confirmation before proceeding.",
+    };
+  }
+
+  if (params.ambiguous || (Boolean(params.lowConfidenceTarget) && params.actionType !== "point")) {
+    return {
+      allowed: false,
+      mustAsk: true,
+      isConsequential,
+      reason: "Target match is ambiguous or low-confidence; clarification required.",
+    };
+  }
+
+  return {
+    allowed: true,
+    mustAsk: false,
+    isConsequential,
+    reason: null,
+  };
+}

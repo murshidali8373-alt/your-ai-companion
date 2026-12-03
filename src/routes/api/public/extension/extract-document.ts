@@ -19,6 +19,13 @@ import {
   sanitizeExtractedFields,
   type DocumentType,
 } from "@/shared/document-extractor";
+import {
+  detectOversizedLabel,
+  isShippingLabelCandidate,
+  LABEL_PII_WARNING,
+  validateLabelLlmSend,
+} from "@/shared/label-crop";
+import { PDFDocument } from "pdf-lib";
 
 const bodySchema = z.object({
   fileName: z.string().min(1).max(260),
@@ -29,6 +36,10 @@ const bodySchema = z.object({
   preferredProvider: z.string().max(40).optional(),
   preferredModel: z.string().max(100).optional(),
   autoRouting: z.boolean().optional(),
+  isShippingLabel: z.boolean().optional(),
+  llmApproved: z.boolean().optional(),
+  imageWidth: z.number().optional(),
+  imageHeight: z.number().optional(),
 });
 
 const ALLOWED_DOC_TYPES = new Set<DocumentType>([
@@ -70,6 +81,61 @@ export const Route = createFileRoute("/api/public/extension/extract-document")({
         const isBinaryDoc =
           Boolean(parsed.base64Data) &&
           /^(image\/(png|jpeg|jpg|webp|gif)|application\/pdf)$/i.test(parsed.mimeType);
+
+        const looksLikeShippingLabel =
+          Boolean(parsed.isShippingLabel) ||
+          isShippingLabelCandidate({
+            fileName: parsed.fileName,
+            mimeType: parsed.mimeType,
+            textContent: parsed.textContent,
+          });
+
+        let pdfDimensions: { width: number; height: number } | undefined;
+        if (parsed.base64Data && /^application\/pdf$/i.test(parsed.mimeType)) {
+          try {
+            const rawB64 = parsed.base64Data.replace(/^data:[^;]+;base64,/, "");
+            const pdfDoc = await PDFDocument.load(Buffer.from(rawB64, "base64"));
+            const firstPage = pdfDoc.getPages()[0];
+            if (firstPage) {
+              const sz = firstPage.getSize();
+              pdfDimensions = { width: sz.width, height: sz.height };
+            }
+          } catch {
+            // Non-fatal dimension inspect
+          }
+        }
+
+        const oversizeCheck = detectOversizedLabel({
+          pageWidthPt: pdfDimensions?.width,
+          pageHeightPt: pdfDimensions?.height,
+          elementWidth: parsed.imageWidth,
+          elementHeight: parsed.imageHeight,
+        });
+
+        const llmGuard = validateLabelLlmSend({
+          isShippingLabel: looksLikeShippingLabel,
+          hasExplicitUserApproval: parsed.llmApproved === true,
+        });
+        if (!llmGuard.allowed) {
+          return extensionJsonResponse(request, {
+            ok: true,
+            documentType: "shipping_label",
+            fileName: parsed.fileName,
+            confidence: "high",
+            fields: {},
+            ambiguousFields: [],
+            llmSkippedForPrivacy: true,
+            labelPiiApprovalRequired: true,
+            piiWarning: LABEL_PII_WARNING,
+            isOversized: oversizeCheck.isOversized,
+            oversizeReason: oversizeCheck.reason,
+            recommendedCropPreset: oversizeCheck.recommendedPreset,
+            dimensions: pdfDimensions,
+            notes: oversizeCheck.isOversized
+              ? `${LABEL_PII_WARNING} Label page se bada dikh raha hai — local crop preview ready hai.`
+              : LABEL_PII_WARNING,
+          });
+        }
 
         if (isBinaryDoc && parsed.base64Data) {
           if (selectedProvider !== "gemini" && !autoRoutingEnabled) {

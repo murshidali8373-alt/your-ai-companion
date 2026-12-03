@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const DEFAULT_BASE = "https://ais-dev-5t53lwemhepi2nbkqb2reo-152127168827.asia-east1.run.app";
+const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
 
 function normalizeBaseUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== "string") {
@@ -149,7 +149,6 @@ $("connect").onclick = async () => {
 async function sendPopupRuntimeMessage(payload) {
   const traceId = `pop_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const envelope = { ...payload, __traceId: traceId };
-  console.debug("[AI Buddy][Popup] outbound", { traceId, type: payload?.type });
   try {
     const res = await new Promise((resolve, reject) => {
       chrome.runtime.sendMessage(envelope, (reply) => {
@@ -160,11 +159,6 @@ async function sendPopupRuntimeMessage(payload) {
         }
         resolve(reply);
       });
-    });
-    console.debug("[AI Buddy][Popup] response", {
-      traceId,
-      type: payload?.type,
-      ok: Boolean(res?.ok || res?.reply),
     });
     return res;
   } catch (err) {

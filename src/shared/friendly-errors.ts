@@ -98,10 +98,10 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
     )
   ) {
     const nextStep =
-      "Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein.";
+      "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein).";
     return {
       code: "provider_not_configured",
-      userMessage: `${providerLabel} abhi configured nahi hai. ${nextStep}`,
+      userMessage: `${providerLabel} abhi configured nahi hai — ${nextStep}`,
       nextStep,
       technicalDetails,
       retryAfterSeconds: null,
@@ -201,6 +201,7 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
 export async function runWithTransientRetry<T>(
   fn: (attempt: number) => Promise<T>,
   opts?: {
+    actionKind?: "backend_api" | "browser_action";
     maxRetries?: number;
     baseDelayMs?: number;
     maxRetryAfterMs?: number;
@@ -208,7 +209,9 @@ export async function runWithTransientRetry<T>(
     sleepFn?: (ms: number) => Promise<void>;
   },
 ): Promise<{ result: T; attempts: number }> {
-  const maxRetries = Math.max(0, Math.min(2, opts?.maxRetries ?? 2));
+  // Safety rule 1(b): transient-error auto-retry applies ONLY to backend API requests, never browser actions.
+  const isBrowserAction = opts?.actionKind === "browser_action";
+  const maxRetries = isBrowserAction ? 0 : Math.max(0, Math.min(2, opts?.maxRetries ?? 2));
   const baseDelayMs = Math.max(10, opts?.baseDelayMs ?? 300);
   const maxRetryAfterMs = Math.max(50, opts?.maxRetryAfterMs ?? 3000);
   const sleepFn = opts?.sleepFn ?? ((ms: number) => new Promise((r) => setTimeout(r, ms)));

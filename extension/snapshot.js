@@ -628,6 +628,113 @@
     }
   } catch {}
 
+  // --- STATUS TABS / BADGES WITH COUNTS ---
+  const statusTabs = [];
+  const seenStatusTabKeys = new Set();
+  try {
+    const tabCandidates = queryAll(
+      '[role="tab"], .tab, .nav-tab, .filter-tab, .status-tab, button, a[href]',
+    ).filter(visible);
+    for (const el of tabCandidates.slice(0, 80)) {
+      const txt = String(el.innerText || el.getAttribute("aria-label") || "")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (!txt || txt.length > 75) continue;
+      let label = "";
+      let count = null;
+      const mParen = txt.match(/^([a-zA-Z][a-zA-Z0-9\s\-/&]{1,40}?)\s*[\(\[]\s*(\d{1,6})\s*[\)\]]$/);
+      const mTrail = txt.match(/^([a-zA-Z][a-zA-Z0-9\s\-/&]{2,35}?)\s*(?::\s*|\s+)(\d{1,6})$/);
+      if (mParen) {
+        label = mParen[1].trim();
+        count = Number(mParen[2]);
+      } else if (mTrail && !/\b(?:page|step|20\d\d)\b/i.test(mTrail[1])) {
+        label = mTrail[1].trim();
+        count = Number(mTrail[2]);
+      } else {
+        const badgeChild = el.querySelector?.('.badge, .count, [data-count], span[class*="count" i], span[class*="badge" i]');
+        const bTxt = badgeChild ? String(badgeChild.innerText || badgeChild.getAttribute("data-count") || "").trim() : "";
+        if (/^\d{1,6}$/.test(bTxt)) {
+          count = Number(bTxt);
+          label = txt.replace(bTxt, "").trim() || txt;
+        }
+      }
+      if (label && count !== null && Number.isFinite(count)) {
+        const k = `${label.toLowerCase()}|${count}`;
+        if (!seenStatusTabKeys.has(k)) {
+          seenStatusTabKeys.add(k);
+          statusTabs.push({
+            label,
+            rawText: txt,
+            count,
+            active:
+              el.getAttribute("aria-selected") === "true" ||
+              el.classList.contains("active") ||
+              el.classList.contains("selected") ||
+              undefined,
+            selector: cssPath(el),
+          });
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  // --- FILE / PDF / LABEL ELEMENTS ---
+  const fileElements = [];
+  try {
+    const LABEL_NAME_RE =
+      /(?:shipping[\s_-]*label|airway[\s_-]*bill|waybill|awb|docket|courier[\s_-]*label|manifest|label)/i;
+
+    for (const el of queryAll('embed[type*="pdf" i], object[type*="pdf" i], iframe[src*=".pdf" i], a[href*=".pdf" i], a[download], a[href*="label" i]').filter(visible).slice(0, 12)) {
+      const srcOrHref = el.getAttribute("src") || el.getAttribute("data") || el.getAttribute("href") || "";
+      const name = String(
+        el.innerText || el.getAttribute("title") || el.getAttribute("aria-label") || el.getAttribute("download") || srcOrHref.split("/").pop() || "PDF/File",
+      )
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 120);
+      const r = el.getBoundingClientRect();
+      const isLabel = LABEL_NAME_RE.test(`${name} ${srcOrHref}`);
+      fileElements.push({
+        kind: /\.pdf/i.test(srcOrHref) || el.tagName !== "A" ? "pdf" : "download_link",
+        name,
+        srcOrHref: srcOrHref.slice(0, 400) || undefined,
+        selector: cssPath(el),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        isShippingLabel: isLabel || undefined,
+      });
+    }
+
+    for (const img of queryAll("img, canvas").filter(visible).slice(0, 15)) {
+      const alt = img.getAttribute("alt") || img.getAttribute("title") || img.getAttribute("aria-label") || "";
+      const src = img.getAttribute("src") || "";
+      const cls = String(img.className || "");
+      const isLabel = LABEL_NAME_RE.test(`${alt} ${src} ${cls}`);
+      if (!isLabel) continue;
+      const r = img.getBoundingClientRect();
+      const natW = img.naturalWidth || img.width || Math.round(r.width);
+      const natH = img.naturalHeight || img.height || Math.round(r.height);
+      const isOversized = natW >= 700 && natH >= 900;
+      fileElements.push({
+        kind: "image",
+        name: (alt || "Shipping Label").trim().slice(0, 120),
+        srcOrHref: src && !src.startsWith("data:") ? src.slice(0, 400) : undefined,
+        selector: cssPath(img),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+        naturalWidth: natW,
+        naturalHeight: natH,
+        isShippingLabel: true,
+        isOversized: isOversized || undefined,
+        oversizeReason: isOversized ? `Label canvas (${natW}x${natH}px) extra margin ke saath oversized dikh raha hai` : undefined,
+      });
+    }
+  } catch {
+    // Non-fatal
+  }
+
   return {
     url: location.href.slice(0, 2000),
     origin: location.origin,
@@ -639,6 +746,8 @@
     controls,
     alerts,
     tables,
+    statusTabs,
+    fileElements,
     text: raw.slice(0, 8000),
     truncated: raw.length > 8000,
     pageCompleteness,

@@ -55,6 +55,18 @@ import { mapFriendlyError, type FriendlyErrorResult } from "@/shared/friendly-er
 import { can, type PermissionLevel } from "@/shared/permissions";
 import { permissionDeniedMessage } from "@/shared/permissions";
 import { checkUrl } from "@/shared/restricted-url";
+import {
+  evaluateTargetSafetyGate,
+  isConsequentialActionOrTarget,
+} from "@/shared/universal-approval";
+import {
+  classifyListingOrFormReview,
+  enforceHsnGstUncertaintyAndDisclaimer,
+  formatStructuredListingReview,
+  isListingOrFormReviewRequest,
+} from "@/shared/listing-review";
+import { answerDeterministicCountQuery, buildGroundedHowTo } from "@/shared/silent-page-model";
+import { isShippingLabelCandidate } from "@/shared/label-crop";
 
 import {
   runUnifiedOrchestrator,
@@ -354,7 +366,7 @@ const TARGETED_ACTION_TYPES = new Set<BuddyActionType>([
   "uncheck",
 ]);
 
-function resolveReplyTargetAndDisambiguation(params: {
+export function resolveReplyTargetAndDisambiguation(params: {
   reply: BuddyReply;
   snapshot: PageSnapshot | null;
   question: string;
@@ -405,13 +417,21 @@ function resolveReplyTargetAndDisambiguation(params: {
   let disambiguationCandidates: AskOutput["disambiguationCandidates"] = null;
   let lowConfidenceTarget = false;
 
+  const isConsequentialTarget = isConsequentialActionOrTarget({
+    actionType,
+    targetText: reply.targetText || reply.targetField || element?.name || question,
+    selector: highlightSelector,
+  });
+
   if (
     snapshot &&
     actionType &&
     TARGETED_ACTION_TYPES.has(actionType) &&
-    (!element || reply.confidence === "low")
+    (!element ||
+      reply.confidence === "low" ||
+      (isConsequentialTarget && reply.confidence !== "high"))
   ) {
-    const matchQuery = reply.targetText || reply.targetField || question;
+    const matchQuery = reply.targetText || reply.targetField || element?.name || question;
     const preferEditable =
       actionType === "type" ||
       actionType === "fill" ||
@@ -419,46 +439,86 @@ function resolveReplyTargetAndDisambiguation(params: {
       actionType === "check" ||
       actionType === "uncheck";
     const matchRes = matchSnapshotTargets(matchQuery, snapshot, { preferEditable });
+    const safetyGate = evaluateTargetSafetyGate({
+      actionType,
+      targetText: matchQuery,
+      selector: highlightSelector,
+      confidence: reply.confidence,
+      lowConfidenceTarget: matchRes.confidence === "low" || !matchRes.best,
+      ambiguous: matchRes.ambiguous,
+      candidateCount: matchRes.candidates.length,
+    });
 
     if (
       matchRes.best &&
       !matchRes.ambiguous &&
+      safetyGate.allowed &&
       (matchRes.confidence === "high" ||
-        (matchRes.confidence === "medium" && actionType === "point"))
+        (!isConsequentialTarget && matchRes.confidence === "medium" && actionType === "point"))
     ) {
       element = matchRes.best.element;
       highlightSelector = matchRes.best.selector;
       targetRect = matchRes.best.element.rect ?? null;
       reply.highlight = matchRes.best.ref;
     } else if (
-      matchRes.candidates.length > 0 &&
-      (matchRes.ambiguous || matchRes.confidence === "low") &&
-      actionType !== "point"
+      actionType !== "point" &&
+      (matchRes.ambiguous ||
+        matchRes.confidence === "low" ||
+        !safetyGate.allowed ||
+        (isConsequentialTarget && (reply.confidence === "low" || matchRes.candidates.length !== 1)))
     ) {
-      disambiguationCandidates = matchRes.candidates.slice(0, 3).map((c, idx) => ({
-        index: idx + 1,
-        ref: c.ref,
-        role: c.role,
-        name: c.name,
-        selector: c.selector,
-      }));
+      if (matchRes.candidates.length > 0) {
+        disambiguationCandidates = matchRes.candidates.slice(0, 3).map((c, idx) => ({
+          index: idx + 1,
+          ref: c.ref,
+          role: c.role,
+          name: c.name,
+          selector: c.selector,
+        }));
+      }
       lowConfidenceTarget = true;
       actionType = "ask_clarification";
       reply.actionType = "ask_clarification";
       reply.needsClarification = true;
       highlightSelector = null;
       targetRect = null;
-      const optionList = disambiguationCandidates
-        .map((c) => `${c.index}) ${c.name} (${c.role})`)
-        .join("  ");
-      reply.clarificationQuestion =
-        language === "english"
-          ? `Multiple controls match (${optionList}). Which one should I use?`
-          : `Ye options mile: ${optionList}. Inmein se kaunsa choose karun?`;
-      if (!reply.answer.includes(optionList)) {
+      if (disambiguationCandidates && disambiguationCandidates.length > 0) {
+        const optionList = disambiguationCandidates
+          .map((c) => `${c.index}) ${c.name} (${c.role})`)
+          .join("  ");
+        reply.clarificationQuestion =
+          language === "english"
+            ? `Multiple or uncertain controls match (${optionList}). Which one should I use?`
+            : `Ye options mile: ${optionList}. Inmein se kaunsa choose karun?`;
+        if (!reply.answer.includes(optionList)) {
+          reply.answer = reply.clarificationQuestion;
+        }
+      } else {
+        reply.clarificationQuestion =
+          language === "english"
+            ? `I am not confident which exact control matches "${matchQuery}". Please point or specify the exact button/field before I act.`
+            : `"${matchQuery}" ka exact control clear nahi hai (low confidence). Kripya exact button/field confirm karein before proceeding.`;
         reply.answer = reply.clarificationQuestion;
       }
     }
+  } else if (
+    actionType &&
+    TARGETED_ACTION_TYPES.has(actionType) &&
+    actionType !== "point" &&
+    isConsequentialTarget &&
+    (reply.confidence === "low" || !element)
+  ) {
+    lowConfidenceTarget = true;
+    actionType = "ask_clarification";
+    reply.actionType = "ask_clarification";
+    reply.needsClarification = true;
+    highlightSelector = null;
+    targetRect = null;
+    reply.clarificationQuestion =
+      language === "english"
+        ? "This action looks consequential (send/submit/publish/pay/delete) and target confidence is low. Please confirm the exact target before proceeding."
+        : "Yeh action important hai (send/submit/publish/pay/delete) aur target clear nahi hai. Kripya exact target confirm karein.";
+    reply.answer = reply.clarificationQuestion;
   }
 
   return {
@@ -1432,8 +1492,17 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     chatMode: isGeneralChat ? "general" : "page",
     detectedPageContext: isGeneralChat ? null : detectedPageContext,
   });
+  const isLabelDoc = Boolean(
+    input.uploadedDocumentSummary &&
+    isShippingLabelCandidate({
+      fileName: input.uploadedDocumentSummary.fileName,
+      documentType: input.uploadedDocumentSummary.documentType,
+    }),
+  );
   const rawDocSummary = input.uploadedDocumentSummary
-    ? `UPLOADED DOCUMENT IN SESSION:\nFile: ${input.uploadedDocumentSummary.fileName} (Type: ${input.uploadedDocumentSummary.documentType})\nAvailable extracted fields: ${input.uploadedDocumentSummary.availableFields.join(", ") || "none"}`
+    ? isLabelDoc
+      ? `UPLOADED DOCUMENT IN SESSION:\nFile: ${input.uploadedDocumentSummary.fileName} (Type: shipping_label)\nPersonal customer data withheld from LLM unless user approves.`
+      : `UPLOADED DOCUMENT IN SESSION:\nFile: ${input.uploadedDocumentSummary.fileName} (Type: ${input.uploadedDocumentSummary.documentType})\nAvailable extracted fields: ${input.uploadedDocumentSummary.availableFields.join(", ") || "none"}`
     : "";
   const docWrap = rawDocSummary
     ? wrapUntrustedContent("uploaded_document", rawDocSummary, correlationId)
@@ -1508,6 +1577,18 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
   if (!isGeneralChat && unifiedResult.engineInsightsBlock) {
     orchestrationHintParts.push(`ENGINE INSIGHTS:\n${unifiedResult.engineInsightsBlock}`);
   }
+  if (
+    !isGeneralChat &&
+    safeSnapshot &&
+    /\b(?:kaise\s+kar|how\s+to|steps\s+batao|kya\s+step)\b/i.test(question)
+  ) {
+    const grounded = buildGroundedHowTo(question, safeSnapshot, detectedPageContext.effectiveType);
+    if (grounded) {
+      orchestrationHintParts.push(
+        `GROUNDED PAGE STEPS (name only real buttons visible on this page; skip missing optional steps):\n${grounded.answer}`,
+      );
+    }
+  }
   const orchestrationHintBlock = orchestrationHintParts.length
     ? `\n\n${orchestrationHintParts.join("\n")}`
     : "";
@@ -1527,6 +1608,44 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     language: persona.language,
     contextType: detectedPageContext.effectiveType,
   });
+
+  if (!isGeneralChat && safeSnapshot) {
+    const countRes = answerDeterministicCountQuery(question, safeSnapshot);
+    if (countRes) {
+      return {
+        taskId,
+        reply: {
+          answer: countRes.answer,
+          highlight: null,
+          confidence: countRes.confirmed ? "high" : "low",
+          needs: null,
+          emotion: countRes.confirmed ? "happy" : "concerned",
+        },
+        highlightSelector: null,
+        targetSelector: null,
+        actionType: null,
+        buddyName: persona.name,
+        permission,
+        model: "deterministic-dom",
+        activeProvider: "page_dom_deterministic",
+        latencyMs: 1,
+        fellBack: false,
+        aiFallbackUsed: false,
+        providerWarning: null,
+        providerFailure: null,
+        recommendedMode,
+        orchestration: unifiedResult.orchestration,
+        sessionContext: unifiedResult.sessionContext,
+        proactiveSuggestions: unifiedResult.proactiveSuggestions ?? [],
+        workflowDraft: unifiedResult.workflowDraft ?? null,
+        costTelemetry:
+          unifiedResult.costTelemetry ?? unifiedResult.sessionContext.costTelemetry ?? null,
+        detectedPageContext,
+        untrustedContentWarning,
+        intentCategory: requestClass.intentCategory,
+      };
+    }
+  }
 
   const autoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
   const hasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
@@ -1629,6 +1748,16 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
           allowModelFailover: !hasExplicitModel && !strictSelection,
         });
     const reply = parseBuddyReply(result.text);
+    if (
+      !isGeneralChat &&
+      safeSnapshot &&
+      isListingOrFormReviewRequest(question) &&
+      !(/VERIFIED ERRORS/i.test(reply.answer) && /PROBABLE RISKS/i.test(reply.answer))
+    ) {
+      const reviewBlock = formatStructuredListingReview(classifyListingOrFormReview(safeSnapshot));
+      reply.answer = `${reply.answer}\n\n${reviewBlock}`.trim();
+    }
+    reply.answer = enforceHsnGstUncertaintyAndDisclaimer(reply.answer, question);
     if (untrustedContentWarning && !reply.answer.includes("Security Notice")) {
       reply.answer = `⚠️ ${untrustedContentWarning}\n\n${reply.answer}`;
     }
@@ -1965,8 +2094,17 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     chatMode: isGeneralChat ? "general" : "page",
     detectedPageContext: isGeneralChat ? null : detectedPageContext,
   });
+  const isGuestLabelDoc = Boolean(
+    input.uploadedDocumentSummary &&
+    isShippingLabelCandidate({
+      fileName: input.uploadedDocumentSummary.fileName,
+      documentType: input.uploadedDocumentSummary.documentType,
+    }),
+  );
   const rawDocSummary = input.uploadedDocumentSummary
-    ? `UPLOADED DOCUMENT IN SESSION:\nFile: ${input.uploadedDocumentSummary.fileName} (Type: ${input.uploadedDocumentSummary.documentType})\nAvailable extracted fields: ${input.uploadedDocumentSummary.availableFields.join(", ") || "none"}`
+    ? isGuestLabelDoc
+      ? `UPLOADED DOCUMENT IN SESSION:\nFile: ${input.uploadedDocumentSummary.fileName} (Type: shipping_label)\nPersonal customer data withheld from LLM unless user approves.`
+      : `UPLOADED DOCUMENT IN SESSION:\nFile: ${input.uploadedDocumentSummary.fileName} (Type: ${input.uploadedDocumentSummary.documentType})\nAvailable extracted fields: ${input.uploadedDocumentSummary.availableFields.join(", ") || "none"}`
     : "";
   const docWrap = rawDocSummary
     ? wrapUntrustedContent("uploaded_document", rawDocSummary, guestCorrelationId)
@@ -2033,6 +2171,18 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
   if (!isGeneralChat && unifiedResult.engineInsightsBlock) {
     orchestrationHintParts.push(`ENGINE INSIGHTS:\n${unifiedResult.engineInsightsBlock}`);
   }
+  if (
+    !isGeneralChat &&
+    safeSnapshot &&
+    /\b(?:kaise\s+kar|how\s+to|steps\s+batao|kya\s+step)\b/i.test(question)
+  ) {
+    const grounded = buildGroundedHowTo(question, safeSnapshot, detectedPageContext.effectiveType);
+    if (grounded) {
+      orchestrationHintParts.push(
+        `GROUNDED PAGE STEPS (name only real buttons visible on this page; skip missing optional steps):\n${grounded.answer}`,
+      );
+    }
+  }
   const orchestrationHintBlock = orchestrationHintParts.length
     ? `\n\n${orchestrationHintParts.join("\n")}`
     : "";
@@ -2045,6 +2195,44 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     language: persona.default_language,
     contextType: detectedPageContext.effectiveType,
   });
+
+  if (!isGeneralChat && safeSnapshot) {
+    const countRes = answerDeterministicCountQuery(question, safeSnapshot);
+    if (countRes) {
+      return {
+        taskId: null,
+        reply: {
+          answer: countRes.answer,
+          highlight: null,
+          confidence: countRes.confirmed ? "high" : "low",
+          needs: null,
+          emotion: countRes.confirmed ? "happy" : "concerned",
+        },
+        highlightSelector: null,
+        targetSelector: null,
+        actionType: null,
+        buddyName: persona.name,
+        permission,
+        model: "deterministic-dom",
+        activeProvider: "page_dom_deterministic",
+        latencyMs: 1,
+        fellBack: false,
+        aiFallbackUsed: false,
+        providerWarning: null,
+        providerFailure: null,
+        recommendedMode,
+        orchestration: unifiedResult.orchestration,
+        sessionContext: unifiedResult.sessionContext,
+        proactiveSuggestions: unifiedResult.proactiveSuggestions ?? [],
+        workflowDraft: unifiedResult.workflowDraft ?? null,
+        costTelemetry:
+          unifiedResult.costTelemetry ?? unifiedResult.sessionContext.costTelemetry ?? null,
+        detectedPageContext,
+        untrustedContentWarning,
+        intentCategory: requestClass.intentCategory,
+      };
+    }
+  }
 
   const autoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
   const hasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
@@ -2148,6 +2336,16 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
         });
 
     const reply = parseBuddyReply(result.text);
+    if (
+      !isGeneralChat &&
+      safeSnapshot &&
+      isListingOrFormReviewRequest(question) &&
+      !(/VERIFIED ERRORS/i.test(reply.answer) && /PROBABLE RISKS/i.test(reply.answer))
+    ) {
+      const reviewBlock = formatStructuredListingReview(classifyListingOrFormReview(safeSnapshot));
+      reply.answer = `${reply.answer}\n\n${reviewBlock}`.trim();
+    }
+    reply.answer = enforceHsnGstUncertaintyAndDisclaimer(reply.answer, question);
     if (untrustedContentWarning && !reply.answer.includes("Security Notice")) {
       reply.answer = `⚠️ ${untrustedContentWarning}\n\n${reply.answer}`;
     }

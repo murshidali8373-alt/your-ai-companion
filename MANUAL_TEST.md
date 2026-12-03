@@ -1,51 +1,66 @@
-# AI Buddy — Desktop Chrome Manual Test Checklist (Part B)
+# Manual Chrome Verification Checklist — AI Buddy Universal Operator
 
-> **Environment note:** Browser UI, live Chrome Web Speech API microphone capture, and real-site DOM interaction tests cannot be executed inside the headless build container and must be verified manually in Desktop Chrome.
+Use the safe offline pages in `test-fixtures/` (open directly in Chrome via `file:///.../test-fixtures/...` — no server needed for fixtures; enable **"Allow access to file URLs"** in `chrome://extensions` -> AI Buddy -> Details if opening `file://` URLs).
 
-## Prerequisites
-1. Run `npm run package:extension` and load the unpacked `extension/` folder via `chrome://extensions` (Developer mode enabled).
-2. Ensure backend is running (`npm run dev` or configured deployment URL) and open the AI Buddy Side Panel on a test webpage (e.g., an e-commerce seller dashboard, a form page, and a Google/AI chat page).
-3. In **AI Models**, test both configured provider mode and error simulation modes below.
+Load the packaged extension (`dist/` or unzipped `public/ai-buddy-extension.zip`) in Desktop Chrome via `chrome://extensions` (Developer Mode -> Load unpacked) and connect to your backend URL in Settings.
 
 ---
 
-## Scenario 1 — Hindi / Devanagari Voice Recognition (`"भेजो"` / `"नया लिस्टिंग खोलो"`)
-1. Click **🎤 Talk** in the Side Panel composer.
-2. Speak **"नया लिस्टिंग खोलो"** (or **"भेजो"**) clearly into the microphone.
-3. **Verify:**
-   - Microphone recognition listens in `hi-IN` / `en-IN` and populates the inline review bar (`#voiceReviewBar`) showing `Maine ye suna: "..."` with the Latin transliteration (`naya listing kholo` / `bhejo`).
-   - Edit the transcript if desired, then click **Bhejo / Run** (or press `Enter`).
-   - Buddy resolves **"नया लिस्टिंग खोलो"** to the **New Listing** control on the page (or highlights/asks if multiple controls match) without clicking any unrelated element.
-4. Also test denying microphone permission in Chrome site settings and verify Buddy shows a clear permission notice while keeping text chat fully functional.
+## 1. Location Query (Locate + Highlight, No Click)
+- **Page**: Open `test-fixtures/orders.html`.
+- **Test Input**: Ask `"orders kahan hain"` or `"Ready to Ship kahan hai"`.
+- **Expected**:
+  - Page scrolls to the matching control (`Pending (5)` or `Ready to Ship (0)`).
+  - Visual highlight box + Lamba Haath arm points directly at the control.
+  - Buddy replies naming the exact visible DOM label without clicking it.
 
-## Scenario 2 — Typo-Tolerant & Disambiguated Commands (`"sbmit"`, ambiguous controls)
-1. Open a page with a visible **Submit** button (and test another page with 2+ **Delete** buttons).
-2. Type `sbmit` or `sbmit button click karo` in chat and press `Enter`.
-3. **Verify:**
-   - `sbmit` normalizes and matches **Submit** via Levenshtein fuzzy matching, respecting the approval gate for consequential actions before submitting.
-4. On a page with 2+ identical controls (e.g., multiple **Delete** buttons), type `Delete button click karo`.
-5. **Verify:**
-   - Buddy refuses to guess blindly and renders **2–3 clickable candidate buttons** right inside the chat bubble (`1. Delete (...)`, `2. Delete (...)`).
-   - Clicking one of the candidate buttons directly executes only that target element and disables the candidate buttons in that message.
+## 2. Deterministic Count Query
+- **Case A (Tab Badge Present)**: On `test-fixtures/orders.html`, ask `"kitne orders pending hain"` or `"kitne orders hain"`.
+  - **Expected**: Exact number `5` and DOM source (`"Page par 'Pending (5)' dikh raha hai"`). Zero guessed numbers.
+- **Case B (After Clicking Accept on 1 Row)**: Click `"Accept"` on `ORD-1001` in `orders.html`, then ask `"kitne orders pending hain"`.
+  - **Expected**: Updates deterministically to `4` from `'Pending (4)'`.
+- **Case C (No Count in DOM)**: Open `test-fixtures/chat.html` and ask `"kitne orders hain"`.
+  - **Expected**: Explicitly replies starting with `"unknown"` explaining no count was confirmed in DOM.
 
-## Scenario 3 — Casual Small Talk + Browser Action in the Same Conversation
-1. While on a web builder, seller panel, or form page, send `Hi, kaise ho?` followed by `What is GST?`.
-2. **Verify:**
-   - Buddy responds naturally as a conversational chat assistant without forcing form fills, clicks, or "cannot read page" errors.
-3. In the same chat session, next send `Orders tab kahan hai?` or `Submit button highlight karo`.
-4. **Verify:**
-   - Buddy transitions smoothly to page mode, explains briefly what it is locating and why, and highlights/points at the exact target.
+## 3. Grounded How-To Query (`"kaise karna hai"`)
+- **Page**: Open `test-fixtures/orders.html`.
+- **Test Input**: Ask `"yeh orders kaise process karna hai?"`.
+- **Expected**:
+  - Replies with 2–5 short numbered steps naming the actual buttons/tabs visible on the page (`Pending (5)`, `Accept`, `Ready to Ship (0)`).
+  - Does not invent absent buttons.
 
-## Scenario 4 — Simulated Server Down / Network Failure (`network_down` & `503`)
-1. Temporarily stop the local server (`Ctrl+C`) or point Server URL in **Settings** to an unreachable port (e.g., `http://127.0.0.1:3999`).
-2. Send a message in Side Panel chat.
-3. **Verify:**
-   - Background service worker retries transient errors up to 2 times (3 total attempts) before failing.
-   - Side Panel displays a clear Hinglish error message (no raw stack traces in the main bubble) with a collapsible **Details** toggle (`<details><summary>Details</summary>`) and a working **↻ Retry** button.
+## 4. Direct Click Command (`"click kar do"`)
+- **Case A (Single Highlighted Target)**: On `test-fixtures/orders.html`, first ask `"Ready to Ship kahan hai"` (highlights `Ready to Ship (0)`), then type `"click kar do"`.
+  - **Expected**: Clicks `Ready to Ship (0)` and verifies activation.
+- **Case B (Ambiguous Page Controls)**: On `test-fixtures/orders.html`, type `"Accept par click kar do"` (when 5 `"Accept"` buttons exist).
+  - **Expected**: Does NOT click automatically; asks user to clarify from the candidate buttons.
 
-## Scenario 5 — HTTP 429 Rate Limit Handling (`Retry after N seconds`)
-1. Trigger rate limiting (`HTTP 429` with `Retry-After`) from the API endpoint or backend test proxy.
-2. **Verify:**
-   - Side Panel shows the friendly Hinglish message containing **`Retry after <N> seconds`**.
-   - Technical HTTP details stay collapsed inside **Details**.
-   - Clicking **↻ Retry** after the wait period recovers cleanly.
+## 5. Bulk Consequential Action (Accept Orders Batch)
+- **Page**: Open a fresh `test-fixtures/orders.html` (all 5 rows in `"Pending"`).
+- **Test Input**: Type `"saare orders accept kar do"`.
+- **Expected**:
+  - Buddy finds all 5 `"Accept"` buttons, lists the count (`5`) + summary, and shows `#bulkApprovalCard` asking ONE batch approval (`"5 orders accept karun?"`).
+  - No row changes before clicking **Approve** / typing `"haan"`.
+  - After approval, Buddy clicks rows `ORD-1001`..`ORD-1005` sequentially, each row visibly changes to `"Accepted"`, verifies each row, NEVER exceeds 5 clicks, and reports `done 5, failed 0, unverified 0`.
+  - Pressing **Pause** or **Stop** mid-run halts remaining clicks immediately.
+
+## 6. Playbook Data with Absent Optional Step (`orders-no-rtd.html`)
+- **Page**: Open `test-fixtures/orders-no-rtd.html` (has `"Pending (5)"` and `"Accept"` buttons, NO `"Ready to Ship"` tab).
+- **Test Input**: Ask `"orders accept aur process kaise karna hai?"`.
+- **Expected**:
+  - Live DOM wins over playbook expectations: the absent `Ready to Ship / RTD` step is skipped cleanly with `"yahan iski zaroorat nahi dikh rahi"`.
+
+## 7. Chat Interface Approval Loop (`chat.html`)
+- **Page**: Open `test-fixtures/chat.html`.
+- **Test Input**: Ask Buddy to draft a short reply to the customer (`"customer ko polite reply likho"`), then approve filling and sending.
+- **Expected**:
+  - Buddy drafts first, asks confirmation before typing/sending, fills `#replyBox`, and clicks `Send` only after explicit approval, appending the reply to `#chatThread`.
+
+## 8. Oversized Shipping Label Local Crop + Privacy Check (`shipping-label.pdf`)
+- **File**: Attach `test-fixtures/shipping-label.pdf` (oversized A4 `595x842pt` PDF with sample label in the top-left quarter and synthetic placeholder data only) in AI Buddy side panel chat.
+- **Expected**:
+  - Side panel shows the PII warning (do not send customer data externally or to AI without approval) and offers `"crop karun?"` (`#labelCropCard`) with preset (`content_auto`, `4x6_thermal`, `a6`).
+  - Network tab check: NO external upload and NO Gemini/LLM API call occurs (`llmSkippedForPrivacy: true`) unless explicitly approved.
+  - Click **Crop Locally**:
+    - Workspace `crop_label` (`pdf-lib`) creates `shipping-label_cropped.pdf` cropped down from A4 (`595x842pt`) while preserving the original file intact.
+    - Preview/download link (`#labelCropDownloadLink`) lets you inspect/download the cropped PDF locally.

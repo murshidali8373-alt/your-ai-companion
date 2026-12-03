@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "note": "Playbooks are declarative hints only. Live page DOM signals always override playbook steps. No playbook ever restricts any Buddy or site.",
+  "playbooks": [
+    {
+      "id": "meesho_orders_v1",
+      "name": "Meesho Supplier Orders Flow",
+      "source": "user-provided, unverified",
+      "domainPatterns": ["^supplier\\.meesho\\.com$"],
+      "contextTypes": ["seller_listing_panel"],
+      "steps": [
+        {
+          "id": "open_pending",
+          "label": "Pending Orders tab khol kar list check karo",
+          "buttonLabels": ["Pending", "Pending Orders"],
+          "optional": false
+        },
+        {
+          "id": "accept_orders",
+          "label": "Pending orders select karke Accept button click karo",
+          "buttonLabels": ["Accept", "Accept Orders", "Accept Selected"],
+          "optional": false
+        },
+        {
+          "id": "rtd_optional",
+          "label": "Ready to Ship / RTD button dabao",
+          "buttonLabels": ["Ready to Ship", "RTD"],
+          "optional": true,
+          "skipMessage": "yahan iski zaroorat nahi dikh rahi"
+        },
+        {
+          "id": "download_label",
+          "label": "Shipping label ya manifest download karo",
+          "buttonLabels": ["Label", "Download Label", "Print Label", "Manifest"],
+          "optional": true,
+          "skipMessage": "yahan iski zaroorat nahi dikh rahi"
+        }
+      ]
+    },
+    {
+      "id": "universal_queue_workflow_v1",
+      "name": "Universal Portal Queue & Form Flow",
+      "source": "built-in-generic",
+      "domainPatterns": [".*"],
+      "contextTypes": ["seller_listing_panel", "generic_form", "government_tax_portal", "unknown"],
+      "steps": [
+        {
+          "id": "open_queue_tab",
+          "label": "Pending / Queue tab kholo",
+          "buttonLabels": ["Pending", "Open", "Queue", "Review", "Active"],
+          "optional": true,
+          "skipMessage": "yahan iski zaroorat nahi dikh rahi"
+        },
+        {
+          "id": "primary_action",
+          "label": "Primary action button run karo (approval ke baad)",
+          "buttonLabels": ["Accept", "Approve", "Process", "Submit", "Dispatch", "Save"],
+          "optional": true,
+          "skipMessage": "yahan iski zaroorat nahi dikh rahi"
+        },
+        {
+          "id": "export_or_download",
+          "label": "Document / label / receipt download karo",
+          "buttonLabels": ["Download", "Export", "Label", "Print", "Receipt"],
+          "optional": true,
+          "skipMessage": "yahan iski zaroorat nahi dikh rahi"
+        }
+      ]
+    }
+  ]
+}

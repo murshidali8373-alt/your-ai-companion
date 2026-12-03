@@ -1416,6 +1416,69 @@
           grid-template-columns: 1fr;
         }
       }
+
+      /* Launch Readiness: 3-Group Review & First-Run Provider Banner */
+      .first-run-provider-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 10px;
+        margin-bottom: 6px;
+        border-radius: 8px;
+        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid rgba(245, 158, 11, 0.42);
+        font-size: 11px;
+        color: var(--warning-text);
+      }
+      .first-run-provider-banner[hidden] {
+        display: none;
+      }
+      .review-groups-card {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 4px;
+      }
+      .review-group {
+        border-radius: 7px;
+        padding: 6px 8px;
+        border: 1px solid var(--border);
+        background: var(--bg-inset);
+      }
+      .review-group.verified {
+        border-color: rgba(239, 68, 68, 0.45);
+        background: rgba(239, 68, 68, 0.08);
+      }
+      .review-group.risk {
+        border-color: rgba(245, 158, 11, 0.45);
+        background: rgba(245, 158, 11, 0.08);
+      }
+      .review-group.improvement {
+        border-color: rgba(6, 182, 212, 0.38);
+        background: rgba(6, 182, 212, 0.07);
+      }
+      .review-group-title {
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.03em;
+        margin-bottom: 3px;
+      }
+      .review-group.verified .review-group-title {
+        color: var(--destructive-text);
+      }
+      .review-group.risk .review-group-title {
+        color: var(--warning-text);
+      }
+      .review-group.improvement .review-group-title {
+        color: var(--accent-cyan);
+      }
+      .review-group-list {
+        margin: 0;
+        padding-left: 14px;
+        font-size: 11px;
+        line-height: 1.4;
+      }
     </style>
   </head>
   <body>
@@ -1773,6 +1836,21 @@
             <option value="generic_form">Form</option>
             <option value="unknown">General</option>
           </select>
+        </div>
+
+        <!-- FIRST-RUN NO PROVIDER BANNER -->
+        <div id="firstRunProviderBanner" class="first-run-provider-banner" role="alert" hidden>
+          <span id="firstRunProviderBannerText">
+            ⚠️ Koi AI provider configure nahi hai — pehle Settings mein provider chuno.
+          </span>
+          <button
+            type="button"
+            id="firstRunOpenSettingsBtn"
+            class="ghost"
+            style="padding: 3px 8px; font-size: 10px; white-space: nowrap"
+          >
+            Open Settings
+          </button>
         </div>
 
         <!-- CONVERSATION HISTORY -->
@@ -2607,7 +2685,7 @@
         <div class="section-card">
           <div class="section-card-title">
             <span>🤖 AI Provider Selection</span>
-            <span id="activeProviderStatusBadge" class="step-status-tag completed">Connected</span>
+            <span id="activeProviderStatusBadge" class="step-status-tag pending">Checking…</span>
           </div>
           <select
             id="providerSelector"
@@ -3193,14 +3271,6 @@
             >
               🖥️ Open Dashboard
             </button>
-            <button
-              type="button"
-              id="settingsSelfHealStatusBtn"
-              class="ghost"
-              style="padding: 4px 8px; font-size: 10px"
-            >
-              🩺 Self-Heal Status
-            </button>
           </div>
           <div
             id="settingsClearStorageConfirmRow"
@@ -3230,12 +3300,6 @@
             role="status"
             aria-live="polite"
             style="font-size: 10px; color: var(--accent-cyan); display: none; margin-top: 4px"
-          ></span>
-          <span
-            id="settingsSelfHealFeedback"
-            role="status"
-            aria-live="polite"
-            style="font-size: 10px; color: var(--text-muted); display: none; margin-top: 4px"
           ></span>
         </div>
       </div>
@@ -3275,23 +3339,6 @@
           </div>
         </div>
         <div id="planStepsList" class="plan-steps-list"></div>
-        <pre
-          id="planLogsBox"
-          style="
-            margin: 4px 0 0 0;
-            font-size: 9px;
-            line-height: 1.35;
-            color: var(--text-muted);
-            background: var(--bg-inset);
-            padding: 5px;
-            border-radius: var(--radius-sm);
-            border: 1px solid var(--border);
-            max-height: 90px;
-            overflow: auto;
-            white-space: pre-wrap;
-          "
-          hidden
-        ></pre>
         <div style="display: flex; gap: 4px; margin-top: 2px; flex-wrap: wrap">
           <button
             type="button"
@@ -3338,14 +3385,6 @@
             hidden
           >
             🔄 Retry
-          </button>
-          <button
-            type="button"
-            id="planInspectLogsBtn"
-            class="ghost"
-            style="padding: 3px 8px; font-size: 10px"
-          >
-            🪵 Logs
           </button>
           <button
             type="button"
@@ -3431,98 +3470,6 @@
         </div>
       </div>
 
-      <!-- Self-Healing Granular Approval Card -->
-      <div id="selfHealCard" class="confirm-card" hidden>
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px">
-          <h4 style="font-size: 11px; color: var(--info-text)">
-            🩺 Self-Healing Repair & Verification
-          </h4>
-          <span id="selfHealAttributionBadge" class="status-badge" style="font-size: 9px"
-            >triaged</span
-          >
-        </div>
-        <p
-          id="selfHealSummary"
-          style="font-size: 11px; color: var(--text-muted); margin-top: 2px"
-        ></p>
-        <pre
-          id="selfHealPreview"
-          hidden
-          style="
-            margin: 6px 0 0;
-            font-size: 10px;
-            line-height: 1.35;
-            color: var(--text);
-            background: var(--bg-inset);
-            padding: 6px;
-            border-radius: var(--radius-sm);
-            border: 1px solid var(--border);
-            max-height: 120px;
-            overflow: auto;
-            white-space: pre-wrap;
-            word-break: break-word;
-            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-          "
-        ></pre>
-        <div style="display: flex; gap: 4px; margin-top: 6px; flex-wrap: wrap">
-          <button
-            type="button"
-            id="selfHealDiagnoseBtn"
-            class="ghost"
-            style="padding: 3px 7px; font-size: 10px"
-          >
-            Diagnose Only
-          </button>
-          <button
-            type="button"
-            id="selfHealShowCodeBtn"
-            class="ghost"
-            style="padding: 3px 7px; font-size: 10px"
-          >
-            Show Affected Code
-          </button>
-          <button
-            type="button"
-            id="selfHealPrepareBtn"
-            class="ghost"
-            style="padding: 3px 7px; font-size: 10px"
-          >
-            Prepare Repair
-          </button>
-          <button
-            type="button"
-            id="selfHealApplyBtn"
-            style="
-              padding: 3px 8px;
-              font-size: 10px;
-              background: var(--accent);
-              color: white;
-              border: none;
-              border-radius: var(--radius-sm);
-              font-weight: 600;
-            "
-          >
-            Apply &amp; Test
-          </button>
-          <button
-            type="button"
-            id="selfHealPrBtn"
-            class="ghost"
-            style="padding: 3px 7px; font-size: 10px"
-          >
-            Create GitHub PR
-          </button>
-          <button
-            type="button"
-            id="selfHealCancelBtn"
-            class="ghost"
-            style="padding: 3px 7px; font-size: 10px"
-          >
-            Cancel
-          </button>
-        </div>
-      </div>
-
       <!-- Action Confirmation Card -->
       <div id="confirmCard" class="confirm-card" hidden>
         <h4 style="font-size: 11px; color: var(--warning)">⚠️ Confirmation Needed</h4>
@@ -3551,6 +3498,93 @@
           >
             Cancel
           </button>
+        </div>
+      </div>
+
+      <!-- Bulk Batch Approval & Progress Card -->
+      <div id="bulkApprovalCard" class="confirm-card" hidden>
+        <h4 id="bulkApprovalTitle" style="font-size: 11px; color: var(--warning)">
+          📦 Bulk Action Approval
+        </h4>
+        <p id="bulkApprovalSummary" style="font-size: 11px; color: var(--text-muted); white-space: pre-line"></p>
+        <p id="bulkProgressText" style="font-size: 11px; color: var(--text); margin-top: 4px" hidden></p>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px">
+          <button
+            type="button"
+            id="bulkApproveBtn"
+            style="
+              padding: 4px 10px;
+              font-size: 11px;
+              background: var(--accent);
+              color: white;
+              border: none;
+              border-radius: var(--radius-sm);
+              font-weight: 600;
+            "
+          >
+            Approve Batch
+          </button>
+          <button type="button" id="bulkPauseBtn" class="ghost" style="padding: 4px 10px; font-size: 11px" hidden>
+            Pause
+          </button>
+          <button type="button" id="bulkStopBtn" class="ghost" style="padding: 4px 10px; font-size: 11px" hidden>
+            Stop
+          </button>
+          <button type="button" id="bulkCancelBtn" class="ghost" style="padding: 4px 10px; font-size: 11px">
+            Cancel
+          </button>
+        </div>
+      </div>
+
+      <!-- Local Label Crop Offer & Preview Card -->
+      <div id="labelCropCard" class="confirm-card" hidden>
+        <h4 id="labelCropTitle" style="font-size: 11px; color: var(--accent-cyan)">
+          ✂️ Oversized Shipping Label Detected — Crop karun?
+        </h4>
+        <p id="labelCropInfo" style="font-size: 11px; color: var(--text-muted); margin-top: 2px"></p>
+        <p id="labelCropPiiWarning" style="font-size: 10px; color: var(--warning); margin-top: 4px"></p>
+        <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px">
+          <select id="labelCropPreset" style="font-size: 11px; padding: 3px 6px">
+            <option value="content_auto">Auto Content Fit</option>
+            <option value="4x6_thermal">4x6 Thermal</option>
+            <option value="a6">A6 Label</option>
+          </select>
+          <button
+            type="button"
+            id="labelCropRunBtn"
+            style="
+              padding: 4px 10px;
+              font-size: 11px;
+              background: var(--accent);
+              color: white;
+              border: none;
+              border-radius: var(--radius-sm);
+              font-weight: 600;
+            "
+          >
+            Crop Locally
+          </button>
+          <button type="button" id="labelCropDismissBtn" class="ghost" style="padding: 4px 10px; font-size: 11px">
+            Dismiss
+          </button>
+        </div>
+        <div id="labelCropPreviewWrap" style="margin-top: 8px" hidden>
+          <img
+            id="labelCropPreviewImg"
+            alt="Cropped Label Preview"
+            style="max-width: 100%; max-height: 180px; border: 1px solid var(--border); border-radius: 4px; display: block"
+            hidden
+          />
+          <p id="labelCropResultNote" style="font-size: 11px; color: var(--text); margin-top: 4px"></p>
+          <a
+            id="labelCropDownloadLink"
+            href="#"
+            download="shipping_label_cropped"
+            style="font-size: 11px; color: var(--accent-cyan); font-weight: 600; display: inline-block; margin-top: 4px"
+            hidden
+          >
+            ⬇️ Download Cropped Copy (Original Kept)
+          </a>
         </div>
       </div>
 

@@ -127,6 +127,35 @@ export interface RichTextEditorSnapshotInfo {
   textPreview?: string;
 }
 
+export interface StatusTabSnapshotInfo {
+  label: string;
+  rawText: string;
+  count: number | null;
+  active?: boolean;
+  selector?: string;
+  ref?: string;
+}
+
+export interface PageTableSnapshotInfo {
+  headers: string[];
+  rows: string[][];
+}
+
+export interface PageFileElementInfo {
+  kind: "pdf" | "image" | "download_link";
+  name: string;
+  srcOrHref?: string;
+  selector?: string;
+  ref?: string;
+  width?: number;
+  height?: number;
+  naturalWidth?: number;
+  naturalHeight?: number;
+  isShippingLabel?: boolean;
+  isOversized?: boolean;
+  oversizeReason?: string;
+}
+
 export interface PageSnapshot {
   url: string;
   origin: string;
@@ -136,6 +165,9 @@ export interface PageSnapshot {
   forms: SnapshotElement[];
   controls: SnapshotElement[];
   alerts: SnapshotElement[];
+  tables?: PageTableSnapshotInfo[];
+  statusTabs?: StatusTabSnapshotInfo[];
+  fileElements?: PageFileElementInfo[];
   text: string;
   truncated: boolean;
   pageCompleteness?: PageCompleteness;

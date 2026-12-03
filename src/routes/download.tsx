@@ -35,7 +35,7 @@ const STEPS = [
 function Download() {
   const [busy, setBusy] = useState(false);
   const [activeBackendUrl, setActiveBackendUrl] = useState(
-    "https://ais-dev-5t53lwemhepi2nbkqb2reo-152127168827.asia-east1.run.app",
+    "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
   );
 
   useEffect(() => {
