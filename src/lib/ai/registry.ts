@@ -189,6 +189,15 @@ export function route(request: RouteRequest): ModelEntry[] {
     if (a.provider === "gemini" && b.provider !== "gemini") return -1;
     if (b.provider === "gemini" && a.provider !== "gemini") return 1;
 
+    // On OpenRouter, always prefer :free models (cost === 0) before paid models
+    if (
+      a.provider === "openrouter" &&
+      b.provider === "openrouter" &&
+      (a.cost === 0) !== (b.cost === 0)
+    ) {
+      return a.cost - b.cost;
+    }
+
     if (wantsReasoning && a.cost !== b.cost) return b.cost - a.cost; // strongest first
     if (wantsFast && a.speed !== b.speed) return a.speed - b.speed;
     if (wantsCheap && a.cost !== b.cost) return a.cost - b.cost;

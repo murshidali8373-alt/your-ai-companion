@@ -1,3 +1,6 @@
+import fs from "node:fs";
+import path from "node:path";
+
 /**
  * Server-only provider credential lookup. Never import from client code.
  * Gemini accepts either GEMINI_API_KEY or GOOGLE_API_KEY (Google AI Studio default name).
@@ -19,12 +22,38 @@ let envLoaded = false;
 export function ensureServerEnvLoaded(): void {
   if (envLoaded) return;
   envLoaded = true;
+  if (process.env["VITEST"] || process.env["NODE_ENV"] === "test") return;
   if (typeof process.loadEnvFile === "function") {
     try {
       process.loadEnvFile(".env");
     } catch {
       // .env is optional in container/cloud runtimes
     }
+  }
+  try {
+    const envPath = path.resolve(process.cwd(), ".env");
+    if (fs.existsSync(envPath)) {
+      const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith("#")) continue;
+        const eqIdx = line.indexOf("=");
+        if (eqIdx <= 0) continue;
+        const key = line.slice(0, eqIdx).trim();
+        let val = line.slice(eqIdx + 1).trim();
+        if (
+          (val.startsWith('"') && val.endsWith('"')) ||
+          (val.startsWith("'") && val.endsWith("'"))
+        ) {
+          val = val.slice(1, -1);
+        }
+        if (key && val && !isRealKey(process.env[key])) {
+          process.env[key] = val;
+        }
+      }
+    }
+  } catch {
+    // Ignore optional .env read errors
   }
 }
 
@@ -55,7 +84,7 @@ export function getOllamaBaseUrl(): string {
 export function inferProviderFromApiKey(key?: string | null): string | undefined {
   const trimmed = key?.trim();
   if (!trimmed || !isRealKey(trimmed)) return undefined;
-  if (trimmed.startsWith("AIza")) return "gemini";
+  if (trimmed.startsWith("AIza") || trimmed.startsWith("AQ.")) return "gemini";
   if (trimmed.startsWith("gsk_")) return "groq";
   if (trimmed.startsWith("sk-or-")) return "openrouter";
   if (trimmed.startsWith("hf_")) return "huggingface";

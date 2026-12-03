@@ -15261,7 +15261,7 @@ async function loadWorkflowsList() {
 function inferProviderFromApiKeyLocal(key) {
   const trimmed = typeof key === "string" ? key.trim() : "";
   if (!trimmed || trimmed.startsWith("MY_") || trimmed.includes("your-key")) return null;
-  if (trimmed.startsWith("AIza")) return "gemini";
+  if (trimmed.startsWith("AIza") || trimmed.startsWith("AQ.")) return "gemini";
   if (trimmed.startsWith("gsk_")) return "groq";
   if (trimmed.startsWith("sk-or-")) return "openrouter";
   if (trimmed.startsWith("hf_")) return "huggingface";

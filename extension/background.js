@@ -149,7 +149,7 @@ let selfHealRemoteForbidden = false;
 function inferProviderFromApiKeySw(key) {
   const trimmed = typeof key === "string" ? key.trim() : "";
   if (!trimmed || trimmed.startsWith("MY_") || trimmed.includes("your-key")) return null;
-  if (trimmed.startsWith("AIza")) return "gemini";
+  if (trimmed.startsWith("AIza") || trimmed.startsWith("AQ.")) return "gemini";
   if (trimmed.startsWith("gsk_")) return "groq";
   if (trimmed.startsWith("sk-or-")) return "openrouter";
   if (trimmed.startsWith("hf_")) return "huggingface";
@@ -2012,7 +2012,7 @@ async function generateAutonomousCompanionReply({
       : (() => {
           const t = typeof userApiKey === "string" ? userApiKey.trim() : "";
           if (!t || t.startsWith("MY_") || t.includes("your-key")) return null;
-          if (t.startsWith("AIza")) return "gemini";
+          if (t.startsWith("AIza") || t.startsWith("AQ.")) return "gemini";
           if (t.startsWith("gsk_")) return "groq";
           if (t.startsWith("sk-or-")) return "openrouter";
           if (t.startsWith("hf_")) return "huggingface";
@@ -2055,9 +2055,12 @@ async function generateAutonomousCompanionReply({
         preferredModel && preferredModel !== "auto" ? String(preferredModel).trim() : "";
       const geminiModels = explicitModel
         ? [explicitModel]
-        : autoRouting
-          ? ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
-          : ["gemini-3.8-flash"];
+        : [
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-latest",
+          ];
       const detectedCtx = classifySnapshotContextSw(snapshot, pageContextOverride);
       const untrustedContentWarning = scanSnapshotForInjectionSw(snapshot);
       const isGeneralChat = intent === "general";
@@ -2191,7 +2194,10 @@ Return strictly valid JSON with keys:
           `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(userApiKey)}`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "X-goog-api-key": userApiKey,
+            },
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemInstruction }] },
               contents,

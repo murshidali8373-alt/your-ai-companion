@@ -159,6 +159,7 @@ function createBgSandbox(options: {
 describe("Gemini config loop & HTTP 403 root-cause fixes", () => {
   it("infers provider IDs accurately from API key prefixes and ignores placeholders", () => {
     expect(inferProviderFromApiKey("AIzaSyRealKey123456")).toBe("gemini");
+    expect(inferProviderFromApiKey("AQ.RealGeminiKey123456")).toBe("gemini");
     expect(inferProviderFromApiKey("gsk_test_groq_key")).toBe("groq");
     expect(inferProviderFromApiKey("sk-or-v1-test")).toBe("openrouter");
     expect(inferProviderFromApiKey("hf_test_token")).toBe("huggingface");

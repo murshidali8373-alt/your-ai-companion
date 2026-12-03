@@ -161,7 +161,13 @@ export async function callGemini(model: ModelEntry, opts: ProviderCallOptions): 
   // Strict single model by default or when allowModelFailover === false
   const candidateModels =
     opts.allowModelFailover === true
-      ? [targetModelId, "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+      ? [
+          targetModelId,
+          "gemini-4-hydrogen",
+          "gemini-3.8-flash",
+          "gemini-3.1-flash-lite",
+          "gemini-flash-latest",
+        ]
       : [targetModelId];
   const trialModels = candidateModels.filter((m, idx, arr) => Boolean(m) && arr.indexOf(m) === idx);
 

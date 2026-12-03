@@ -1787,7 +1787,7 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
           customBaseUrl: input.customBaseUrl ?? undefined,
           userProvider: routingDecision.effectiveProvider,
           allowProviderFallback: !strictSelection,
-          allowModelFailover: !hasExplicitModel && !strictSelection,
+          allowModelFailover: !hasExplicitModel,
         });
     const reply = parseBuddyReply(result.text);
     if (
@@ -2379,7 +2379,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
           customBaseUrl: input.customBaseUrl ?? undefined,
           userProvider: routingDecision.effectiveProvider,
           allowProviderFallback: !strictSelection,
-          allowModelFailover: !hasExplicitModel && !strictSelection,
+          allowModelFailover: !hasExplicitModel,
         });
 
     const reply = parseBuddyReply(result.text);

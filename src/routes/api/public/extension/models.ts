@@ -147,7 +147,7 @@ async function buildModelsResponse(request?: Request) {
   }
 
   // Curate top featured catalog models for side panel dropdown
-  const featuredModels = MODEL_CATALOG.slice(0, 35).map((m) => {
+  const featuredModels = MODEL_CATALOG.slice(0, 45).map((m) => {
     const provDisc = discovery[m.provider];
     const inDiscoveredList =
       provDisc?.ok && provDisc.models.length > 0
