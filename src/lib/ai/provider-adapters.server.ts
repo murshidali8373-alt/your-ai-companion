@@ -375,6 +375,61 @@ export async function callOpenAI(model: ModelEntry, opts: ProviderCallOptions): 
 }
 
 /**
+ * 4b. Anthropic Claude Direct (Messages API)
+ */
+export async function callAnthropic(model: ModelEntry, opts: ProviderCallOptions): Promise<string> {
+  const apiKey = resolveCredential(opts.userApiKey, "anthropic");
+  if (!apiKey) {
+    throw new AiError("auth", "Anthropic Claude API key is missing.", {
+      provider: "anthropic",
+      resolution:
+        "Add your Anthropic API key (sk-ant-...) from console.anthropic.com in Settings > AI Model Hub.",
+    });
+  }
+
+  const baseUrl = resolveSafeBaseUrl(
+    opts.customBaseUrl,
+    PROVIDERS.anthropic.defaultBaseUrl || "https://api.anthropic.com/v1",
+    "anthropic",
+  );
+  const res = await fetch(`${baseUrl}/messages`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": apiKey,
+      "anthropic-version": "2023-06-01",
+    },
+    body: JSON.stringify({
+      model: model.providerModelId || model.id,
+      max_tokens: 4096,
+      system: opts.systemPrompt,
+      messages: [{ role: "user", content: opts.userPrompt }],
+    }),
+    signal: opts.signal ?? AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw normalizeGatewayError(res.status, errText, res.headers.get("retry-after"), "anthropic");
+  }
+
+  const data = (await res.json()) as {
+    content?: Array<{ type?: string; text?: string }>;
+  };
+  const text = (data.content || [])
+    .filter((block) => block?.type === "text" && typeof block.text === "string")
+    .map((block) => block.text)
+    .join("");
+  if (!text.trim()) {
+    throw new AiError("invalid_response", "Anthropic Claude returned an empty response.", {
+      retryable: true,
+      provider: "anthropic",
+    });
+  }
+  return text;
+}
+
+/**
  * 5. Ollama Local Edge Model
  */
 export async function callOllama(model: ModelEntry, opts: ProviderCallOptions): Promise<string> {
@@ -652,6 +707,8 @@ export async function dispatchModelCall(
       return callOpenRouter(model, opts);
     case "openai":
       return callOpenAI(model, opts);
+    case "anthropic":
+      return callAnthropic(model, opts);
     case "ollama":
       return callOllama(model, opts);
     case "huggingface":
@@ -697,9 +754,10 @@ export async function verifyProviderConnection(
             ok: false,
             status: "needs_key",
             latencyMs: 0,
-            message: rawEnv?.startsWith("MY_")
-              ? "GEMINI_API_KEY is a placeholder. Configure a real key in AI Model Hub."
-              : "Missing GEMINI_API_KEY. Configure in AI Model Hub or environment.",
+            message:
+              rawEnv?.startsWith("MY_") || rawEnv?.startsWith("__")
+                ? "GEMINI_API_KEY is a placeholder/sentinel token, not a real API key. Configure a valid Gemini key in AI Model Hub."
+                : "Missing GEMINI_API_KEY. Configure in AI Model Hub or environment.",
           };
         }
         const { GoogleGenAI } = await import("@google/genai");
@@ -844,6 +902,47 @@ export async function verifyProviderConnection(
           status: "connected",
           latencyMs: Date.now() - start,
           message: "OpenAI API verified and connected.",
+        };
+      }
+
+      case "anthropic": {
+        const key = resolveCredential(userApiKey, "anthropic");
+        if (!key) {
+          return {
+            providerId,
+            ok: false,
+            status: "needs_key",
+            latencyMs: 0,
+            message: "Enter your Anthropic API key (sk-ant-...) to connect Claude models.",
+          };
+        }
+        const baseUrl = resolveSafeBaseUrl(
+          customBaseUrl,
+          PROVIDERS.anthropic.defaultBaseUrl || "https://api.anthropic.com/v1",
+          "anthropic",
+        );
+        const res = await fetch(`${baseUrl}/models`, {
+          headers: {
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+          },
+          signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+          return {
+            providerId,
+            ok: false,
+            status: "error",
+            latencyMs: Date.now() - start,
+            message: `Anthropic API key rejected (${res.status}). Verify permissions.`,
+          };
+        }
+        return {
+          providerId,
+          ok: true,
+          status: "connected",
+          latencyMs: Date.now() - start,
+          message: "Anthropic Claude API verified and connected.",
         };
       }
 
@@ -1157,6 +1256,63 @@ export async function listProviderModels(
           models.push({ id, name: String(item?.name || id), provider: providerId });
           if (models.length >= 200) break;
         }
+        return {
+          providerId,
+          ok: true,
+          configured: true,
+          supported: true,
+          models,
+          latencyMs: Date.now() - started,
+        };
+      }
+
+      case "anthropic": {
+        const key = resolveCredential(userApiKey, "anthropic");
+        if (!key) {
+          return {
+            providerId,
+            ok: false,
+            configured: false,
+            supported: true,
+            models: [],
+            latencyMs: 0,
+            error: "ANTHROPIC_API_KEY is not configured.",
+          };
+        }
+        const baseUrl = resolveSafeBaseUrl(
+          customBaseUrl,
+          PROVIDERS.anthropic.defaultBaseUrl || "https://api.anthropic.com/v1",
+          "anthropic",
+        );
+        const res = await fetch(`${baseUrl}/models`, {
+          headers: {
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+          },
+          signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+        });
+        if (!res.ok) {
+          return {
+            providerId,
+            ok: false,
+            configured: true,
+            supported: true,
+            models: [],
+            latencyMs: Date.now() - started,
+            error: `Anthropic ListModels failed (HTTP ${res.status}).`,
+          };
+        }
+        const json = (await res.json()) as {
+          data?: Array<{ id?: string; display_name?: string }>;
+        };
+        const rows = Array.isArray(json?.data) ? json.data : [];
+        const models: DiscoveredModelInfo[] = rows
+          .map((item) => ({
+            id: String(item?.id || "").trim(),
+            name: String(item?.display_name || item?.id || "").trim(),
+            provider: "anthropic" as const,
+          }))
+          .filter((m) => Boolean(m.id));
         return {
           providerId,
           ok: true,

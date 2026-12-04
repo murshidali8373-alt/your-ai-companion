@@ -168,7 +168,7 @@ describe("Backend HTTP 404 & AI Studio subframe recovery", () => {
       initialStorage: {
         session: {
           isGuest: true,
-          apiBase: "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
+          apiBase: "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
         },
       },
       tabs: [
@@ -296,10 +296,10 @@ describe("Backend HTTP 404 & AI Studio subframe recovery", () => {
     expect(detectEnd).toBeGreaterThan(saveStart);
 
     const store: Record<string, unknown> = {
-      lastBase: "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
+      lastBase: "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
       session: {
         isGuest: true,
-        apiBase: "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
+        apiBase: "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
       },
     };
     const runtimeMessages: unknown[] = [];
@@ -315,10 +315,10 @@ describe("Backend HTTP 404 & AI Studio subframe recovery", () => {
       Set,
       setTimeout,
       clearTimeout,
-      DEFAULT_BASE: "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
+      DEFAULT_BASE: "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
       RESTRICTED: /^(chrome|edge):/,
       verifiedBackendBaseCache:
-        "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
+        "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
       probeBuddyHealthOrigin: async () => true,
       $: (id: string) => elements[id] || null,
       chrome: {

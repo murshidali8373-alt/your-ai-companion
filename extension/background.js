@@ -2,7 +2,7 @@
 const RESTRICTED =
   /^(chrome|edge|about|chrome-extension|devtools|view-source):|chromewebstore\.google\.com|chrome\.google\.com\/webstore/;
 
-const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
+const DEFAULT_BASE = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
 const MAX_CONVERSATION_TURNS = 3;
 let conversationBuffer = [];
 
@@ -148,10 +148,18 @@ let selfHealRemoteForbidden = false;
 
 function inferProviderFromApiKeySw(key) {
   const trimmed = typeof key === "string" ? key.trim() : "";
-  if (!trimmed || trimmed.startsWith("MY_") || trimmed.includes("your-key")) return null;
+  if (
+    !trimmed ||
+    trimmed.startsWith("MY_") ||
+    trimmed.startsWith("__") ||
+    trimmed.toLowerCase().includes("your-key")
+  ) {
+    return null;
+  }
   if (trimmed.startsWith("AIza") || trimmed.startsWith("AQ.")) return "gemini";
   if (trimmed.startsWith("gsk_")) return "groq";
   if (trimmed.startsWith("sk-or-")) return "openrouter";
+  if (trimmed.startsWith("sk-ant-")) return "anthropic";
   if (trimmed.startsWith("hf_")) return "huggingface";
   if (trimmed.startsWith("ghp_") || trimmed.startsWith("github_pat_")) return "github";
   if (trimmed.startsWith("sk-")) return "openai";
@@ -1499,6 +1507,7 @@ const PROVIDER_KEY_META = {
   groq: { name: "GroqCloud", key: "GROQ_API_KEY", local: false },
   openrouter: { name: "OpenRouter", key: "OPENROUTER_API_KEY", local: false },
   openai: { name: "OpenAI", key: "OPENAI_API_KEY", local: false },
+  anthropic: { name: "Anthropic Claude", key: "ANTHROPIC_API_KEY", local: false },
   ollama: { name: "Ollama (Local)", key: "OLLAMA_BASE_URL", local: true },
   huggingface: { name: "Hugging Face Inference", key: "HUGGINGFACE_API_KEY", local: false },
   cloudflare: { name: "Cloudflare Workers AI", key: "CLOUDFLARE_API_TOKEN", local: false },
@@ -2011,10 +2020,11 @@ async function generateAutonomousCompanionReply({
       ? inferProviderFromApiKeySw(userApiKey)
       : (() => {
           const t = typeof userApiKey === "string" ? userApiKey.trim() : "";
-          if (!t || t.startsWith("MY_") || t.includes("your-key")) return null;
+          if (!t || t.startsWith("MY_") || t.startsWith("__") || t.toLowerCase().includes("your-key")) return null;
           if (t.startsWith("AIza") || t.startsWith("AQ.")) return "gemini";
           if (t.startsWith("gsk_")) return "groq";
           if (t.startsWith("sk-or-")) return "openrouter";
+          if (t.startsWith("sk-ant-")) return "anthropic";
           if (t.startsWith("hf_")) return "huggingface";
           if (t.startsWith("ghp_") || t.startsWith("github_pat_")) return "github";
           if (t.startsWith("sk-")) return "openai";

@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
+const DEFAULT_BASE = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
 const RESTRICTED =
   /^(chrome|edge|about|chrome-extension|devtools|view-source):|chromewebstore\.google\.com|chrome\.google\.com\/webstore/;
 
@@ -626,6 +626,14 @@ const DEFAULT_PROVIDER_META = {
     status: "missing_api",
     statusLabel: "Unverified",
     missingKeyName: "GEMINI_API_KEY",
+    supportsLocal: false,
+  },
+  anthropic: {
+    id: "anthropic",
+    name: "Anthropic Claude",
+    status: "missing_api",
+    statusLabel: "Missing API",
+    missingKeyName: "ANTHROPIC_API_KEY",
     supportsLocal: false,
   },
   groq: {
@@ -2129,8 +2137,14 @@ let recognition = null;
 let isRecognizing = false;
 let isLiveVoiceMode = false;
 let isBuddySpeaking = false;
-let liveVoiceState = "idle"; // "idle" | "listening" | "processing" | "speaking" | "error"
+let liveVoiceState = "idle"; // "idle" | "listening" | "processing" | "responding" | "speaking" | "error"
 let liveVoiceRestartTimer = null;
+let activeAskSeq = 0;
+let cancelledAskSeq = 0;
+let liveTextDebounceTimer = null;
+let isComposingPromptInput = false;
+let lastLiveSubmittedSig = "";
+let lastLiveSubmittedAt = 0;
 let isMuted = false;
 let currentEmotion = "idle";
 let blinkInterval = null;
@@ -2997,17 +3011,23 @@ function confirmVoiceReview() {
 
 function updateVoiceUiState(state, statusMsg) {
   liveVoiceState = state;
+  const isSpeakingLike = state === "speaking" || state === "responding";
   const vb = $("voiceBtn");
   const lvb = $("liveVoiceBtn");
+  const lmb = $("liveModeBar");
+  const lmbBadge = $("liveModeStateBadge");
+  const lmbText = $("liveModeStateText");
+  const intBtn = $("liveInterruptBtn");
+
   if (vb) {
     vb.classList.toggle("active", state === "listening");
     vb.classList.toggle("listening", state === "listening");
-    vb.classList.toggle("speaking-active", state === "speaking");
+    vb.classList.toggle("speaking-active", isSpeakingLike);
     vb.setAttribute("aria-pressed", state === "listening" ? "true" : "false");
     vb.textContent =
       state === "listening"
         ? "🛑 Listening…"
-        : state === "speaking"
+        : isSpeakingLike
           ? "✋ Interrupt"
           : state === "processing"
             ? "⏳ Thinking…"
@@ -3017,6 +3037,42 @@ function updateVoiceUiState(state, statusMsg) {
     lvb.classList.toggle("live-active", isLiveVoiceMode);
     lvb.setAttribute("aria-pressed", isLiveVoiceMode ? "true" : "false");
     lvb.textContent = isLiveVoiceMode ? "🟢 Live On" : "🎙️ Live";
+  }
+  if (lmb) {
+    const showBar =
+      isLiveVoiceMode || state === "processing" || isSpeakingLike || state === "error";
+    lmb.hidden = !showBar;
+    lmb.classList.toggle("is-processing", state === "processing");
+    lmb.classList.toggle("is-responding", isSpeakingLike);
+    lmb.classList.toggle("is-error", state === "error");
+    if (lmbBadge) {
+      lmbBadge.textContent =
+        state === "listening"
+          ? "LISTENING"
+          : state === "processing"
+            ? "PROCESSING"
+            : isSpeakingLike
+              ? "RESPONDING"
+              : state === "error"
+                ? "ERROR"
+                : "LIVE READY";
+    }
+    if (lmbText) {
+      lmbText.textContent =
+        statusMsg ||
+        (state === "listening"
+          ? "Listening — speak or type naturally (pauses auto-send)…"
+          : state === "processing"
+            ? "Processing your request…"
+            : isSpeakingLike
+              ? "Responding… speak or click Interrupt anytime"
+              : state === "error"
+                ? "Live Mode paused on error"
+                : "Live Mode active");
+    }
+    if (intBtn) {
+      intBtn.hidden = !(state === "processing" || isSpeakingLike);
+    }
   }
   if (statusMsg && $("statusText")) {
     $("statusText").textContent = statusMsg;
@@ -3028,6 +3084,118 @@ function clearLiveRestartTimer() {
     clearTimeout(liveVoiceRestartTimer);
     liveVoiceRestartTimer = null;
   }
+}
+
+function clearLiveTextDebounceTimer() {
+  if (liveTextDebounceTimer) {
+    clearTimeout(liveTextDebounceTimer);
+    liveTextDebounceTimer = null;
+  }
+}
+
+function isDuplicateLiveSubmission(text) {
+  const sig = String(text || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+  if (!sig) return true;
+  if (sig === lastLiveSubmittedSig && Date.now() - lastLiveSubmittedAt < 2800) {
+    return true;
+  }
+  return false;
+}
+
+function recordLiveSubmission(text) {
+  lastLiveSubmittedSig = String(text || "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+  lastLiveSubmittedAt = Date.now();
+}
+
+function getLiveTextDebounceDelayMs(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text || text.length < 2) return null;
+  if (isComposingPromptInput) return null;
+  if (/[,:\-\(\/]\s*$/.test(text)) return 2300;
+  if (
+    /\b(?:and|or|but|with|to|for|from|of|in|on|at|the|a|an|that|which|because|aur|ya|lekin|par|pe|mein|me|ko|ka|ki|ke|se|toh|matlab|jaise)\s*$/i.test(
+      text,
+    )
+  ) {
+    return 2200;
+  }
+  if (/[.?!\u0964]\s*$/.test(text) && text.length >= 3) {
+    return 950;
+  }
+  return 1500;
+}
+
+function cancelActiveLiveTurn({ resumeListening = isLiveVoiceMode, reason = "interrupted" } = {}) {
+  clearLiveTextDebounceTimer();
+  clearLiveRestartTimer();
+  if (activeAskSeq > cancelledAskSeq) {
+    cancelledAskSeq = activeAskSeq;
+  }
+  if (isBuddySpeaking) {
+    interruptBuddySpeech({ resumeListening: false });
+  }
+  busy = false;
+  hideChatLoadingSpinner();
+  if ($("sendBtn")) {
+    $("sendBtn").disabled = false;
+    $("sendBtn").classList.remove("is-loading");
+    $("sendBtn").textContent = "Send ↵";
+  }
+  if (reason !== "silent") {
+    const msg =
+      resumeListening && isLiveVoiceMode
+        ? "Interrupted — listening for your next command…"
+        : "Stopped active response.";
+    updateVoiceUiState(resumeListening && isLiveVoiceMode ? "listening" : "idle", msg);
+  }
+  if (resumeListening && isLiveVoiceMode && !isRecognizing && !pendingAction) {
+    startVoiceListening();
+  }
+}
+
+function submitLiveTurn(text, opts = {}) {
+  const clean = String(text || "").trim();
+  if (!clean) return false;
+  if (isDuplicateLiveSubmission(clean)) {
+    return false;
+  }
+  if (busy || isBuddySpeaking) {
+    cancelActiveLiveTurn({ resumeListening: false, reason: "superseded" });
+  }
+  recordLiveSubmission(clean);
+  if ($("promptInput")) {
+    $("promptInput").value = "";
+    $("promptInput").style.height = "auto";
+  }
+  sendQuery(clean, opts.intent || "answer", {
+    ...opts,
+    liveTurn: true,
+    interruptExisting: true,
+  });
+  return true;
+}
+
+function scheduleLiveTextAutoSubmit() {
+  clearLiveTextDebounceTimer();
+  if (!isLiveVoiceMode || isComposingPromptInput) return;
+  const input = $("promptInput");
+  if (!input) return;
+  const raw = String(input.value || "");
+  const delayMs = getLiveTextDebounceDelayMs(raw);
+  if (delayMs === null) return;
+  liveTextDebounceTimer = setTimeout(() => {
+    liveTextDebounceTimer = null;
+    if (!isLiveVoiceMode || isComposingPromptInput) return;
+    const latest = String($("promptInput")?.value || "").trim();
+    if (!latest || latest.length < 2) return;
+    submitLiveTurn(latest, { fromTextDebounce: true });
+  }, delayMs);
 }
 
 function interruptBuddySpeech({ resumeListening = false } = {}) {
@@ -3076,9 +3244,13 @@ function startVoiceListening() {
 function toggleLiveVoice(forceState) {
   const next = typeof forceState === "boolean" ? forceState : !isLiveVoiceMode;
   isLiveVoiceMode = next;
+  clearLiveTextDebounceTimer();
   if (!isLiveVoiceMode) {
     clearLiveRestartTimer();
     pendingAutoMicRequest = null;
+    if (busy || isBuddySpeaking) {
+      cancelActiveLiveTurn({ resumeListening: false, reason: "silent" });
+    }
     try {
       recognition?.stop?.();
     } catch {}
@@ -3086,7 +3258,12 @@ function toggleLiveVoice(forceState) {
     updateVoiceUiState("idle", "Live conversation stopped.");
     return false;
   }
-  updateVoiceUiState("listening", "Live conversation active — speak anytime…");
+  updateVoiceUiState("listening", "Live conversation active — speak or type naturally…");
+  if (!recognition) {
+    // Allow text-only Live Mode even when SpeechRecognition is unavailable in headless/desktop windows
+    updateVoiceUiState("listening", "Live text mode active (speech recognition unavailable) — pause to auto-send…");
+    return true;
+  }
   return startVoiceListening();
 }
 
@@ -3098,15 +3275,38 @@ window.__buddyVoiceController = {
     isBuddySpeaking,
     pendingAutoListenAfterSpeech,
     pendingVoiceTranscript,
+    activeAskSeq,
+    cancelledAskSeq,
   }),
   toggleLiveVoice,
   startVoiceListening,
   interruptBuddySpeech,
+  cancelActiveLiveTurn,
+  scheduleLiveTextAutoSubmit,
+  submitLiveTurn,
   maybeAutoActivateMic,
   showVoiceReviewBar,
   confirmVoiceReview,
   hideVoiceReviewBar,
   transliterateDevanagariLocal,
+};
+
+window.__buddyLiveController = {
+  getState: () => ({
+    enabled: isLiveVoiceMode,
+    state: liveVoiceState,
+    busy,
+    isRecognizing,
+    isBuddySpeaking,
+    activeAskSeq,
+    cancelledAskSeq,
+    isComposingPromptInput,
+  }),
+  setEnabled: (val) => toggleLiveVoice(Boolean(val)),
+  cancelActiveLiveTurn,
+  scheduleLiveTextAutoSubmit,
+  getLiveTextDebounceDelayMs,
+  submitLiveTurn,
 };
 
 // Speech recognition setup
@@ -3138,6 +3338,9 @@ if (SpeechRecognition) {
     if (isBuddySpeaking && (interimText.trim() || finalText.trim())) {
       interruptBuddySpeech({ resumeListening: false });
     }
+    if (isLiveVoiceMode && busy && (interimText.trim() || finalText.trim())) {
+      cancelActiveLiveTurn({ resumeListening: false, reason: "barge_in" });
+    }
     const interimClean = interimText.trim();
     if (interimClean && $("promptInput") && !finalText.trim()) {
       $("promptInput").value = interimClean;
@@ -3148,8 +3351,20 @@ if (SpeechRecognition) {
         $("promptInput").value = "";
         $("promptInput").style.height = "auto";
       }
-      updateVoiceUiState("idle", `Maine ye suna: "${finalClean}"`);
-      showVoiceReviewBar(finalClean);
+      if (isLiveVoiceMode) {
+        hideVoiceReviewBar();
+        const translit = transliterateDevanagariLocal(finalClean);
+        const submitText = translit || finalClean;
+        updateVoiceUiState("processing", `Live voice: "${finalClean}"`);
+        submitLiveTurn(submitText, {
+          fromVoice: true,
+          rawTranscript: finalClean,
+          transliteratedTranscript: submitText,
+        });
+      } else {
+        updateVoiceUiState("idle", `Maine ye suna: "${finalClean}"`);
+        showVoiceReviewBar(finalClean);
+      }
     }
   };
 
@@ -3161,13 +3376,15 @@ if (SpeechRecognition) {
       return;
     }
     if (code === "no-speech" && isLiveVoiceMode) {
-      updateVoiceUiState("listening", "Live conversation: waiting for speech…");
-      clearLiveRestartTimer();
-      liveVoiceRestartTimer = setTimeout(() => {
-        if (isLiveVoiceMode && !busy && !isBuddySpeaking && !isRecognizing) {
-          startVoiceListening();
-        }
-      }, 350);
+      if (!busy && !isBuddySpeaking) {
+        updateVoiceUiState("listening", "Live conversation: waiting for speech…");
+        clearLiveRestartTimer();
+        liveVoiceRestartTimer = setTimeout(() => {
+          if (isLiveVoiceMode && !busy && !isBuddySpeaking && !isRecognizing) {
+            startVoiceListening();
+          }
+        }, 350);
+      }
       return;
     }
     const msg =
@@ -4536,7 +4753,10 @@ function speakResponse(text, finishEmotion = "idle", speechOpts = {}) {
   try {
     window.speechSynthesis.cancel();
     isBuddySpeaking = true;
-    updateVoiceUiState("speaking", "Speaking… (tap Interrupt to speak)");
+    updateVoiceUiState(
+      isLiveVoiceMode ? "responding" : "speaking",
+      "Speaking… (tap Interrupt to speak)",
+    );
     const utterance = new SpeechSynthesisUtterance(spokenText);
     const lang = detectSpeechLanguageForExtension(spokenText);
     utterance.lang = lang;
@@ -9816,7 +10036,12 @@ async function runBulkListingBatchesClient(instruction) {
 }
 
 async function sendQuery(question, intent, options = {}) {
-  if (busy || !question || !question.trim()) return;
+  clearLiveTextDebounceTimer();
+  if (!question || !question.trim()) return;
+  if ((busy || isBuddySpeaking) && (options?.interruptExisting || isLiveVoiceMode)) {
+    cancelActiveLiveTurn({ resumeListening: false, reason: "superseded" });
+  }
+  if (busy) return;
 
   // Interrupt active speech if user sends a new message
   if (isBuddySpeaking && !options?.fromVoice) {
@@ -9984,7 +10209,11 @@ async function sendQuery(question, intent, options = {}) {
     return;
   }
 
+  const myAskSeq = ++activeAskSeq;
   busy = true;
+  if (isLiveVoiceMode) {
+    updateVoiceUiState("processing", "Thinking & reasoning…");
+  }
   $("sendBtn").disabled = true;
   $("sendBtn").classList.add("is-loading");
   $("sendBtn").textContent = "";
@@ -10114,6 +10343,11 @@ async function sendQuery(question, intent, options = {}) {
       autoRouting: isAutoRouting,
     });
 
+    if (myAskSeq <= cancelledAskSeq || myAskSeq !== activeAskSeq) {
+      hideChatLoadingSpinner();
+      return;
+    }
+
     hideChatLoadingSpinner();
 
     if (!res || res.error || res.activeProvider === "error") {
@@ -10126,6 +10360,7 @@ async function sendQuery(question, intent, options = {}) {
         res?.pageReadable === false && !isGeneralChatQuery
           ? "I cannot read the current webpage right now. Please refresh or allow page access."
           : friendly.userMessage;
+      updateVoiceUiState(isLiveVoiceMode ? "error" : liveVoiceState, friendly.userMessage);
       $("statusText").textContent = friendly.userMessage;
       appendHistory("buddy", errMsg, {
         isError: true,
@@ -10697,16 +10932,26 @@ async function sendQuery(question, intent, options = {}) {
           const modelUsedBadge = res.model
             ? ` · Used: ${res.model} (${res.activeProvider || activeProv})`
             : "";
+          const routingNote =
+            res.autoRoutingUsed && res.routingReason ? ` · ${res.routingReason}` : "";
+          if (res.autoRoutingUsed && res.routingReason && $("providerSelectionNotice")) {
+            $("providerSelectionNotice").textContent = `Auto-Routing active — ${res.routingReason}`;
+          }
           $("statusText").textContent = res.pageReadable
-            ? `Grounded on active page (${active.name})${modelUsedBadge}.`
-            : `Answered using specialist knowledge${modelUsedBadge}.`;
+            ? `Grounded on active page (${active.name})${modelUsedBadge}${routingNote}.`
+            : `Answered using specialist knowledge${modelUsedBadge}${routingNote}.`;
         }
       }
     }
   } catch (err) {
+    if (myAskSeq <= cancelledAskSeq || myAskSeq !== activeAskSeq) {
+      hideChatLoadingSpinner();
+      return;
+    }
     hideChatLoadingSpinner();
     setRigEmotion("error", "Error");
     const errText = "Could not reach AI service. Please verify your connection.";
+    updateVoiceUiState(isLiveVoiceMode ? "error" : liveVoiceState, errText);
     $("statusText").textContent = errText;
     appendHistory("buddy", `⚠️ ${errText}`, {
       isError: true,
@@ -10715,27 +10960,29 @@ async function sendQuery(question, intent, options = {}) {
       },
     });
   } finally {
-    hideChatLoadingSpinner();
-    busy = false;
-    $("sendBtn").disabled = false;
-    $("sendBtn").classList.remove("is-loading");
-    $("sendBtn").textContent = "Send ↵";
-    if (!isBuddySpeaking && !isRecognizing && liveVoiceState === "processing") {
-      updateVoiceUiState(isLiveVoiceMode ? "listening" : "idle");
-    }
-    if (
-      isLiveVoiceMode &&
-      !isBuddySpeaking &&
-      !isRecognizing &&
-      liveVoiceState !== "error" &&
-      !liveVoiceRestartTimer &&
-      !pendingAction
-    ) {
-      liveVoiceRestartTimer = setTimeout(() => {
-        if (isLiveVoiceMode && !busy && !isBuddySpeaking && !isRecognizing) {
-          startVoiceListening();
-        }
-      }, 360);
+    if (myAskSeq === activeAskSeq) {
+      hideChatLoadingSpinner();
+      busy = false;
+      $("sendBtn").disabled = false;
+      $("sendBtn").classList.remove("is-loading");
+      $("sendBtn").textContent = "Send ↵";
+      if (!isBuddySpeaking && !isRecognizing && liveVoiceState === "processing") {
+        updateVoiceUiState(isLiveVoiceMode ? "listening" : "idle");
+      }
+      if (
+        isLiveVoiceMode &&
+        !isBuddySpeaking &&
+        !isRecognizing &&
+        liveVoiceState !== "error" &&
+        !liveVoiceRestartTimer &&
+        !pendingAction
+      ) {
+        liveVoiceRestartTimer = setTimeout(() => {
+          if (isLiveVoiceMode && !busy && !isBuddySpeaking && !isRecognizing) {
+            startVoiceListening();
+          }
+        }, 360);
+      }
     }
   }
 }
@@ -12437,12 +12684,25 @@ function startRotatingPlaceholders() {
   }, 4500);
 }
 
-// Auto-expanding composer textarea
+// Auto-expanding composer textarea + Live Mode intelligent debounced auto-submission
 const promptInputEl = $("promptInput");
 if (promptInputEl) {
+  promptInputEl.addEventListener("compositionstart", () => {
+    isComposingPromptInput = true;
+    clearLiveTextDebounceTimer();
+  });
+  promptInputEl.addEventListener("compositionend", () => {
+    isComposingPromptInput = false;
+    if (isLiveVoiceMode) scheduleLiveTextAutoSubmit();
+  });
   promptInputEl.addEventListener("input", () => {
     promptInputEl.style.height = "auto";
     promptInputEl.style.height = Math.min(promptInputEl.scrollHeight, 140) + "px";
+    if (isLiveVoiceMode) {
+      scheduleLiveTextAutoSubmit();
+    } else {
+      clearLiveTextDebounceTimer();
+    }
   });
 }
 // Mode Selector & Quick Action Compatibility Hooks
@@ -12885,6 +13145,7 @@ async function updateGreetingContext() {
 
 // Unified Composer Handlers
 $("sendBtn").onclick = () => {
+  clearLiveTextDebounceTimer();
   const val = $("promptInput").value;
   if (!val.trim()) return;
 
@@ -12896,12 +13157,14 @@ $("sendBtn").onclick = () => {
 
   $("promptInput").value = "";
   if (promptInputEl) promptInputEl.style.height = "auto";
+  recordLiveSubmission(val);
   sendQuery(val);
 };
 
 $("promptInput").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
+    clearLiveTextDebounceTimer();
     const val = $("promptInput").value;
     if (!val.trim()) return;
 
@@ -12913,6 +13176,7 @@ $("promptInput").addEventListener("keydown", (e) => {
 
     $("promptInput").value = "";
     if (promptInputEl) promptInputEl.style.height = "auto";
+    recordLiveSubmission(val);
     sendQuery(val);
   }
 });
@@ -13188,6 +13452,12 @@ if ($("voiceBtn")) {
 if ($("liveVoiceBtn")) {
   $("liveVoiceBtn").onclick = () => {
     toggleLiveVoice();
+  };
+}
+
+if ($("liveInterruptBtn")) {
+  $("liveInterruptBtn").onclick = () => {
+    cancelActiveLiveTurn({ resumeListening: isLiveVoiceMode, reason: "user_interrupt" });
   };
 }
 
@@ -15258,10 +15528,25 @@ async function loadWorkflowsList() {
 }
 
 // Models & Providers Handlers
-function inferProviderFromApiKeyLocal(key) {
+function isRealKeyLocal(key) {
   const trimmed = typeof key === "string" ? key.trim() : "";
-  if (!trimmed || trimmed.startsWith("MY_") || trimmed.includes("your-key")) return null;
+  if (!trimmed) return false;
+  if (trimmed.startsWith("__") && trimmed.length > 4) return false;
+  if (
+    trimmed.startsWith("MY_") ||
+    /^(?:your[-_](?:api[-_]?)?key|replace[-_]me|placeholder|changeme|dummy)/i.test(trimmed) ||
+    /your[-_](?:api[-_]?)?key/i.test(trimmed)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function inferProviderFromApiKeyLocal(key) {
+  if (!isRealKeyLocal(key)) return null;
+  const trimmed = String(key).trim();
   if (trimmed.startsWith("AIza") || trimmed.startsWith("AQ.")) return "gemini";
+  if (trimmed.startsWith("sk-ant-")) return "anthropic";
   if (trimmed.startsWith("gsk_")) return "groq";
   if (trimmed.startsWith("sk-or-")) return "openrouter";
   if (trimmed.startsWith("hf_")) return "huggingface";
@@ -15304,7 +15589,13 @@ function updateProviderNoticeUI(providerId) {
 
   const statusLabel =
     info.statusLabel ||
-    (info.configured ? "Connected" : info.supportsLocal ? "Not Connected" : "Missing API");
+    (info.configured
+      ? "Connected"
+      : info.status === "offline"
+        ? "Backend Offline"
+        : info.supportsLocal
+          ? "Not Connected"
+          : "Missing API");
   const isConnected = info.configured === true || info.status === "connected";
 
   if (badge) {
@@ -15317,6 +15608,10 @@ function updateProviderNoticeUI(providerId) {
       notice.style.borderColor = "rgba(16, 185, 129, 0.35)";
       notice.style.color = "var(--text)";
       notice.textContent = `${info.name} is connected and strictly selected (Auto-Routing OFF — no silent fallback).`;
+    } else if (info.status === "offline") {
+      notice.style.borderColor = "rgba(245, 158, 11, 0.35)";
+      notice.style.color = "var(--warning-text)";
+      notice.textContent = `Backend server offline or returned HTTP 404 — could not check ${info.name} status. Set a live Server URL in Settings or paste your own API key below.`;
     } else {
       const missingKey = info.missingKeyName || `${pid.toUpperCase()}_API_KEY`;
       notice.style.borderColor = "rgba(245, 158, 11, 0.35)";
@@ -15329,10 +15624,11 @@ function updateProviderNoticeUI(providerId) {
 function inferProviderFromModelId(modelId) {
   const m = String(modelId || "").toLowerCase();
   if (!m || m === "auto") return null;
+  if (m.startsWith("openrouter-")) return "openrouter";
   if (m.startsWith("gemini-")) return "gemini";
+  if (m.startsWith("anthropic-") || m.startsWith("claude-")) return "anthropic";
   if (m.startsWith("groq-")) return "groq";
   if (m.startsWith("openai-") || m.startsWith("gpt-")) return "openai";
-  if (m.startsWith("openrouter-")) return "openrouter";
   if (m.startsWith("ollama-")) return "ollama";
   if (m.startsWith("github-")) return "github";
   if (m.startsWith("cf-") || m.startsWith("cloudflare-") || m.startsWith("@cf/")) return "cloudflare";
@@ -15663,15 +15959,15 @@ async function loadModelHubStatus() {
         $("activeModelRecommendation").textContent = recText;
       }
     }
-  } catch {
-    const { userApiKey, preferredModel } = await chrome.storage.local
-      .get(["userApiKey", "preferredModel"])
+  } catch (err) {
+    const { userApiKey, preferredModel, customBaseUrl } = await chrome.storage.local
+      .get(["userApiKey", "preferredModel", "customBaseUrl"])
       .catch(() => ({}));
-    const hasSavedKey = Boolean(typeof userApiKey === "string" && userApiKey.trim());
+    const hasSavedKey = isRealKeyLocal(userApiKey);
     syncSettingsApiKeyUi(hasSavedKey, !hasSavedKey);
     const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
     cachedModelDiscovery = {};
-    if (userApiKey && (!inferredKeyProv || inferredKeyProv === "gemini")) {
+    if (hasSavedKey && (!inferredKeyProv || inferredKeyProv === "gemini")) {
       try {
         const gmRes = await fetchWithTimeout(
           `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(userApiKey)}`,
@@ -15713,16 +16009,22 @@ async function loadModelHubStatus() {
         }
       } catch {}
     }
+    const errDetail = err?.message ? ` (${err.message})` : "";
     const fallbackProviders = Object.values(DEFAULT_PROVIDER_META)
       .filter((p) => p.id !== "auto")
       .map((p) => {
         const configured =
-          Boolean(userApiKey) && (inferredKeyProv ? p.id === inferredKeyProv : p.id === "gemini");
+          (hasSavedKey && (inferredKeyProv ? p.id === inferredKeyProv : p.id === "gemini")) ||
+          (p.id === "ollama" && Boolean(typeof customBaseUrl === "string" && customBaseUrl.trim()));
         return {
           ...p,
           configured,
-          status: configured ? "connected" : p.supportsLocal ? "not_connected" : "missing_api",
-          statusLabel: configured ? "Connected" : p.supportsLocal ? "Not Connected" : "Missing API",
+          status: configured ? "connected" : "offline",
+          statusLabel: configured
+            ? p.id === "ollama"
+              ? "Configured (Custom URL)"
+              : "Connected (Local Key)"
+            : "Backend Offline",
         };
       });
     fallbackProviders.forEach((p) => {
@@ -15733,8 +16035,10 @@ async function loadModelHubStatus() {
     populateModelSelectorWithDiscovery(null, preferredModel || "gemini-3.8-flash");
     renderProviderRowsSafe(list, fallbackProviders, (_p, info) =>
       info.configured
-        ? "Direct API key saved"
-        : `Backend unreachable & missing ${info.missingKeyName}`,
+        ? info.id === "ollama"
+          ? "Custom Ollama endpoint saved locally"
+          : "Direct API key saved locally"
+        : `Backend unreachable${errDetail} — cannot verify ${info.missingKeyName}`,
     );
   }
 }
@@ -15815,7 +16119,9 @@ if ($("testActiveProviderBtn")) {
       pingBox.style.color = "var(--accent-cyan)";
       pingBox.textContent = `Checking ${info?.name || targetProv} connection…`;
     }
-    const { userApiKey } = await chrome.storage.local.get("userApiKey").catch(() => ({}));
+    const { userApiKey, customBaseUrl } = await chrome.storage.local
+      .get(["userApiKey", "customBaseUrl"])
+      .catch(() => ({}));
     const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
     const keyMatchesTarget =
       Boolean(userApiKey) &&
@@ -15825,6 +16131,9 @@ if ($("testActiveProviderBtn")) {
       const bodyPayload = { provider: targetProv };
       if (keyMatchesTarget) {
         bodyPayload.userApiKey = userApiKey;
+      }
+      if (typeof customBaseUrl === "string" && customBaseUrl.trim()) {
+        bodyPayload.customBaseUrl = customBaseUrl.trim();
       }
       const res = await fetchExtensionApiWithProxy(
         "/api/public/extension/test-model",
@@ -15983,6 +16292,10 @@ async function saveSharedApiKey(rawVal, source) {
         : "Please enter an API key first.",
       true,
     );
+    return;
+  }
+  if (!isRealKeyLocal(val)) {
+    feedbackFn("Please enter a valid API key (not a placeholder or sentinel value).", true);
     return;
   }
   const inferredProv = inferProviderFromApiKeyLocal(val);

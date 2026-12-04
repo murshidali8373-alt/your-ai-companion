@@ -11,6 +11,7 @@ const ENV_KEYS: Record<string, string[]> = {
   groq: ["GROQ_API_KEY"],
   openrouter: ["OPENROUTER_API_KEY"],
   openai: ["OPENAI_API_KEY"],
+  anthropic: ["ANTHROPIC_API_KEY"],
   github: ["GITHUB_TOKEN"],
   cloudflare: ["CLOUDFLARE_API_TOKEN"],
   huggingface: ["HUGGINGFACE_API_KEY"],
@@ -59,7 +60,21 @@ export function ensureServerEnvLoaded(): void {
 
 export function isRealKey(key?: string | null): key is string {
   const trimmed = key?.trim();
-  return Boolean(trimmed && !trimmed.startsWith("MY_") && !trimmed.includes("your-key"));
+  if (!trimmed) return false;
+  const lower = trimmed.toLowerCase();
+  if (
+    trimmed.startsWith("MY_") ||
+    trimmed.startsWith("__") ||
+    /your[-_](?:api[-_]?)?key/.test(lower) ||
+    lower.includes("replace_me") ||
+    lower.includes("replace-me") ||
+    lower.includes("placeholder") ||
+    lower === "changeme" ||
+    lower === "dummy"
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function getProviderKey(provider: string): string | undefined {
@@ -87,19 +102,26 @@ export function inferProviderFromApiKey(key?: string | null): string | undefined
   if (trimmed.startsWith("AIza") || trimmed.startsWith("AQ.")) return "gemini";
   if (trimmed.startsWith("gsk_")) return "groq";
   if (trimmed.startsWith("sk-or-")) return "openrouter";
+  if (trimmed.startsWith("sk-ant-")) return "anthropic";
   if (trimmed.startsWith("hf_")) return "huggingface";
   if (trimmed.startsWith("ghp_") || trimmed.startsWith("github_pat_")) return "github";
   if (trimmed.startsWith("sk-")) return "openai";
   return undefined;
 }
 
-/** Providers with env mappings must have valid keys; ollama requires explicit host env. */
-export function isProviderConfigured(provider: string, userKeyProvider?: string): boolean {
+/** Providers with env mappings must have valid keys; ollama requires explicit host env or customBaseUrl. */
+export function isProviderConfigured(
+  provider: string,
+  userKeyProvider?: string,
+  customBaseUrl?: string,
+): boolean {
   ensureServerEnvLoaded();
   if (userKeyProvider && userKeyProvider === provider) return true;
   if (provider === "ollama") {
     return Boolean(
-      process.env["OLLAMA_BASE_URL"]?.trim() || process.env["OLLAMA_ENABLED"] === "true",
+      customBaseUrl?.trim() ||
+      process.env["OLLAMA_BASE_URL"]?.trim() ||
+      process.env["OLLAMA_ENABLED"] === "true",
     );
   }
   if (!(provider in ENV_KEYS)) return false;

@@ -19,6 +19,7 @@ export type ProviderId =
   | "groq"
   | "openrouter"
   | "openai"
+  | "anthropic"
   | "ollama"
   | "huggingface"
   | "cloudflare"
@@ -116,6 +117,19 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
     freeTierAvailable: false,
     envKeyName: "OPENAI_API_KEY",
     rateLimitNote: "Requires prepaid billing credits on OpenAI platform.",
+  },
+  anthropic: {
+    id: "anthropic",
+    name: "Anthropic Claude",
+    description: "Direct Anthropic Messages API for Claude 3.7 Sonnet, 3.5 Sonnet, and 3.5 Haiku.",
+    website: "https://www.anthropic.com",
+    apiDocUrl: "https://docs.anthropic.com/en/api/messages",
+    requiresKey: true,
+    defaultBaseUrl: "https://api.anthropic.com/v1",
+    supportsLocal: false,
+    freeTierAvailable: false,
+    envKeyName: "ANTHROPIC_API_KEY",
+    rateLimitNote: "Requires an Anthropic Console API key (sk-ant-...) with billing enabled.",
   },
   ollama: {
     id: "ollama",
@@ -631,6 +645,47 @@ export const MODEL_CATALOG: ModelEntry[] = [
     speedRating: 3,
     costRating: 3,
     recommendedUse: "Legacy standard for enterprise JSON output and structured actions.",
+  },
+
+  // --- ANTHROPIC CLAUDE (Direct Messages API) ---
+  {
+    id: "anthropic-claude-3-7-sonnet",
+    name: "Claude 3.7 Sonnet (Anthropic)",
+    provider: "anthropic",
+    providerModelId: "claude-3-7-sonnet-20250219",
+    tier: "paid",
+    contextWindow: 200_000,
+    maxOutputTokens: 8192,
+    capabilities: ["vision", "reasoning", "code", "function_calling", "streaming"],
+    speedRating: 4,
+    costRating: 3,
+    recommendedUse: "Direct Anthropic hybrid reasoning, coding, and high-accuracy planning.",
+  },
+  {
+    id: "anthropic-claude-3-5-sonnet",
+    name: "Claude 3.5 Sonnet (Anthropic)",
+    provider: "anthropic",
+    providerModelId: "claude-3-5-sonnet-20241022",
+    tier: "paid",
+    contextWindow: 200_000,
+    maxOutputTokens: 8192,
+    capabilities: ["vision", "reasoning", "code", "function_calling", "streaming"],
+    speedRating: 4,
+    costRating: 3,
+    recommendedUse: "Flagship direct Claude model for nuanced writing, code, and workflows.",
+  },
+  {
+    id: "anthropic-claude-3-5-haiku",
+    name: "Claude 3.5 Haiku (Anthropic)",
+    provider: "anthropic",
+    providerModelId: "claude-3-5-haiku-20241022",
+    tier: "paid",
+    contextWindow: 200_000,
+    maxOutputTokens: 8192,
+    capabilities: ["code", "function_calling", "streaming"],
+    speedRating: 5,
+    costRating: 1,
+    recommendedUse: "Fast, low-latency direct Claude assistant for quick browser tasks.",
   },
 
   // --- OLLAMA (Local & Private Edge Models) ---

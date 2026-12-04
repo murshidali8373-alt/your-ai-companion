@@ -419,7 +419,7 @@ describe("Launch Readiness Verification (Items 1-8)", () => {
   });
 
   describe("2. Unified production DEFAULT_BASE URL with Settings overrides preserved", () => {
-    const PROD_URL = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
+    const PROD_URL = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
 
     it("replaces ais-dev-... URLs with one DEFAULT_BASE constant in popup.js, sidepanel.js, background.js, and download.tsx", () => {
       for (const rel of [

@@ -19,6 +19,7 @@ const testSchema = z.object({
     "groq",
     "openrouter",
     "openai",
+    "anthropic",
     "ollama",
     "huggingface",
     "cloudflare",

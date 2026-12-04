@@ -28,6 +28,7 @@ export const Route = createFileRoute("/api/public/extension/health")({
           "groq",
           "openrouter",
           "openai",
+          "anthropic",
           "github",
           "cloudflare",
           "huggingface",

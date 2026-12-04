@@ -248,6 +248,8 @@ export interface AskOutput {
   blocked?: boolean;
   fellBack?: boolean;
   aiFallbackUsed?: boolean;
+  autoRoutingUsed?: boolean;
+  routingReason?: string | null;
   providerWarning?: ProviderWarningInfo | null;
   providerFailure?: ProviderFailureInfo | null;
   recommendedMode?: BuddyModeRecommendation | null;
@@ -990,6 +992,7 @@ export function buildGroundedSnapshotFallback(params: {
 
 function inferProviderFromDynamicModelId(modelId: string): ProviderId | undefined {
   const lower = modelId.toLowerCase();
+  if (lower.startsWith("openrouter-")) return "openrouter";
   if (lower.startsWith("gemini-") || lower.startsWith("models/gemini-")) return "gemini";
   if (
     lower.startsWith("gpt-") ||
@@ -999,8 +1002,8 @@ function inferProviderFromDynamicModelId(modelId: string): ProviderId | undefine
     lower.startsWith("openai-")
   )
     return "openai";
+  if (lower.startsWith("anthropic-") || lower.startsWith("claude-")) return "anthropic";
   if (lower.startsWith("groq-")) return "groq";
-  if (lower.startsWith("openrouter-")) return "openrouter";
   if (lower.startsWith("ollama-")) return "ollama";
   if (lower.startsWith("cf-") || lower.startsWith("cloudflare-") || lower.startsWith("@cf/"))
     return "cloudflare";
@@ -1014,6 +1017,7 @@ export function resolveProviderRouting(params: {
   preferredModel?: string | null;
   autoRouting?: boolean | null;
   userApiKey?: string | null;
+  customBaseUrl?: string | null;
   defaultCandidates: ModelEntry[];
   language?: string | null;
   strictSelection?: boolean;
@@ -1022,6 +1026,8 @@ export function resolveProviderRouting(params: {
   effectiveProvider: string;
   providerWarning: AskOutput["providerWarning"];
   strictSelection: boolean;
+  autoRoutingUsed: boolean;
+  routingReason: string | null;
 } {
   const explicitModelId =
     params.preferredModel && params.preferredModel !== "auto"
@@ -1057,14 +1063,15 @@ export function resolveProviderRouting(params: {
   const requestedProvider = explicitProvider || targetModel?.provider || "gemini";
   const provConfig = PROVIDERS[requestedProvider as ProviderId];
 
-  // Infer provider from userApiKey prefix (AIza -> gemini, gsk_ -> groq, sk-or- -> openrouter, sk- -> openai, etc.)
+  // Infer provider from userApiKey prefix (AIza -> gemini, gsk_ -> groq, sk-or- -> openrouter, sk-ant- -> anthropic, sk- -> openai, etc.)
   const trimmedKey = params.userApiKey?.trim();
   const inferredFromKey = inferProviderFromApiKey(trimmedKey);
   const keyProvider = trimmedKey
     ? inferredFromKey || (explicitProvider ?? requestedProvider)
     : undefined;
+  const customUrl = params.customBaseUrl?.trim() || undefined;
 
-  const isRequestedConfigured = isProviderConfigured(requestedProvider, keyProvider);
+  const isRequestedConfigured = isProviderConfigured(requestedProvider, keyProvider, customUrl);
   const catalogEntries = MODEL_CATALOG.map(catalogToModelEntry);
   const allKnownModels = [
     ...MODELS,
@@ -1102,6 +1109,8 @@ export function resolveProviderRouting(params: {
         candidates: strictModels,
         effectiveProvider: requestedProvider,
         strictSelection: true,
+        autoRoutingUsed: false,
+        routingReason: null,
         providerWarning: {
           requestedProvider,
           requestedProviderName: provName,
@@ -1118,6 +1127,8 @@ export function resolveProviderRouting(params: {
         candidates: [targetModel],
         effectiveProvider: requestedProvider,
         strictSelection: true,
+        autoRoutingUsed: false,
+        routingReason: null,
         providerWarning: null,
       };
     }
@@ -1134,9 +1145,19 @@ export function resolveProviderRouting(params: {
       candidates: strictProviderCandidates,
       effectiveProvider: requestedProvider,
       strictSelection: true,
+      autoRoutingUsed: false,
+      routingReason: null,
       providerWarning: null,
     };
   }
+
+  const configuredPool = [
+    ...params.defaultCandidates,
+    ...allKnownModels.filter((m) => !params.defaultCandidates.some((d) => d.id === m.id)),
+  ].filter(
+    (m) =>
+      m.provider !== "lovable-gateway" && isProviderConfigured(m.provider, keyProvider, customUrl),
+  );
 
   if (requestedProvider !== "gemini" && !isRequestedConfigured) {
     const provName = provConfig?.name || requestedProvider;
@@ -1150,25 +1171,33 @@ export function resolveProviderRouting(params: {
         : "local Ollama server (OLLAMA_BASE_URL)"
       : missingKey || `${provName} API key`;
 
-    const message = isEnglish
-      ? `${provName} is currently not connected (missing ${missingLabel}). Continuing with Google Gemini so your task is not interrupted.`
-      : `${provName} abhi connected nahi hai (${missingLabel} missing hai). Task rukne na dene ke liye maine Google Gemini use kiya hai.`;
+    const fallbackModel = isProviderConfigured("gemini", keyProvider, customUrl)
+      ? geminiModels[0]
+      : configuredPool[0];
+    const fallbackProvId = (fallbackModel?.provider as ProviderId) || "gemini";
+    const fallbackProvName = PROVIDERS[fallbackProvId]?.name || fallbackProvId;
 
-    const fallbackCandidates = [
-      ...geminiModels,
-      ...params.defaultCandidates.filter((m) => m.provider !== "gemini"),
-    ];
+    const message = isEnglish
+      ? `${provName} is currently not connected (missing ${missingLabel}). Continuing with ${fallbackProvName} so your task is not interrupted.`
+      : `${provName} abhi connected nahi hai (${missingLabel} missing hai). Task rukne na dene ke liye maine ${fallbackProvName} use kiya hai.`;
+
+    const fallbackCandidates =
+      fallbackProvId === "gemini"
+        ? [...geminiModels, ...configuredPool.filter((m) => m.provider !== "gemini")]
+        : configuredPool;
 
     return {
       candidates: fallbackCandidates,
-      effectiveProvider: "gemini",
+      effectiveProvider: fallbackProvId,
       strictSelection: false,
+      autoRoutingUsed: true,
+      routingReason: `Auto-Routing switched from unconfigured ${provName} to ${fallbackProvName} (${fallbackModel?.id || fallbackProvId}).`,
       providerWarning: {
         requestedProvider,
         requestedProviderName: provName,
         status: isLocal ? "not_connected" : "missing_api",
         missingKey,
-        fallbackUsed: "Google Gemini",
+        fallbackUsed: fallbackProvName,
         message,
       },
     };
@@ -1176,8 +1205,10 @@ export function resolveProviderRouting(params: {
 
   let candidates = params.defaultCandidates;
   let effectiveProvider = requestedProvider;
+  let routingReason: string | null = null;
+
   if (!explicitProvider && !targetModel && autoEnabled) {
-    if (keyProvider && keyProvider !== "gemini" && isProviderConfigured(keyProvider, keyProvider)) {
+    if (keyProvider && isProviderConfigured(keyProvider, keyProvider, customUrl)) {
       const keyProvCandidates = [
         ...params.defaultCandidates.filter((m) => m.provider === keyProvider),
         ...allKnownModels.filter(
@@ -1187,22 +1218,24 @@ export function resolveProviderRouting(params: {
       if (keyProvCandidates.length) {
         candidates = [
           ...keyProvCandidates,
-          ...params.defaultCandidates.filter((m) => m.provider !== keyProvider),
+          ...configuredPool.filter((m) => m.provider !== keyProvider),
         ];
         effectiveProvider = keyProvider;
+        const provLabel = PROVIDERS[keyProvider as ProviderId]?.name || keyProvider;
+        routingReason = `Auto-Routing selected ${provLabel} (${keyProvCandidates[0]!.id}) using your configured API key.`;
       }
-    } else if (!isProviderConfigured("gemini", keyProvider)) {
-      const anyConfiguredProvider = (Object.keys(PROVIDERS) as ProviderId[]).find(
-        (pid) => pid !== "lovable-gateway" && isProviderConfigured(pid, keyProvider),
-      );
-      if (anyConfiguredProvider) {
-        effectiveProvider = anyConfiguredProvider;
-      } else if (params.preferredProvider === "auto") {
-        effectiveProvider = "auto";
-      }
+    } else if (configuredPool.length > 0) {
+      const bestConfigured = configuredPool[0]!;
+      effectiveProvider = bestConfigured.provider;
+      candidates = configuredPool;
+      const provLabel = PROVIDERS[bestConfigured.provider]?.name || bestConfigured.provider;
+      routingReason = `Auto-Routing selected ${provLabel} (${bestConfigured.id}) — best configured provider for this task.`;
+    } else if (params.preferredProvider === "auto") {
+      effectiveProvider = "auto";
+      candidates = [];
+      routingReason = null;
     }
-  }
-  if (explicitProvider && explicitProvider !== "gemini") {
+  } else if (explicitProvider && explicitProvider !== "gemini") {
     const providerCandidates = [
       ...(targetModel && targetModel.provider === explicitProvider ? [targetModel] : []),
       ...params.defaultCandidates.filter((m) => m.provider === explicitProvider),
@@ -1220,16 +1253,28 @@ export function resolveProviderRouting(params: {
     candidates = [
       ...dedupedPrimary,
       ...geminiModels.filter((m) => !uniqueIds.has(m.id)),
-      ...params.defaultCandidates.filter((m) => !uniqueIds.has(m.id) && m.provider !== "gemini"),
+      ...configuredPool.filter((m) => !uniqueIds.has(m.id) && m.provider !== "gemini"),
     ];
+    if (autoEnabled) {
+      const provLabel = PROVIDERS[explicitProvider as ProviderId]?.name || explicitProvider;
+      routingReason = `Auto-Routing started with ${provLabel} (${dedupedPrimary[0]?.id || explicitProvider}).`;
+    }
   } else if (targetModel) {
-    candidates = [targetModel, ...params.defaultCandidates.filter((m) => m.id !== targetModel.id)];
+    candidates = [targetModel, ...configuredPool.filter((m) => m.id !== targetModel.id)];
+    if (autoEnabled) {
+      routingReason = `Auto-Routing started with ${targetModel.id}.`;
+    }
+  } else if (autoEnabled && configuredPool.length > 0) {
+    const provLabel = PROVIDERS[effectiveProvider as ProviderId]?.name || effectiveProvider;
+    routingReason = `Auto-Routing selected ${provLabel} (${candidates[0]?.id || effectiveProvider}).`;
   }
 
   return {
     candidates,
     effectiveProvider,
     strictSelection: false,
+    autoRoutingUsed: autoEnabled,
+    routingReason,
     providerWarning: null,
   };
 }
@@ -1511,6 +1556,42 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       ? wrapUntrustedContent("active_webpage", rawPageContext, correlationId)
       : null;
   const pageContext = pageWrap ? pageWrap.wrapped : rawPageContext;
+  const askAutoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
+  const askHasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
+  const askStrictSelection = !askAutoRoutingEnabled;
+  const askTaskAwareIntent: TaskIntent = isGeneralChat
+    ? "general"
+    : askAutoRoutingEnabled &&
+        input.intent === "answer" &&
+        (detectedPageContext.effectiveType === "site_app_builder" ||
+          detectedPageContext.effectiveType === "code_editor" ||
+          detectedPageContext.effectiveType === "chat_email_thread")
+      ? "plan"
+      : input.intent;
+  const routingParams = {
+    intent: askTaskAwareIntent,
+    needsVision: !isGeneralChat && Boolean(input.screenshotBase64),
+    contextTokens: estimateTokens(pageContext) + 2200,
+    latencySensitive: input.intent === "locate_element",
+    costSensitive: false,
+  };
+  const defaultCandidates = route(routingParams);
+  const routingDecision = resolveProviderRouting({
+    preferredProvider: input.preferredProvider,
+    preferredModel: input.preferredModel,
+    autoRouting: input.autoRouting,
+    userApiKey: input.userApiKey,
+    customBaseUrl: input.customBaseUrl,
+    defaultCandidates,
+    language: persona.language,
+    strictSelection: askStrictSelection,
+  });
+  const effectiveProvMeta = PROVIDERS[routingDecision.effectiveProvider as ProviderId];
+  const activeProviderDisclosure =
+    routingDecision.effectiveProvider === "auto"
+      ? "Auto-Routed AI Provider"
+      : effectiveProvMeta?.name || routingDecision.effectiveProvider;
+
   const system = buildSystemPrompt({
     persona: {
       name: persona.name,
@@ -1525,7 +1606,7 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     permission,
     memories,
     privacyMode,
-    providerDisclosure: "Google Gemini",
+    providerDisclosure: activeProviderDisclosure,
     interpretMode: input.intent === "interpret_command",
     chatMode: isGeneralChat ? "general" : "page",
     detectedPageContext: isGeneralChat ? null : detectedPageContext,
@@ -1685,37 +1766,8 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     }
   }
 
-  const autoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
-  const hasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
-  const strictSelection = !autoRoutingEnabled;
-
-  const taskAwareIntent: TaskIntent = isGeneralChat
-    ? "general"
-    : autoRoutingEnabled &&
-        input.intent === "answer" &&
-        (detectedPageContext.effectiveType === "site_app_builder" ||
-          detectedPageContext.effectiveType === "code_editor" ||
-          detectedPageContext.effectiveType === "chat_email_thread")
-      ? "plan"
-      : input.intent;
-
-  const routingParams = {
-    intent: taskAwareIntent,
-    needsVision: !isGeneralChat && Boolean(input.screenshotBase64),
-    contextTokens: estimateTokens(system + user) + 1200,
-    latencySensitive: input.intent === "locate_element",
-    costSensitive: false,
-  };
-  const defaultCandidates = route(routingParams);
-  const routingDecision = resolveProviderRouting({
-    preferredProvider: input.preferredProvider,
-    preferredModel: input.preferredModel,
-    autoRouting: input.autoRouting,
-    userApiKey: input.userApiKey,
-    defaultCandidates,
-    language: persona.language,
-    strictSelection,
-  });
+  const hasExplicitModel = askHasExplicitModel;
+  const strictSelection = askStrictSelection;
 
   try {
     if (strictSelection && !isGeneralChat && Boolean(input.screenshotBase64)) {
@@ -1911,6 +1963,8 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       activeProvider: result.provider,
       latencyMs: result.latencyMs,
       fellBack: result.fellBack || Boolean(routingDecision.providerWarning),
+      autoRoutingUsed: routingDecision.autoRoutingUsed,
+      routingReason: routingDecision.routingReason,
       providerWarning: effectiveRuntimeWarning,
       providerFailure: null,
       recommendedMode,
@@ -2118,6 +2172,42 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       ? wrapUntrustedContent("active_webpage", rawPageContext, guestCorrelationId)
       : null;
   const pageContext = pageWrap ? pageWrap.wrapped : rawPageContext;
+  const guestAutoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
+  const guestHasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
+  const guestStrictSelection = !guestAutoRoutingEnabled;
+  const guestTaskAwareIntent: TaskIntent = isGeneralChat
+    ? "general"
+    : guestAutoRoutingEnabled &&
+        input.intent === "answer" &&
+        (detectedPageContext.effectiveType === "site_app_builder" ||
+          detectedPageContext.effectiveType === "code_editor" ||
+          detectedPageContext.effectiveType === "chat_email_thread")
+      ? "plan"
+      : input.intent;
+  const routingParams = {
+    intent: guestTaskAwareIntent,
+    needsVision: !isGeneralChat && Boolean(input.screenshotBase64),
+    contextTokens: estimateTokens(pageContext) + 2200,
+    latencySensitive: input.intent === "locate_element",
+    costSensitive: false,
+  };
+  const defaultCandidates = route(routingParams);
+  const routingDecision = resolveProviderRouting({
+    preferredProvider: input.preferredProvider,
+    preferredModel: input.preferredModel,
+    autoRouting: input.autoRouting,
+    userApiKey: input.userApiKey,
+    customBaseUrl: input.customBaseUrl,
+    defaultCandidates,
+    language: persona.default_language,
+    strictSelection: guestStrictSelection,
+  });
+  const guestEffectiveProvMeta = PROVIDERS[routingDecision.effectiveProvider as ProviderId];
+  const guestProviderDisclosure =
+    routingDecision.effectiveProvider === "auto"
+      ? "Auto-Routed AI Provider"
+      : guestEffectiveProvMeta?.name || routingDecision.effectiveProvider;
+
   const system = buildSystemPrompt({
     persona: {
       name: persona.name,
@@ -2132,7 +2222,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     permission,
     memories: [],
     privacyMode: true,
-    providerDisclosure: "Google Gemini",
+    providerDisclosure: guestProviderDisclosure,
     interpretMode: input.intent === "interpret_command",
     chatMode: isGeneralChat ? "general" : "page",
     detectedPageContext: isGeneralChat ? null : detectedPageContext,
@@ -2277,37 +2367,8 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     }
   }
 
-  const autoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
-  const hasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
-  const strictSelection = !autoRoutingEnabled;
-
-  const taskAwareIntent: TaskIntent = isGeneralChat
-    ? "general"
-    : autoRoutingEnabled &&
-        input.intent === "answer" &&
-        (detectedPageContext.effectiveType === "site_app_builder" ||
-          detectedPageContext.effectiveType === "code_editor" ||
-          detectedPageContext.effectiveType === "chat_email_thread")
-      ? "plan"
-      : input.intent;
-
-  const routingParams = {
-    intent: taskAwareIntent,
-    needsVision: !isGeneralChat && Boolean(input.screenshotBase64),
-    contextTokens: estimateTokens(system + user) + 1200,
-    latencySensitive: input.intent === "locate_element",
-    costSensitive: false,
-  };
-  const defaultCandidates = route(routingParams);
-  const routingDecision = resolveProviderRouting({
-    preferredProvider: input.preferredProvider,
-    preferredModel: input.preferredModel,
-    autoRouting: input.autoRouting,
-    userApiKey: input.userApiKey,
-    defaultCandidates,
-    language: persona.default_language,
-    strictSelection,
-  });
+  const hasExplicitModel = guestHasExplicitModel;
+  const strictSelection = guestStrictSelection;
 
   try {
     if (strictSelection && !isGeneralChat && Boolean(input.screenshotBase64)) {
@@ -2468,6 +2529,8 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       activeProvider: result.provider,
       latencyMs: result.latencyMs,
       fellBack: result.fellBack || Boolean(routingDecision.providerWarning),
+      autoRoutingUsed: routingDecision.autoRoutingUsed,
+      routingReason: routingDecision.routingReason,
       providerWarning: effectiveRuntimeWarning,
       providerFailure: null,
       recommendedMode,

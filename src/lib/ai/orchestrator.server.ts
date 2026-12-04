@@ -246,7 +246,9 @@ export async function generate(input: {
     ? (inferredKeyProv ?? input.userProvider ?? candidates[0]?.provider)
     : undefined;
   const usable = (list: ModelEntry[]) =>
-    input.call ? list : list.filter((m) => isProviderConfigured(m.provider, userKeyProvider));
+    input.call
+      ? list
+      : list.filter((m) => isProviderConfigured(m.provider, userKeyProvider, input.customBaseUrl));
   const usableCandidates = usable(candidates);
   const pool = usableCandidates.length
     ? usableCandidates
@@ -298,7 +300,12 @@ export async function generate(input: {
             customBaseUrl: input.customBaseUrl,
             allowModelFailover,
           }
-        : { allowModelFailover };
+        : model.provider === "ollama" && input.customBaseUrl
+          ? {
+              customBaseUrl: input.customBaseUrl,
+              allowModelFailover,
+            }
+          : { allowModelFailover };
 
       const text = await call(model, input.system, input.user, callOptions);
       return {
