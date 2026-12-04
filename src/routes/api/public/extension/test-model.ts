@@ -35,13 +35,23 @@ export const Route = createFileRoute("/api/public/extension/test-model")({
     handlers: {
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
       POST: async ({ request }) => {
+        const correlationId =
+          request.headers.get("x-request-id")?.trim() ||
+          request.headers.get("x-correlation-id")?.trim() ||
+          crypto.randomUUID();
         let body: z.infer<typeof testSchema>;
         try {
           body = testSchema.parse(await request.json());
         } catch {
           return extensionJsonResponse(
             request,
-            { ok: false, message: "Invalid provider verification request" },
+            {
+              ok: false,
+              error: "bad_request",
+              correlationId,
+              requestId: correlationId,
+              message: "Invalid provider verification request",
+            },
             400,
           );
         }
@@ -58,13 +68,19 @@ export const Route = createFileRoute("/api/public/extension/test-model")({
             body.userApiKey,
             body.customBaseUrl,
           );
-          return extensionJsonResponse(request, result);
+          return extensionJsonResponse(request, {
+            ...result,
+            correlationId,
+            requestId: correlationId,
+          });
         } catch (error) {
           return extensionJsonResponse(request, {
             providerId: body.provider,
             ok: false,
             status: "error",
             latencyMs: 0,
+            correlationId,
+            requestId: correlationId,
             message: error instanceof Error ? error.message : "Verification failed",
           });
         }

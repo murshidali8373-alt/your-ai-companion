@@ -198,6 +198,43 @@ async function callBackendSelfHeal(payload, method = "POST") {
   return { ok: Boolean(res.ok && data?.ok !== false), status: res.status, data };
 }
 
+function generateExtensionRequestIdSw(prefix = "ext") {
+  try {
+    if (typeof crypto?.randomUUID === "function") {
+      return `${prefix}_${crypto.randomUUID()}`;
+    }
+  } catch {}
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function fetchWithBoundedGetRetrySw(url, fetchOpts, maxRetries = 1) {
+  const method = String(fetchOpts?.method || "GET").toUpperCase();
+  const allowedRetries = method === "GET" ? Math.max(0, Math.min(2, maxRetries)) : 0;
+  let lastErr = null;
+  let lastRes = null;
+  for (let attempt = 0; attempt <= allowedRetries; attempt++) {
+    try {
+      const res = await fetch(url, fetchOpts);
+      lastRes = res;
+      const isTransient =
+        res.status === 408 || res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+      if (!isTransient || attempt >= allowedRetries) {
+        return res;
+      }
+      await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+    } catch (err) {
+      lastErr = err;
+      if (attempt >= allowedRetries) {
+        if (lastRes) return lastRes;
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
+    }
+  }
+  if (lastErr) throw lastErr;
+  return lastRes;
+}
+
 async function proxyExtensionApi(path, method = "GET", payload = null, queryParams = null) {
   const { session, lastBase } = await chrome.storage.local.get(["session", "lastBase"]);
   const primaryBase = await resolveExtensionApiBase(session, lastBase);
@@ -208,7 +245,8 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
     "http://localhost:3000",
   ].filter((h, idx, arr) => Boolean(h) && arr.indexOf(h) === idx);
 
-  const baseHeaders = {};
+  const reqId = generateExtensionRequestIdSw("proxy");
+  const baseHeaders = { "x-request-id": reqId };
   if (method !== "GET" && method !== "DELETE") {
     baseHeaders["content-type"] = "application/json";
   }
@@ -236,14 +274,20 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
       ? JSON.stringify(payload)
       : undefined;
 
+  const isSafeIdempotentGet = String(method).toUpperCase() === "GET";
+
   for (const host of candidateHosts) {
     try {
-      const res = await fetch(`${host}${path}${qs}`, {
+      const fetchOpts = {
         method,
         headers,
         body: serializedBody,
         credentials: "omit",
-      });
+      };
+      const res = isSafeIdempotentGet
+        ? await fetchWithBoundedGetRetrySw(`${host}${path}${qs}`, fetchOpts, 1)
+        : await fetch(`${host}${path}${qs}`, fetchOpts);
+      const resReqId = res.headers?.get?.("x-request-id") || reqId;
       const ct = res.headers.get("content-type") || "";
       if (ct.includes("text/html")) {
         if (res.status === 404) {
@@ -258,7 +302,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
         if (res.status === 404) {
           saw404 = true;
           saw404Host = saw404Host || host;
-          if (!fallback404) fallback404 = { res, data, host };
+          if (!fallback404) fallback404 = { res, data, host, reqId: resReqId };
           if (host === primaryBase) invalidateExtensionOriginCache();
           continue;
         }
@@ -268,7 +312,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
           !data?.reply &&
           !data?.friendlyError
         ) {
-          if (!fallback403) fallback403 = { res, data, host };
+          if (!fallback403) fallback403 = { res, data, host, reqId: resReqId };
           if (host === primaryBase) invalidateExtensionOriginCache();
           continue;
         }
@@ -280,6 +324,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
           ok: Boolean(res.ok && data?.ok !== false),
           status: res.status,
           apiBase: host,
+          requestId: data?.correlationId || data?.requestId || resReqId,
           ...data,
         };
       }
@@ -307,6 +352,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
       ok: Boolean(bridgeRes.ok && bridgeRes.json?.ok !== false),
       status: bridgeRes.status,
       apiBase: bridgeRes.origin,
+      requestId: bridgeRes.json?.correlationId || bridgeRes.json?.requestId || reqId,
       ...bridgeRes.json,
     };
   }
@@ -316,6 +362,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
       ok: false,
       status: 403,
       apiBase: fallback403.host,
+      requestId: fallback403.reqId || reqId,
       ...fallback403.data,
     };
   }
@@ -325,6 +372,7 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
       ok: false,
       status: 404,
       apiBase: fallback404.host,
+      requestId: fallback404.reqId || reqId,
       ...fallback404.data,
     };
   }
@@ -333,12 +381,14 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
     return {
       ok: false,
       status: 404,
+      requestId: reqId,
       message: formatHttp404BackendMessage(saw404Host || primaryBase),
     };
   }
 
   return {
     ok: false,
+    requestId: reqId,
     message: lastErr instanceof Error ? lastErr.message : "Backend API unreachable.",
   };
 }
@@ -1885,11 +1935,25 @@ function mapFriendlyErrorSw(input = {}) {
   }
   if (status === 408 || status === 504 || codeLower === "timeout" || codeLower === "aborted" || /timed?\s*out|timeout|aborterror/i.test(msgLower)) {
     const nextStep = "Connection slow ho sakta hai — ek baar Retry dabayein.";
-    return { code: "timeout", userMessage: `Server ya AI se jawab aane mein time-out ho gaya. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
+    return { code: "timeout", userMessage: `Server ya AI se jawab aane mein time-out ho gaya (HTTP ${status === 504 ? 504 : 408}). ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
+  }
+  if (status === 404 || codeLower === "not_found" || codeLower === "not_found_404" || /\b404\b|not published|route not found|endpoint not found/i.test(msgLower)) {
+    const nextStep = "AI Buddy web app tab khula rakhein ya Settings → Backend Server URL mein live URL save karke Test chalayein.";
+    return { code: "not_found_404", userMessage: `Backend server par yeh route ya app abhi available nahi hai (HTTP 404). ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+  }
+  if (status === 400 || codeLower === "bad_request" || codeLower === "bad_request_400" || codeLower === "validation_error" || /\b400\b|bad request|malformed|invalid request/i.test(msgLower)) {
+    const nextStep = "Kripya apna sawal ya command thoda clearly dobara likhein.";
+    return { code: "bad_request_400", userMessage: `Request format invalid ya incomplete tha (HTTP 400). ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
   }
   if ((status !== null && status >= 500) || codeLower === "outage" || codeLower === "server_error" || codeLower === "server" || /\b50[0234]\b|service unavailable|overloaded|bad gateway|internal server error/i.test(msgLower)) {
     const nextStep = "Thode seconds baad phir try karein.";
-    return { code: "server_5xx_503", userMessage: `Server ya AI service abhi temporarily busy/unavailable hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
+    const gatewayHint =
+      status === 502 || status === 503 || /bad gateway|service unavailable/i.test(msgLower)
+        ? ` (HTTP ${status || 503} gateway/unavailable)`
+        : status === 500
+          ? " (HTTP 500 internal error)"
+          : "";
+    return { code: "server_5xx_503", userMessage: `Server ya AI service abhi temporarily busy/unavailable hai${gatewayHint}. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
   }
   const nextStep = "Apna internet ya Settings → Server URL check karke phir try karein.";
   return { code: "network_down", userMessage: `Backend server ya internet abhi reachable nahi hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
@@ -3514,6 +3578,10 @@ async function ask(
       }
     : null;
 
+  const askReqId = generateExtensionRequestIdSw("ask");
+  const askIdempotencyKey = generateExtensionRequestIdSw("idem");
+  headers["x-request-id"] = askReqId;
+
   const payload = JSON.stringify({
     question,
     intent: intent || "answer",
@@ -3533,6 +3601,8 @@ async function ask(
     autoRouting: isAutoRouting,
     userApiKey: userApiKey || undefined,
     customBaseUrl: customBaseUrl || undefined,
+    idempotencyKey: askIdempotencyKey,
+    correlationId: askReqId,
   });
 
   try {
@@ -8896,6 +8966,210 @@ async function executeAction(action, selector, value, options = {}) {
       };
     }
 
+    if (act === "extract_youtube_results") {
+      const maxWaitMs = Math.min(4500, Math.max(300, Number(opts?.waitMs) || 2200));
+      const deadline = Date.now() + maxWaitMs;
+      const collectYtItems = () => {
+        const seen = new Set();
+        const collected = [];
+        const renderers = queryAllDeep(
+          "ytd-video-renderer, ytd-compact-video-renderer, ytd-rich-item-renderer",
+        ).filter(isVisible);
+        for (const card of renderers) {
+          if (
+            card.querySelector?.("ytd-ad-slot-renderer, [data-ad], .badge-style-type-ad") ||
+            /\bSponsored\b/i.test(card.innerText || "")
+          ) {
+            continue;
+          }
+          const link =
+            card.querySelector?.('a#video-title, a#video-title-link, a[href*="/watch?v="]') || null;
+          if (!link) continue;
+          const rawHref = link.getAttribute?.("href") || link.href || "";
+          if (!rawHref || /\/shorts\//i.test(rawHref)) continue;
+          let fullUrl = "";
+          let videoId = "";
+          try {
+            const u = new URL(rawHref, window.location.origin);
+            if (!u.pathname.includes("/watch")) continue;
+            videoId = u.searchParams.get("v") || "";
+            fullUrl = u.href;
+          } catch {
+            continue;
+          }
+          if (!videoId || seen.has(videoId)) continue;
+          const title = normalize(
+            link.getAttribute?.("title") ||
+              link.getAttribute?.("aria-label") ||
+              link.innerText ||
+              link.textContent ||
+              "",
+          ).slice(0, 140);
+          if (!title) continue;
+          seen.add(videoId);
+          const chEl = card.querySelector?.(
+            "ytd-channel-name a, #channel-name a, #text.ytd-channel-name",
+          );
+          const channel = normalize(chEl?.innerText || chEl?.textContent || "").slice(0, 60);
+          collected.push({
+            index: collected.length + 1,
+            title,
+            textSnippet: title,
+            url: fullUrl,
+            videoId,
+            channel: channel || undefined,
+            selector: getUniqueSelector(link),
+          });
+          if (collected.length >= 8) break;
+        }
+        if (collected.length === 0) {
+          const fallbackLinks = queryAllDeep('a[href*="/watch?v="]').filter(isVisible);
+          for (const link of fallbackLinks) {
+            const rawHref = link.getAttribute?.("href") || link.href || "";
+            if (!rawHref || /\/shorts\//i.test(rawHref)) continue;
+            let fullUrl = "";
+            let videoId = "";
+            try {
+              const u = new URL(rawHref, window.location.origin);
+              videoId = u.searchParams.get("v") || "";
+              fullUrl = u.href;
+            } catch {
+              continue;
+            }
+            if (!videoId || seen.has(videoId)) continue;
+            const title = normalize(
+              link.getAttribute?.("title") ||
+                link.getAttribute?.("aria-label") ||
+                link.innerText ||
+                link.textContent ||
+                "",
+            ).slice(0, 140);
+            if (!title || title.length < 3) continue;
+            seen.add(videoId);
+            collected.push({
+              index: collected.length + 1,
+              title,
+              textSnippet: title,
+              url: fullUrl,
+              videoId,
+              selector: getUniqueSelector(link),
+            });
+            if (collected.length >= 8) break;
+          }
+        }
+        return collected;
+      };
+
+      let items = collectYtItems();
+      while (items.length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 200));
+        items = collectYtItems();
+      }
+      return {
+        ok: items.length > 0,
+        verified: items.length > 0,
+        action: "extract_youtube_results",
+        items,
+        count: items.length,
+        url: window.location.href,
+        message:
+          items.length > 0
+            ? `Found ${items.length} YouTube video result(s).`
+            : "Could not detect playable video results on this YouTube page.",
+      };
+    }
+
+    if (act === "play_and_verify_media") {
+      const maxWaitMs = Math.min(5000, Math.max(400, Number(opts?.waitMs) || 2400));
+      const deadline = Date.now() + maxWaitMs;
+      let video = document.querySelector("video");
+      while (!video && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 150));
+        video = document.querySelector("video");
+      }
+      const titleEl =
+        document.querySelector(
+          "ytd-watch-metadata h1 yt-formatted-string, ytd-watch-metadata h1, #title h1, h1",
+        ) || null;
+      const pageTitleFallback = String(document.title || "")
+        .replace(/\s*-\s*YouTube\s*$/i, "")
+        .trim();
+      const title =
+        normalize(titleEl?.innerText || titleEl?.textContent || "") ||
+        pageTitleFallback ||
+        "YouTube track";
+      const chEl = document.querySelector(
+        "ytd-watch-metadata ytd-channel-name a, #owner #channel-name a",
+      );
+      const channel = normalize(chEl?.innerText || chEl?.textContent || "");
+      if (!video) {
+        return {
+          ok: false,
+          verified: false,
+          unverified: true,
+          playing: false,
+          title,
+          channel: channel || undefined,
+          source: "YouTube",
+          url: window.location.href,
+          action: "play_and_verify_media",
+          message: `Could not find a <video> player element on "${title}" (${window.location.href}).`,
+        };
+      }
+
+      let autoplayBlocked = false;
+      if (video.paused) {
+        try {
+          const playPromise = video.play?.();
+          if (playPromise && typeof playPromise.then === "function") {
+            await playPromise;
+          }
+        } catch (err) {
+          const errStr = String(err?.name || err?.message || err || "");
+          if (/NotAllowedError|autoplay|user\s+gesture|interact/i.test(errStr)) {
+            autoplayBlocked = true;
+          }
+        }
+        if (video.paused) {
+          const playBtn = document.querySelector(
+            '.ytp-play-button[aria-label*="Play" i], button.ytp-large-play-button, button[aria-label="Play"]',
+          );
+          if (playBtn && isVisible(playBtn)) {
+            dispatchRealClick(playBtn);
+          }
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+
+      const t0 = Number(video.currentTime || 0);
+      await new Promise((r) => setTimeout(r, 300));
+      const t1 = Number(video.currentTime || 0);
+      const pausedAfter = Boolean(video.paused);
+      const endedAfter = Boolean(video.ended);
+      const readyState = Number(video.readyState || 0);
+      const hasSrc = Boolean(video.currentSrc || video.src || video.querySelector?.("source"));
+      const playing = !pausedAfter && !endedAfter && (t1 > t0 || readyState >= 2 || hasSrc);
+
+      return {
+        ok: true,
+        verified: playing,
+        unverified: !playing,
+        playing,
+        paused: pausedAfter,
+        autoplayBlocked: Boolean(autoplayBlocked || (pausedAfter && !playing)),
+        currentTime: t1,
+        readyState,
+        title,
+        channel: channel || undefined,
+        source: "YouTube",
+        url: window.location.href,
+        action: "play_and_verify_media",
+        message: playing
+          ? `Playing "${title}" on YouTube.`
+          : `Opened "${title}" on YouTube, but active playback could not be verified (paused=${pausedAfter}).`,
+      };
+    }
+
     if (act === "undo_reversible_action") {
       const rec = opts?.undoRecord;
       if (!rec && opts?.scope !== "navigation") {
@@ -9831,10 +10105,16 @@ async function getExtensionHealthReport() {
   let configuredProviders = {};
   let serverAiConfigured = false;
   let healthErr = null;
-  const headers = await buildExtensionAuthHeaders({}, session);
+  let httpStatus = null;
+  const healthReqId = generateExtensionRequestIdSw("health");
+  let resolvedRequestId = healthReqId;
+  const headers = await buildExtensionAuthHeaders({ "x-request-id": healthReqId }, session);
 
   const applyHealthJson = (data) => {
     if (!data || typeof data !== "object") return false;
+    if (typeof data.correlationId === "string" || typeof data.requestId === "string") {
+      resolvedRequestId = data.correlationId || data.requestId;
+    }
     backendReachable =
       typeof data.backendReachable === "boolean"
         ? data.backendReachable
@@ -9858,15 +10138,15 @@ async function getExtensionHealthReport() {
   };
 
   try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 2500);
-    const res = await fetch(`${apiBase}/api/public/extension/health`, {
-      method: "GET",
-      headers,
-      signal: ctrl.signal,
-    }).finally(() => clearTimeout(timer));
-    const ct = res.headers?.get?.("content-type") || "";
-    if (res.ok && !ct.includes("text/html")) {
+    const res = await fetchWithBoundedGetRetrySw(
+      `${apiBase}/api/public/extension/health`,
+      { method: "GET", headers },
+      1,
+    );
+    httpStatus = res?.status ?? null;
+    resolvedRequestId = res?.headers?.get?.("x-request-id") || resolvedRequestId;
+    const ct = res?.headers?.get?.("content-type") || "";
+    if (res?.ok && !ct.includes("text/html")) {
       const data = await res.json().catch(() => null);
       if (!applyHealthJson(data)) {
         healthErr = "Invalid health payload";
@@ -9874,11 +10154,11 @@ async function getExtensionHealthReport() {
     } else {
       invalidateExtensionOriginCache();
       healthErr =
-        res.status === 404
+        res?.status === 404
           ? "HTTP 404 (not published / invalid backend URL)"
           : ct.includes("text/html")
             ? "Auth/HTML redirect on direct fetch"
-            : `HTTP ${res.status}`;
+            : `HTTP ${res?.status ?? 0}`;
     }
   } catch (err) {
     invalidateExtensionOriginCache();
@@ -9896,6 +10176,7 @@ async function getExtensionHealthReport() {
     );
     if (bridgeRes?.ok && bridgeRes.json && applyHealthJson(bridgeRes.json)) {
       apiBase = bridgeRes.origin;
+      httpStatus = bridgeRes.status || 200;
       healthErr = null;
     }
   }
@@ -9907,6 +10188,8 @@ async function getExtensionHealthReport() {
     ok: true,
     apiBase,
     backendReachable,
+    httpStatus,
+    requestId: resolvedRequestId,
     authValid,
     isGuest: !authValid,
     selectedProvider: selectedProvider || "gemini",

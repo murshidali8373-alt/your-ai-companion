@@ -198,8 +198,15 @@ async function buildModelsResponse(request?: Request) {
     "lovable-gateway",
   ];
 
+  const correlationId =
+    request?.headers?.get("x-request-id")?.trim() ||
+    request?.headers?.get("x-correlation-id")?.trim() ||
+    crypto.randomUUID();
+
   return extensionJsonResponse(request, {
     ok: true,
+    correlationId,
+    requestId: correlationId,
     defaultProvider: "gemini",
     defaultModel: "gemini-3.8-flash",
     autoRoutingDefault: false,

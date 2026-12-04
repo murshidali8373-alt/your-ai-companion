@@ -3123,11 +3123,33 @@
               >
                 Auto
               </button>
+              <button
+                type="button"
+                id="settingsTestConnectionBtn"
+                class="ghost"
+                style="padding: 4px 8px; font-size: 10px; font-weight: 600"
+                title="Test backend health, auth session, and AI provider readiness"
+              >
+                Test
+              </button>
             </div>
             <span
               id="settingsHostFeedback"
               style="font-size: 10px; color: var(--accent-cyan); display: none"
             ></span>
+            <div
+              id="settingsConnectionDiag"
+              hidden
+              style="
+                font-size: 10px;
+                line-height: 1.45;
+                padding: 7px 9px;
+                border-radius: var(--radius-sm);
+                border: 1px solid var(--border);
+                background: rgba(15, 23, 42, 0.55);
+                color: var(--text-muted);
+              "
+            ></div>
           </div>
 
           <div

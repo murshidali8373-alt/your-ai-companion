@@ -20,6 +20,10 @@ export const Route = createFileRoute("/api/public/extension/health")({
       OPTIONS: async (ctx?: { request?: Request }) => handleExtensionOptions(ctx?.request),
       GET: async (ctx?: { request?: Request }) => {
         const request = ctx?.request;
+        const correlationId =
+          request?.headers?.get("x-request-id")?.trim() ||
+          request?.headers?.get("x-correlation-id")?.trim() ||
+          crypto.randomUUID();
         const geminiKey = getGeminiKey();
         const hasGemini = Boolean(geminiKey);
         const providerNames = [
@@ -54,7 +58,10 @@ export const Route = createFileRoute("/api/public/extension/health")({
         try {
           auth = await verifyBearer(request?.headers.get("authorization") ?? null);
         } catch (error) {
-          console.error("[extension/health] auth", error);
+          console.error(
+            "[extension/health] auth",
+            error instanceof Error ? error.message : "verification_failed",
+          );
         }
 
         if (auth) {
@@ -91,6 +98,8 @@ export const Route = createFileRoute("/api/public/extension/health")({
           request,
           {
             ok,
+            correlationId,
+            requestId: correlationId,
             backendReachable,
             aiConfigured,
             authValid,

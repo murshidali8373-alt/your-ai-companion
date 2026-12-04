@@ -2016,6 +2016,10 @@ const sessionTaskContext = {
   lastTargetRef: null,
   lastOptions: null,
   lastItems: null,
+  lastPlatform: null,
+  lastUrl: null,
+  lastSearchQuery: null,
+  lastMusicPreference: null,
   recentFields: [],
   undoStack: [],
   originalTabId: null,
@@ -2030,6 +2034,7 @@ function maybeAutoActivateMic({ reason = "incomplete_command", deferUntilSpeechE
     "incomplete_search",
     "missing_value",
     "next_form_field",
+    "music_preference",
   ]);
   if (!allowedReasons.has(reason)) return false;
 
@@ -2090,6 +2095,10 @@ function recordTaskContext({
   openTabId,
   options,
   items,
+  platform,
+  url,
+  searchQuery,
+  musicPreference,
   proposal,
 } = {}) {
   if (actionType) sessionTaskContext.lastActionType = actionType;
@@ -2111,6 +2120,10 @@ function recordTaskContext({
   }
   if (options !== undefined) sessionTaskContext.lastOptions = options;
   if (items !== undefined) sessionTaskContext.lastItems = items;
+  if (platform !== undefined) sessionTaskContext.lastPlatform = platform;
+  if (url !== undefined) sessionTaskContext.lastUrl = url;
+  if (searchQuery !== undefined) sessionTaskContext.lastSearchQuery = searchQuery;
+  if (musicPreference !== undefined) sessionTaskContext.lastMusicPreference = musicPreference;
   if (proposal !== undefined) sessionTaskContext.lastActionProposal = proposal;
 }
 
@@ -4319,14 +4332,44 @@ function mapFriendlyErrorLocal(res) {
       retryable: false,
     };
   }
-  if (/timeout|timed?\s*out|aborted/.test(lower)) {
+  if (/timeout|timed?\s*out|aborted/.test(lower) || status === 408 || status === 504) {
     return {
       code: "timeout",
-      userMessage: "Server se jawab aane mein zyada samay lag gaya (timeout) — dobara try karein.",
+      userMessage: `Server se jawab aane mein zyada samay lag gaya (timeout, HTTP ${status === 504 ? 504 : 408}) — dobara try karein.`,
       nextStep: "Retry button dabayein ya chhota sawal poochein.",
       technicalDetails: raw,
       retryAfterSeconds: null,
       retryable: true,
+    };
+  }
+  if (
+    status === 404 ||
+    res?.error === "not_found" ||
+    /\b404\b|not published|route not found|endpoint not found/.test(lower)
+  ) {
+    return {
+      code: "not_found_404",
+      userMessage:
+        "Backend server par yeh route ya app abhi available nahi hai (HTTP 404). AI Buddy web app tab khula rakhein ya Settings → Server URL mein live URL save karke Test chalayein.",
+      nextStep: "Settings tab mein Backend Server URL check karke Test dabayein.",
+      technicalDetails: `HTTP 404 | ${raw}`,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
+  }
+  if (
+    status === 400 ||
+    res?.error === "bad_request" ||
+    /\b400\b|bad request|malformed|invalid request/.test(lower)
+  ) {
+    return {
+      code: "bad_request_400",
+      userMessage:
+        "Request format invalid ya incomplete tha (HTTP 400) — kripya apna sawal thoda clearly likhein.",
+      nextStep: "Apna message dobara clearly bhejein.",
+      technicalDetails: `HTTP 400 | ${raw}`,
+      retryAfterSeconds: null,
+      retryable: false,
     };
   }
   if (
@@ -4337,7 +4380,7 @@ function mapFriendlyErrorLocal(res) {
   ) {
     return {
       code: "server_5xx_503",
-      userMessage: "AI server abhi busy ya down hai — thodi der baad dobara try karein.",
+      userMessage: `AI server abhi busy ya down hai (HTTP ${status || 503}) — thodi der baad dobara try karein.`,
       nextStep: "Retry button dabayein ya kuch seconds baad try karein.",
       technicalDetails: `HTTP ${status || 503} | ${raw}`,
       retryAfterSeconds: null,
@@ -5764,7 +5807,7 @@ function resolveOrdinalChoiceIndex(text) {
     .trim()
     .toLowerCase()
     .replace(
-      /\b(?:ab|now|phir|fir|then|option|number|no\.?|waa?l[aei]|wle|select|click|open|kholo|pick|choose|karo|kro|(?:kar|kr)\s*do|par|pe|pr|ko|ki|ke|mein|me|main)\b/gi,
+      /\b(?:ab|now|phir|fir|then|option|number|no\.?|waa?l[aei]|wle|select|click|open|kholo|pick|choose|play|chala(?:o)?|chala\s*do|baja(?:o)?|baja\s*do|suna(?:o)?|video|song|gana|gaana|track|music|result|item|link|card|product|listing|order|karo|kro|(?:kar|kr)\s*do|par|pe|pr|ko|ki|ke|mein|me|main)\b/gi,
       " ",
     )
     .replace(/\s+/g, " ")
@@ -6394,6 +6437,33 @@ function parseActionIntent(text) {
       }
     }
 
+    // Music preference reply ("Old Bollywood", "Kishore Kumar", "Koi bhi achha sa")
+    if (ctx.pendingSlot?.type === "music_preference") {
+      const anyGoodMusicRe =
+        /^(?:koi\s+bhi(?:\s+ach(?:ch)?h?a)?(?:\s+sa)?|koee\s+bhi(?:\s+ach(?:ch)?h?a)?(?:\s+sa)?|anything(?:\s+good)?|any\s+good(?:\s+one|\s+song)?|you\s+decide|jo\s+best\s+ho|jo\s+ach(?:ch)?h?a\s+ho|tum\s+khud\s+chuno|surprise\s+me)[.!?\s]*$/i;
+      if (anyGoodMusicRe.test(lower)) {
+        return {
+          type: "PLAY_MUSIC",
+          query: "evergreen bollywood melodic hits",
+          userPickedSurprise: true,
+          rawRequest: trimmed,
+        };
+      }
+      if (
+        trimmed.length > 0 &&
+        !/^(?:scroll\s+|go\s+back|refresh|reload|close|help|what\s+can\s+you\s+do|explain\s+this\s+page|cancel)/i.test(
+          lower,
+        )
+      ) {
+        const cleanedMusicPref = buildMusicSearchQuery(trimmed);
+        return {
+          type: "PLAY_MUSIC",
+          query: cleanedMusicPref || `${trimmed} songs`,
+          rawRequest: trimmed,
+        };
+      }
+    }
+
     if (
       ctx.pendingSlot?.type === "fill_target" &&
       Array.isArray(ctx.pendingSlot.candidates) &&
@@ -6504,20 +6574,30 @@ function parseActionIntent(text) {
       };
     }
 
-    // Ordinal click from recent find/search results ("Ab doosre wale par click karo")
+    // Ordinal click / play from recent find/search results ("Ab doosre wale par click karo", "Pehla wala chala do")
     if (
       !ctx.pendingDisambiguation &&
       Array.isArray(ctx.session?.lastItems) &&
-      ctx.session.lastItems.length > 1 &&
-      /\b(?:click|open|kholo|press|dabao|select)\b/i.test(lower)
+      ctx.session.lastItems.length >= 1 &&
+      /\b(?:click|open|kholo|press|dabao|select|play|chala|chalao|bajao|baja|sunao)\b/i.test(lower)
     ) {
       const ord = resolveOrdinalChoiceIndex(lower);
       if (ord && ord >= 1 && ord <= ctx.session.lastItems.length) {
         const chosen = ctx.session.lastItems[ord - 1];
+        const wantsMedia =
+          /\b(?:play|chala|chalao|bajao|baja|sunao)\b/i.test(lower) ||
+          /youtube\.com\/watch/i.test(chosen?.url || "");
+        if (wantsMedia && (chosen?.url || chosen?.selector)) {
+          return {
+            type: "PLAY_ORDINAL_MEDIA",
+            index: ord,
+            item: chosen,
+          };
+        }
         if (chosen?.selector) {
           return {
             type: "CLICK",
-            target: chosen.textSnippet || chosen.fullText || `item ${ord}`,
+            target: chosen.textSnippet || chosen.title || chosen.fullText || `item ${ord}`,
             selector: chosen.selector,
             candidateIndex: ord,
             isConsequential: false,
@@ -6991,10 +7071,10 @@ function parseActionIntent(text) {
 
   const ordinalItemMatch =
     lower.match(
-      /^(?:open|click(?:\s+on)?|select)\s+(?:the\s+)?(1st|2nd|3rd|4th|5th|first|second|third|fourth|fifth|last)\s+(product|listing|item|result|card|row|order)[.!?\s]*$/i,
+      /^(?:open|click(?:\s+on)?|select|play)\s+(?:the\s+)?(1st|2nd|3rd|4th|5th|first|second|third|fourth|fifth|last)\s+(product|listing|item|result|card|row|order|video|song|gana|gaana|track|one|wala|wali)[.!?\s]*$/i,
     ) ||
     lower.match(
-      /^(pehl[aei]|doosr[aei]|dusr[aei]|teesr[aei]|tisr[aei]|chauth[aei]|aakhri)\s+(product|listing|item|result|card|row|order)\s+(?:par\s+click\s*(?:karo|kro|(?:kar|kr)\s*do)?|kholo|open\s*(?:karo|kro)?|select\s*(?:karo|kro)?)[.!?\s]*$/i,
+      /^(pehl[aei]|doosr[aei]|dusr[aei]|teesr[aei]|tisr[aei]|chauth[aei]|aakhri)\s+(product|listing|item|result|card|row|order|video|song|gana|gaana|track|waa?l[aei])\s+(?:par\s+click\s*(?:karo|kro|(?:kar|kr)\s*do)?|kholo|open\s*(?:karo|kro)?|select\s*(?:karo|kro)?|chala\s*(?:do|o)?|bajao|baja\s*do|play\s*(?:karo|kro|(?:kar|kr)\s*do)?|sunao)[.!?\s]*$/i,
     );
   if (ordinalItemMatch) {
     const ordToken = ordinalItemMatch[1].toLowerCase();
@@ -7031,13 +7111,34 @@ function parseActionIntent(text) {
       last: -1,
       aakhri: -1,
     };
+    const pickedIdx = ordMap[ordToken] ?? 1;
+    const isMediaVerb = /\b(?:play|chala|chalao|bajao|baja|sunao|video|song|gana|gaana|track)\b/i.test(
+      lower,
+    );
+    if (isMediaVerb && Array.isArray(ctx?.session?.lastItems) && ctx.session.lastItems.length > 0) {
+      const resolvedIdx =
+        pickedIdx === -1
+          ? ctx.session.lastItems.length
+          : Math.min(ctx.session.lastItems.length, Math.max(1, pickedIdx));
+      return {
+        type: "PLAY_ORDINAL_MEDIA",
+        index: resolvedIdx,
+        item: ctx.session.lastItems[resolvedIdx - 1],
+      };
+    }
     const isOpen = /\b(?:open|kholo)\b/i.test(lower);
     return {
       type: "ORDINAL_ITEM",
-      index: ordMap[ordToken] ?? 1,
+      index: pickedIdx,
       targetKind: kind,
       openAction: isOpen,
     };
+  }
+
+  // 3a-3. MUSIC ASSISTANT ("Koi achha song chalao", "Koi achha purana Bollywood song chalao", "Play Kishore Kumar")
+  const musicIntent = classifyMusicIntent(normStripped);
+  if (musicIntent) {
+    return musicIntent;
   }
 
   // 3b. NEXT FORM FIELD / FORM INSPECT ("Ab next field mein kya bharna hai?", "Yahan kya fill karna hai?")
@@ -7077,6 +7178,21 @@ function parseActionIntent(text) {
       /^search\s+(?:on|in)\s+google[.!?\s]*$/i.test(lower)
     ) {
       return { type: "SEARCH_NEED_QUERY", engine: "google" };
+    }
+
+    const youtubeExplicitSearchMatch = normStripped.match(
+      /^(?:youtube)\s+(?:par|pe|pr|mein|me|on)\s+(.+?)\s+(?:search|find|dhoondho|dhundo|chalao|play)\s*(?:karo|kar\s+do|karna\s+(?:hai|he)|karein)?[.!?\s]*$/i,
+    );
+    if (youtubeExplicitSearchMatch?.[1]) {
+      const ytQ = youtubeExplicitSearchMatch[1].replace(/^(?:the|a|an|for)\s+/i, "").trim();
+      if (ytQ && !/^(?:kuch|something|kya)$/i.test(ytQ)) {
+        return {
+          type: "SEARCH_SUBMIT",
+          target: "search",
+          query: ytQ,
+          platformHint: "youtube",
+        };
+      }
     }
 
     const googleWebSearchMatch =
@@ -7571,7 +7687,7 @@ function parseActionIntent(text) {
     )
   ) {
     const rawQ = (searchSubmitTrailing ? searchSubmitTrailing[1] : searchSubmitLeading[1])
-      .replace(/^(?:the|a|an|for|about|search\s*box\s*mein|search\s*mein)\s+/i, "")
+      .replace(/^(?:ab|now|phir|fir|then|isme|yahan|the|a|an|for|about|search\s*box\s*mein|search\s*mein)\s+/i, "")
       .trim();
     if (rawQ) {
       return { type: "SEARCH_SUBMIT", target: "search", query: rawQ };
@@ -7688,6 +7804,248 @@ function resolveWebsiteDestination(query, forceSearchOnly = false) {
   return { url: searchUrl, isSearch: true, label: q };
 }
 
+function buildMusicSearchQuery(rawText) {
+  let cleaned = String(rawText || "")
+    .replace(
+      /\b(?:koi|koee|ek|please|plz|bhai|buddy|yaar|mujhe|mere\s+liye|youtube\s+(?:par|pe|pr|mein|me)|par|pe|pr|ka|ki|ke|wala|wali|wale)\b/gi,
+      " ",
+    )
+    .replace(
+      /\b(?:ach(?:ch)?h?a|accha|badiya|badhiya|mast|super|cool|nice|good|great|seksee|sexy|hot)\b/gi,
+      " ",
+    )
+    .replace(
+      /\b(?:chalao|chala\s*do|bajao|baja\s*do|sunao|suna\s*do|play|listen|lagao|laga\s*do|karo|kro|kar\s*do|karna\s+hai|sa|se)\b/gi,
+      " ",
+    )
+    .replace(/\bpuran[aei]\b/gi, "old classic")
+    .replace(/\bnay[aei]\b/gi, "latest")
+    .replace(/\b(?:gana|gaana|gaane|geet)\b/gi, "song")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned || /^(?:song|songs|music|track|tracks)$/i.test(cleaned)) {
+    return "";
+  }
+  if (!/\b(?:song|songs|music|ghazal|ghazals|bhajan|qawwali|playlist|hits)\b/i.test(cleaned)) {
+    cleaned = `${cleaned} songs`;
+  }
+  return cleaned;
+}
+
+function classifyMusicIntent(text) {
+  const lower = String(text || "").trim().toLowerCase();
+  if (!lower) return null;
+  if (/\b(?:download|save\s+mp3|mp3\s+download|rip)\b/i.test(lower)) {
+    return null;
+  }
+  const hasMusicNoun =
+    /\b(?:song|songs|gana|gaana|gaane|geet|music|track|tracks|ghazal|ghazals|bhajan|qawwali|playlist|lofi|lo-fi|melody)\b/i.test(
+      lower,
+    );
+  const hasPlayVerb =
+    /\b(?:play|chalao|chala\s*do|bajao|baja\s*do|sunao|suna\s*do|lagao|laga\s*do)\b/i.test(lower);
+  if (!hasMusicNoun || (!hasPlayVerb && !/\byoutube\b/i.test(lower))) {
+    return null;
+  }
+  const hasAnyGoodBypass =
+    /\b(?:koi\s+bhi|koee\s+bhi|koee\s+ach(?:ch)?h?a\s+sa|koi\s+bhi\s+ach(?:ch)?h?a|any\s+good|anything\s+good|surprise\s+me|jo\s+best)\b/i.test(
+      lower,
+    );
+  const query = buildMusicSearchQuery(text);
+  if (hasAnyGoodBypass || /\b(?:seksee|sexy|hot)\b/i.test(lower)) {
+    return {
+      type: "PLAY_MUSIC",
+      query: query || "evergreen bollywood romantic hits",
+      userPickedSurprise: true,
+      rawRequest: text,
+    };
+  }
+  if (!query) {
+    return { type: "MUSIC_NEED_PREFERENCE", rawRequest: text };
+  }
+  return {
+    type: "PLAY_MUSIC",
+    query,
+    rawRequest: text,
+  };
+}
+
+async function runYoutubeSearchAndPlay({
+  query = "",
+  selectedItem = null,
+  searchOnly = false,
+  alreadySearchedOnPage = false,
+  trimmed = "",
+  isHindi = true,
+} = {}) {
+  let activeItems = Array.isArray(sessionTaskContext.lastItems) ? sessionTaskContext.lastItems : [];
+
+  if (!selectedItem) {
+    if (!alreadySearchedOnPage) {
+      setRigEmotion("working", "Searching YouTube…");
+      $("statusText").textContent = `Searching YouTube for "${query}"…`;
+      const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`;
+      const navRes = await sendRuntimeMessage({ type: "NAVIGATE_TAB", url: ytUrl });
+      if (!navRes?.ok) {
+        setRigEmotion("error", "Failed");
+        const failMsg =
+          navRes?.message ||
+          (isHindi
+            ? `YouTube search kholne mein problem aayi (${ytUrl}).`
+            : `Could not open YouTube search (${ytUrl}).`);
+        recordSessionAction(failMsg, "failed");
+        $("statusText").textContent = failMsg;
+        appendHistory("buddy", `⚠️ ${failMsg}`);
+        return true;
+      }
+    }
+
+    const extractRes = await sendRuntimeMessage({
+      type: "EXECUTE_ACTION",
+      action: "extract_youtube_results",
+      options: { waitMs: 2600 },
+    });
+    activeItems = Array.isArray(extractRes?.items) ? extractRes.items : [];
+    recordTaskContext({
+      actionType: searchOnly ? "youtube_search" : "play_music",
+      platform: "youtube",
+      url: extractRes?.url || `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+      searchQuery: query,
+      items: activeItems,
+    });
+
+    if (searchOnly) {
+      if (activeItems.length === 0) {
+        const noResMsg = isHindi
+          ? `🔍 YouTube par "${query}" search kar diya hai, lekin playable video list abhi page par detect nahi hui (unverified).`
+          : `🔍 Searched YouTube for "${query}", though playable video items could not be verified on the page yet.`;
+        setRigEmotion("concerned", "Unverified");
+        recordSessionAction(noResMsg, "unconfirmed");
+        $("statusText").textContent = noResMsg;
+        appendHistory("buddy", noResMsg);
+        speakResponse(noResMsg, "concerned");
+        return true;
+      }
+      const listPreview = activeItems
+        .slice(0, 4)
+        .map((it, idx) => `${idx + 1}. ${it.title}`)
+        .join("\n");
+      const searchMsg = isHindi
+        ? `🔍 YouTube par "${query}" ke results mil gaye:\n${listPreview}\nKisi ko chalane ke liye "Pehla wala chala do" ya number bolein!`
+        : `🔍 Found YouTube results for "${query}":\n${listPreview}\nSay "play the first one" to start playback.`;
+      setRigEmotion("happy", "Results Ready");
+      recordSessionAction(`YouTube search: ${query} (${activeItems.length} results)`, "confirmed");
+      $("statusText").textContent = `YouTube results ready for "${query}"`;
+      appendHistory("buddy", searchMsg);
+      recordConversationTurn(trimmed, searchMsg);
+      speakResponse(searchMsg, "happy");
+      return true;
+    }
+
+    if (activeItems.length === 0) {
+      const noVideoMsg = isHindi
+        ? `⚠️ YouTube par "${query}" search khol diya hai, lekin koi playable track DOM mein nahi mila (playback unverified).`
+        : `⚠️ Opened YouTube search for "${query}", but could not find a playable video link in DOM (unverified).`;
+      setRigEmotion("concerned", "No Track");
+      recordSessionAction(noVideoMsg, "unconfirmed");
+      $("statusText").textContent = noVideoMsg;
+      appendHistory("buddy", noVideoMsg);
+      speakResponse(noVideoMsg, "concerned");
+      return true;
+    }
+  }
+
+  const chosen = selectedItem || activeItems[0];
+  if (!chosen || (!chosen.url && !chosen.selector)) {
+    const missingMsg = isHindi
+      ? "⚠️ Chalaane ke liye koi valid YouTube track nahi mila."
+      : "⚠️ No valid YouTube track found to play.";
+    appendHistory("buddy", missingMsg);
+    return true;
+  }
+
+  setRigEmotion("working", "Opening track…");
+  $("statusText").textContent = `Opening "${chosen.title || "track"}" on YouTube…`;
+
+  let openedOk = false;
+  if (chosen.url) {
+    const openRes = await sendRuntimeMessage({ type: "NAVIGATE_TAB", url: chosen.url });
+    openedOk = Boolean(openRes?.ok);
+  } else if (chosen.selector) {
+    const clickRes = await sendRuntimeMessage({
+      type: "EXECUTE_ACTION",
+      action: "open_link",
+      selector: chosen.selector,
+      value: chosen.title || "video",
+    });
+    openedOk = Boolean(clickRes?.ok);
+  }
+
+  if (!openedOk) {
+    setRigEmotion("error", "Open Failed");
+    const errMsg = isHindi
+      ? `⚠️ "${chosen.title || "Track"}" open karne mein problem aayi.`
+      : `⚠️ Could not open "${chosen.title || "track"}" on YouTube.`;
+    recordSessionAction(errMsg, "failed");
+    $("statusText").textContent = errMsg;
+    appendHistory("buddy", errMsg);
+    return true;
+  }
+
+  setRigEmotion("thinking", "Verifying playback…");
+  const playRes = await sendRuntimeMessage({
+    type: "EXECUTE_ACTION",
+    action: "play_and_verify_media",
+    options: { waitMs: 2600 },
+  });
+
+  const finalTitle = playRes?.title || chosen.title || query || "YouTube track";
+  const finalUrl = playRes?.url || chosen.url || "https://www.youtube.com";
+  recordTaskContext({
+    actionType: "play_music",
+    platform: "youtube",
+    url: finalUrl,
+    musicPreference: query || sessionTaskContext.lastMusicPreference || finalTitle,
+    targetField: finalTitle,
+  });
+
+  if (playRes?.verified && playRes?.playing) {
+    setRigEmotion("celebrate", "Playing!");
+    const followHint =
+      Array.isArray(sessionTaskContext.lastItems) && sessionTaskContext.lastItems.length > 1
+        ? isHindi
+          ? `\nAgar koi aur track sunna ho to "Doosra wala chala do" bol sakte hain.`
+          : `\nSay "play the second one" if you want another track.`
+        : "";
+    const msg = isHindi
+      ? `🎵 YouTube par "${finalTitle}" play ho raha hai!\nSource: YouTube (${finalUrl})${followHint}`
+      : `🎵 Now playing "${finalTitle}" on YouTube!\nSource: YouTube (${finalUrl})${followHint}`;
+    recordSessionAction(`Playing "${finalTitle}" on YouTube`, "confirmed");
+    $("statusText").textContent = `Playing: ${finalTitle}`;
+    appendHistory("buddy", msg);
+    recordConversationTurn(trimmed, msg);
+    speakResponse(msg, "happy");
+  } else {
+    setRigEmotion("concerned", "Unverified");
+    const reasonNote = playRes?.autoplayBlocked
+      ? isHindi
+        ? "Browser autoplay rule ne audio pause kiya hua hai — page par Play button dabayein."
+        : "Browser autoplay policy paused playback — click Play on the YouTube player."
+      : isHindi
+        ? "Active <video> playback confirm nahi ho paya."
+        : "Active <video> playback could not be confirmed.";
+    const msg = isHindi
+      ? `⚠️ YouTube par "${finalTitle}" khol diya hai (${finalUrl}), lekin playback **unverified** hai. ${reasonNote}`
+      : `⚠️ Opened "${finalTitle}" on YouTube (${finalUrl}), but playback is **unverified**. ${reasonNote}`;
+    recordSessionAction(`Opened "${finalTitle}" (playback unverified)`, "unconfirmed");
+    $("statusText").textContent = `Opened "${finalTitle}" (playback unverified)`;
+    appendHistory("buddy", msg);
+    recordConversationTurn(trimmed, msg);
+    speakResponse(msg, "concerned");
+  }
+  return true;
+}
+
 async function executeNaturalBrowserAction(intent, trimmed) {
   const active = getActiveBuddy();
   const isHindi = active.defaultLanguage !== "english";
@@ -7715,6 +8073,8 @@ async function executeNaturalBrowserAction(intent, trimmed) {
     "UNDO_ACTION",
     "TAB_ACTION",
     "ORDINAL_ITEM",
+    "PLAY_MUSIC",
+    "PLAY_ORDINAL_MEDIA",
     "RESUME_PLAN",
   ]);
   if (mutatingIntents.has(intent.type)) {
@@ -7839,6 +8199,48 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       autoListenReason: "incomplete_search",
     });
     return true;
+  }
+
+  if (intent.type === "MUSIC_NEED_PREFERENCE") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    pendingSlot = {
+      type: "music_preference",
+    };
+    const askMusicMsg = isHindi
+      ? "🎵 Kis type ka song chalau? Jaise: **Old Bollywood**, **90s Romantic**, **Kishore Kumar**, **Arijit Singh**, **Ghazals**, **Sad**, **Workout**, ya **Relaxing**? Ya sirf **\"Koi bhi achha sa\"** bol dein!"
+      : "🎵 What kind of song should I play? For example: **Old Bollywood**, **90s Romantic**, **Kishore Kumar**, **Arijit Singh**, **Ghazals**, **Sad**, **Workout**, or **Relaxing** — or just say **\"any good song\"**!";
+    setRigEmotion("curious", "Music Choice?");
+    $("statusText").textContent = "Waiting for music preference…";
+    appendHistory("buddy", askMusicMsg);
+    recordConversationTurn(trimmed, askMusicMsg);
+    speakResponse(askMusicMsg, "curious", {
+      autoListenOnFinish: true,
+      autoListenReason: "music_preference",
+    });
+    return true;
+  }
+
+  if (intent.type === "PLAY_MUSIC") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    pendingSlot = null;
+    return runYoutubeSearchAndPlay({
+      query: intent.query || "evergreen bollywood hits",
+      trimmed,
+      isHindi,
+    });
+  }
+
+  if (intent.type === "PLAY_ORDINAL_MEDIA") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    return runYoutubeSearchAndPlay({
+      selectedItem: intent.item,
+      query: sessionTaskContext.lastSearchQuery || intent.item?.title || "",
+      trimmed,
+      isHindi,
+    });
   }
 
   if (intent.type === "CORRECT_LAST_FILL") {
@@ -8127,10 +8529,25 @@ async function executeNaturalBrowserAction(intent, trimmed) {
     if (res?.ok) {
       setRigEmotion("happy", "Opened!");
       lastHighlightSelector = null;
+      const finalDestUrl = res.url || dest.url;
+      const detectedPlatform = /youtube\.com|youtu\.be/i.test(finalDestUrl)
+        ? "youtube"
+        : /google\.com/i.test(finalDestUrl)
+          ? "google"
+          : /meesho\.com/i.test(finalDestUrl)
+            ? "meesho"
+            : /flipkart\.com/i.test(finalDestUrl)
+              ? "flipkart"
+              : /amazon\./i.test(finalDestUrl)
+                ? "amazon"
+                : null;
       recordTaskContext({
         actionType: intent.type.toLowerCase(),
         targetField: null,
         targetSelector: null,
+        platform: detectedPlatform,
+        url: finalDestUrl,
+        items: detectedPlatform === "youtube" ? null : sessionTaskContext.lastItems,
       });
       const msg =
         intent.type === "WEB_SEARCH"
@@ -8291,6 +8708,23 @@ async function executeNaturalBrowserAction(intent, trimmed) {
     $("promptInput").value = "";
     setRigEmotion("working", "Searching…");
     $("statusText").textContent = `Searching "${intent.query}" in page search box…`;
+    const snapBefore = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }).catch(() => null);
+    const activePageUrl = snapBefore?.snapshot?.url || sessionTaskContext.lastUrl || "";
+    const isYoutubeCtx =
+      intent.platformHint === "youtube" ||
+      /youtube\.com|youtu\.be/i.test(activePageUrl) ||
+      sessionTaskContext.lastPlatform === "youtube";
+
+    if (intent.platformHint === "youtube" && !/youtube\.com/i.test(activePageUrl)) {
+      return runYoutubeSearchAndPlay({
+        query: intent.query,
+        searchOnly: true,
+        alreadySearchedOnPage: false,
+        trimmed,
+        isHindi,
+      });
+    }
+
     const res = await sendRuntimeMessage({
       type: "EXECUTE_ACTION",
       action: "search_submit",
@@ -8299,8 +8733,22 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       options: { query: intent.query },
     });
     if (res?.ok) {
+      if (isYoutubeCtx || /youtube\.com\/results/i.test(res.urlAfter || "")) {
+        return runYoutubeSearchAndPlay({
+          query: intent.query,
+          searchOnly: true,
+          alreadySearchedOnPage: true,
+          trimmed,
+          isHindi,
+        });
+      }
       setRigEmotion("happy", "Searched!");
-      recordTaskContext({ actionType: "search_submit", targetField: res.field || "search" });
+      recordTaskContext({
+        actionType: "search_submit",
+        targetField: res.field || "search",
+        searchQuery: intent.query,
+        url: res.urlAfter || activePageUrl || undefined,
+      });
       const msg = isHindi
         ? `🔍 Search box mein "${intent.query}" daal kar search kar diya hai (${res.submittedWith === "search_button" ? "Search button" : "Enter"}).`
         : `🔍 Entered "${intent.query}" in search box and submitted search.`;
@@ -8309,6 +8757,14 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       appendHistory("buddy", msg);
       recordConversationTurn(trimmed, msg);
       speakResponse(msg, "happy");
+    } else if (isYoutubeCtx) {
+      return runYoutubeSearchAndPlay({
+        query: intent.query,
+        searchOnly: true,
+        alreadySearchedOnPage: false,
+        trimmed,
+        isHindi,
+      });
     } else {
       setRigEmotion("confused", "No Search");
       const failMsg = res?.noSearchInput
@@ -16553,6 +17009,77 @@ if ($("settingsDetectHostBtn")) {
           if ($("settingsHostFeedback")) $("settingsHostFeedback").style.display = "none";
         }, 3000);
       }
+    }
+  };
+}
+
+if ($("settingsTestConnectionBtn")) {
+  $("settingsTestConnectionBtn").onclick = async () => {
+    const btn = $("settingsTestConnectionBtn");
+    const diagEl = $("settingsConnectionDiag");
+    btn.disabled = true;
+    btn.textContent = "Testing…";
+    if (diagEl) {
+      diagEl.hidden = false;
+      diagEl.textContent = "🔍 Testing backend health, auth session, and AI provider readiness…";
+    }
+    try {
+      const health = await chrome.runtime.sendMessage({ type: "GET_HEALTH" }).catch((err) => ({
+        ok: false,
+        backendReachable: false,
+        detail: err instanceof Error ? err.message : String(err),
+      }));
+      const modelsRes = await chrome.runtime
+        .sendMessage({
+          type: "PROXY_EXTENSION_API",
+          path: "/api/public/extension/models",
+          method: "GET",
+        })
+        .catch(() => null);
+
+      const configuredList = Array.isArray(health?.configuredProviders?.configuredProviders)
+        ? health.configuredProviders.configuredProviders
+        : Array.isArray(modelsRes?.providers)
+          ? modelsRes.providers.filter((p) => p.configured).map((p) => p.id)
+          : [];
+      const reqId =
+        health?.requestId || modelsRes?.requestId || modelsRes?.correlationId || "local";
+
+      if (diagEl) {
+        diagEl.replaceChildren();
+        const rows = [
+          [
+            "Backend",
+            health?.backendReachable
+              ? `Reachable ✅ (${health.apiBase || DEFAULT_BASE})`
+              : `Unreachable ❌ (${health?.detail || "Check Server URL / keep app tab open"})`,
+          ],
+          ["HTTP Status", health?.httpStatus ? `HTTP ${health.httpStatus}` : "No HTTP response"],
+          ["Auth Session", health?.authValid ? "Signed In ✅" : "Guest Mode (anonymous session)"],
+          [
+            "AI Providers",
+            configuredList.length > 0
+              ? configuredList.join(", ")
+              : health?.hasDirectKey
+                ? `Direct Extension Key (${health.selectedProvider || "gemini"})`
+                : "None configured (add API key in AI Models)",
+          ],
+          ["Request ID", String(reqId)],
+        ];
+        rows.forEach(([label, value]) => {
+          const line = document.createElement("div");
+          const strong = document.createElement("strong");
+          strong.textContent = `${label}: `;
+          const span = document.createElement("span");
+          span.textContent = value;
+          line.appendChild(strong);
+          line.appendChild(span);
+          diagEl.appendChild(line);
+        });
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Test";
     }
   };
 }

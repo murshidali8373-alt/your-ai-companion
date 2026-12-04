@@ -130,6 +130,11 @@ export const Route = createFileRoute("/api/public/extension/ask")({
     handlers: {
       OPTIONS: async ({ request }) => handleExtensionOptions(request),
       POST: async ({ request }) => {
+        const headerReqId =
+          request.headers.get("x-request-id")?.trim() ||
+          request.headers.get("x-correlation-id")?.trim() ||
+          undefined;
+        const earlyCorrelationId = headerReqId || crypto.randomUUID();
         const auth = await verifyBearer(request.headers.get("authorization"));
         const callerKey = extractCallerKey(request, auth?.userId ?? null);
         const rate = checkApiRateLimit("extension_ask", callerKey, {
@@ -140,6 +145,7 @@ export const Route = createFileRoute("/api/public/extension/ask")({
           recordTelemetry({
             type: "security.block",
             outcome: "blocked",
+            correlationId: earlyCorrelationId,
             userId: auth?.userId ?? "guest",
             detail: `Rate limit exceeded on /api/public/extension/ask (${callerKey})`,
           });
@@ -147,6 +153,8 @@ export const Route = createFileRoute("/api/public/extension/ask")({
             request,
             {
               error: "rate_limited",
+              correlationId: earlyCorrelationId,
+              requestId: earlyCorrelationId,
               message: `Too many requests. Please retry after ${rate.retryAfterSeconds}s.`,
               retryAfterSeconds: rate.retryAfterSeconds,
               friendlyError: mapFriendlyError({
@@ -166,13 +174,23 @@ export const Route = createFileRoute("/api/public/extension/ask")({
         } catch {
           return extensionJsonResponse(
             request,
-            { error: "bad_request", message: "That request was malformed." },
+            {
+              error: "bad_request",
+              correlationId: earlyCorrelationId,
+              requestId: earlyCorrelationId,
+              message: "That request was malformed.",
+              friendlyError: mapFriendlyError({
+                status: 400,
+                code: "bad_request",
+                message: "That request was malformed.",
+              }),
+            },
             400,
           );
         }
 
         const span = startTelemetrySpan({
-          correlationId: parsed.correlationId,
+          correlationId: parsed.correlationId || headerReqId || earlyCorrelationId,
           type: "task.start",
           userId: auth?.userId ?? "guest",
           detail: `Ask (${parsed.intent}): ${parsed.question.slice(0, 120)}`,

@@ -1,11 +1,14 @@
 /**
  * Unified friendly Hinglish error mapper & transient auto-retry helper (B4).
- * Maps all 7 failure classes cleanly and keeps raw technical HTTP/stack details separate.
+ * Maps all failure classes cleanly (400/401/403/404/429/5xx/timeout/network/provider/model)
+ * and keeps raw technical HTTP/stack details separate.
  */
 
 export type FriendlyErrorCode =
   | "network_down"
   | "auth_401_403"
+  | "bad_request_400"
+  | "not_found_404"
   | "rate_limit_429"
   | "server_5xx_503"
   | "timeout"
@@ -191,7 +194,7 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
     };
   }
 
-  // 5. Timeout
+  // 5. Timeout (408 / 504)
   if (
     status === 408 ||
     status === 504 ||
@@ -202,7 +205,7 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
     const nextStep = "Connection slow ho sakta hai — ek baar Retry dabayein.";
     return {
       code: "timeout",
-      userMessage: `Server ya AI se jawab aane mein time-out ho gaya. ${nextStep}`,
+      userMessage: `Server ya AI se jawab aane mein time-out ho gaya (HTTP ${status === 504 ? 504 : 408}). ${nextStep}`,
       nextStep,
       technicalDetails,
       retryAfterSeconds: null,
@@ -210,7 +213,45 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
     };
   }
 
-  // 6. Server 5xx / 503
+  // 6. HTTP 404 / Route Not Found / Unpublished Shared URL
+  if (
+    status === 404 ||
+    codeLower === "not_found" ||
+    codeLower === "not_found_404" ||
+    /\b404\b|not published|route not found|endpoint not found/i.test(msgLower)
+  ) {
+    const nextStep =
+      "AI Buddy web app tab khula rakhein ya Settings → Backend Server URL mein live URL save karke Test Connection chalayein.";
+    return {
+      code: "not_found_404",
+      userMessage: `Backend server par yeh route ya app abhi available nahi hai (HTTP 404). ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
+  }
+
+  // 7. HTTP 400 / Malformed or rejected request payload
+  if (
+    status === 400 ||
+    codeLower === "bad_request" ||
+    codeLower === "bad_request_400" ||
+    codeLower === "validation_error" ||
+    /\b400\b|bad request|malformed|invalid request/i.test(msgLower)
+  ) {
+    const nextStep = "Kripya apna sawal ya command thoda clearly dobara likhein.";
+    return {
+      code: "bad_request_400",
+      userMessage: `Request format invalid ya incomplete tha (HTTP 400). ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
+  }
+
+  // 8. Server 5xx / 502 / 503
   if (
     (status !== null && status >= 500) ||
     codeLower === "outage" ||
@@ -219,9 +260,15 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
     /\b50[0234]\b|service unavailable|overloaded|bad gateway|internal server error/i.test(msgLower)
   ) {
     const nextStep = "Thode seconds baad phir try karein.";
+    const gatewayHint =
+      status === 502 || status === 503 || /bad gateway|service unavailable/i.test(msgLower)
+        ? ` (HTTP ${status || 503} gateway/unavailable)`
+        : status === 500
+          ? " (HTTP 500 internal error)"
+          : "";
     return {
       code: "server_5xx_503",
-      userMessage: `Server ya AI service abhi temporarily busy/unavailable hai. ${nextStep}`,
+      userMessage: `Server ya AI service abhi temporarily busy/unavailable hai${gatewayHint}. ${nextStep}`,
       nextStep,
       technicalDetails,
       retryAfterSeconds: null,
@@ -229,8 +276,13 @@ export function mapFriendlyError(input: FriendlyErrorInput): FriendlyErrorResult
     };
   }
 
-  // 7. Network down (default transport failure)
-  const nextStep = "Apna internet ya Settings → Server URL check karke phir try karein.";
+  // 9. Network / CORS / TLS down (default transport failure)
+  const isTlsOrCors = /cors|ssl|tls|certificate|err_cert|networkerror|failed to fetch/i.test(
+    msgLower,
+  );
+  const nextStep = isTlsOrCors
+    ? "Internet, CORS, ya Settings → Backend Server URL (HTTPS) check karke Test Connection chalayein."
+    : "Apna internet ya Settings → Server URL check karke phir try karein.";
   return {
     code: "network_down",
     userMessage: `Backend server ya internet abhi reachable nahi hai. ${nextStep}`,
