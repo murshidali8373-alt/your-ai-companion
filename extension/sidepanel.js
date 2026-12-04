@@ -181,12 +181,34 @@ async function fetchExtensionApiWithProxy(path, options = {}, timeoutMs = 8000) 
           payload = null;
         }
       }
+      const safeExtraHeaders = {};
+      if (options.headers && typeof options.headers === "object") {
+        const hdrEntries =
+          typeof options.headers.entries === "function"
+            ? Array.from(options.headers.entries())
+            : Object.entries(options.headers);
+        for (const [hk, hv] of hdrEntries) {
+          const lk = String(hk || "").toLowerCase();
+          if (
+            (lk === "x-user-api-key" ||
+              lk === "x-user-provider" ||
+              lk === "x-user-base-url" ||
+              lk === "x-request-id" ||
+              lk === "x-correlation-id") &&
+            typeof hv === "string" &&
+            hv.trim()
+          ) {
+            safeExtraHeaders[lk] = hv.trim();
+          }
+        }
+      }
       const proxyRes = await chrome.runtime.sendMessage({
         type: "PROXY_EXTENSION_API",
         path: parsedPath.pathname,
         method: (options.method || "GET").toUpperCase(),
         payload,
         queryParams: Object.keys(queryParams).length ? queryParams : null,
+        extraHeaders: Object.keys(safeExtraHeaders).length ? safeExtraHeaders : null,
       });
       if (proxyRes && (typeof proxyRes.status === "number" || proxyRes.ok || proxyRes.error || proxyRes.providers || proxyRes.memories || proxyRes.tasks)) {
         if (proxyRes.apiBase) {
@@ -5806,6 +5828,7 @@ function resolveOrdinalChoiceIndex(text) {
   const clean = String(text || "")
     .trim()
     .toLowerCase()
+    .replace(/[.!?]+/g, " ")
     .replace(
       /\b(?:ab|now|phir|fir|then|option|number|no\.?|waa?l[aei]|wle|select|click|open|kholo|pick|choose|play|chala(?:o)?|chala\s*do|baja(?:o)?|baja\s*do|suna(?:o)?|video|song|gana|gaana|track|music|result|item|link|card|product|listing|order|karo|kro|(?:kar|kr)\s*do|par|pe|pr|ko|ki|ke|mein|me|main)\b/gi,
       " ",
@@ -6018,7 +6041,7 @@ function extractFillDetails(text) {
       if (isSensitiveTargetKey(normT)) continue;
       if (rawVal && !isNonValuePlaceholder(rawVal)) {
         if (
-          /^(?:is|ye|yeh|isko|isme|is\s*box|this|this\s*box|this\s*field|yahan|yaha|yha)$/i.test(
+          /^(?:is|ye|yeh|isko|isme|is\s*box|is\s*field|is\s*input|ye\s*field|yeh\s*field|this|this\s*box|this\s*field|yahan|yaha|yha)$/i.test(
             rawTarget,
           )
         ) {
@@ -6086,7 +6109,7 @@ function extractFillDetails(text) {
         /\b(?:field|box|input|textbox|textarea)\b/i.test(rawTarget);
       if ((hasFillVerbOrAssign || isPositionalOrKnown) && !isNonValuePlaceholder(rawVal)) {
         if (
-          /^(?:is|ye|yeh|isko|isme|is\s*box|this|this\s*box|this\s*field|yahan|yaha|yha)$/i.test(
+          /^(?:is|ye|yeh|isko|isme|is\s*box|is\s*field|is\s*input|ye\s*field|yeh\s*field|this|this\s*box|this\s*field|yahan|yaha|yha)$/i.test(
             rawTarget,
           )
         ) {
@@ -6603,6 +6626,13 @@ function parseActionIntent(text) {
             isConsequential: false,
           };
         }
+        if (chosen?.url) {
+          return {
+            type: "OPEN_URL",
+            url: chosen.url,
+            label: chosen.title || chosen.textSnippet || `item ${ord}`,
+          };
+        }
       }
     }
 
@@ -7074,7 +7104,7 @@ function parseActionIntent(text) {
       /^(?:open|click(?:\s+on)?|select|play)\s+(?:the\s+)?(1st|2nd|3rd|4th|5th|first|second|third|fourth|fifth|last)\s+(product|listing|item|result|card|row|order|video|song|gana|gaana|track|one|wala|wali)[.!?\s]*$/i,
     ) ||
     lower.match(
-      /^(pehl[aei]|doosr[aei]|dusr[aei]|teesr[aei]|tisr[aei]|chauth[aei]|aakhri)\s+(product|listing|item|result|card|row|order|video|song|gana|gaana|track|waa?l[aei])\s+(?:par\s+click\s*(?:karo|kro|(?:kar|kr)\s*do)?|kholo|open\s*(?:karo|kro)?|select\s*(?:karo|kro)?|chala\s*(?:do|o)?|bajao|baja\s*do|play\s*(?:karo|kro|(?:kar|kr)\s*do)?|sunao)[.!?\s]*$/i,
+      /^(pehl[aei]|doosr[aei]|dusr[aei]|teesr[aei]|tisr[aei]|chauth[aei]|aakhri)\s+(?:waa?l[aei]\s+)?(product|listing|item|result|card|row|order|video|song|gana|gaana|track|waa?l[aei])\s+(?:(?:ko|par|pe|pr)\s+)?(?:click\s*(?:karo|kro|(?:kar|kr)\s*do)?|kholo|khol\s*do|open\s*(?:karo|kro)?|select\s*(?:karo|kro)?|chala\s*(?:do|o)?|bajao|baja\s*do|play\s*(?:karo|kro|(?:kar|kr)\s*do)?|sunao|dikhao)[.!?\s]*$/i,
     );
   if (ordinalItemMatch) {
     const ordToken = ordinalItemMatch[1].toLowerCase();
@@ -7806,6 +7836,7 @@ function resolveWebsiteDestination(query, forceSearchOnly = false) {
 
 function buildMusicSearchQuery(rawText) {
   let cleaned = String(rawText || "")
+    .replace(/[.!?]+/g, " ")
     .replace(
       /\b(?:koi|koee|ek|please|plz|bhai|buddy|yaar|mujhe|mere\s+liye|youtube\s+(?:par|pe|pr|mein|me)|par|pe|pr|ka|ki|ke|wala|wali|wale)\b/gi,
       " ",

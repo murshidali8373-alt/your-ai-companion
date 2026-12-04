@@ -1,33 +1,4 @@
 {
-  "workflows": [
-    {
-      "id": "wf_keep_1796377178809",
-      "name": "Keep Auth WF",
-      "description": "Auth workflow",
-      "origin": "https://example.com",
-      "triggerPhrases": [
-        "keep example"
-      ],
-      "steps": [
-        {
-          "id": "s1",
-          "order": 1,
-          "label": "Open",
-          "actionType": "navigate"
-        }
-      ],
-      "confidence": 0.9,
-      "approvedByUser": false,
-      "enabled": false,
-      "createdAt": "2026-12-04T09:39:28.809Z",
-      "executionCount": 0,
-      "userId": "auth_keep_user_1",
-      "schedule": {
-        "type": "manual",
-        "frequency": "manual"
-      },
-      "updatedAt": "2026-12-04T09:39:38.809Z"
-    }
-  ],
+  "workflows": [],
   "failureNotifications": []
 }

@@ -21,7 +21,7 @@ Every permission declared in `extension/manifest.json` is actively required by r
 - Zero remote JavaScript URLs (`<script src="https://...">` or dynamic remote module loading) anywhere in `extension/`.
 - Zero `eval(...)` or `new Function(...)` calls anywhere in `extension/` (including `extension/vendor/`).
 - No hardcoded API keys or secrets anywhere in `extension/` or frontend bundles.
-- Production backend constant `DEFAULT_BASE` unified to `https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app`, with Settings URL override (`lastBase`, `session.apiBase`, `buddyApiBaseUrl`, `customBaseUrl`) preserved.
+- Production backend constant `DEFAULT_BASE` unified to `https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app`, with Settings URL override (`lastBase`, `session.apiBase`, `buddyApiBaseUrl`, `customBaseUrl`) preserved.
 - Developer/debug UI (`#settingsSelfHealStatusBtn`, `#planInspectLogsBtn`, `#selfHealCard`, `window.__aiBuddyGetCommLogs`) and sensitive/verbose `console.log`/`console.debug` statements removed.
 
 ## 3. Runtime Safety & Reliability Checks

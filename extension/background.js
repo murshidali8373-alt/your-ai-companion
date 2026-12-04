@@ -235,7 +235,7 @@ async function fetchWithBoundedGetRetrySw(url, fetchOpts, maxRetries = 1) {
   return lastRes;
 }
 
-async function proxyExtensionApi(path, method = "GET", payload = null, queryParams = null) {
+async function proxyExtensionApi(path, method = "GET", payload = null, queryParams = null, extraHeaders = null) {
   const { session, lastBase } = await chrome.storage.local.get(["session", "lastBase"]);
   const primaryBase = await resolveExtensionApiBase(session, lastBase);
   const candidateHosts = [
@@ -247,6 +247,22 @@ async function proxyExtensionApi(path, method = "GET", payload = null, queryPara
 
   const reqId = generateExtensionRequestIdSw("proxy");
   const baseHeaders = { "x-request-id": reqId };
+  if (extraHeaders && typeof extraHeaders === "object") {
+    for (const [hk, hv] of Object.entries(extraHeaders)) {
+      const lowerKey = String(hk || "").toLowerCase();
+      if (
+        (lowerKey === "x-user-api-key" ||
+          lowerKey === "x-user-provider" ||
+          lowerKey === "x-user-base-url" ||
+          lowerKey === "x-request-id" ||
+          lowerKey === "x-correlation-id") &&
+        typeof hv === "string" &&
+        hv.trim()
+      ) {
+        baseHeaders[lowerKey] = hv.trim();
+      }
+    }
+  }
   if (method !== "GET" && method !== "DELETE") {
     baseHeaders["content-type"] = "application/json";
   }
@@ -1011,7 +1027,13 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       safeReply({ ok: false, status: 400, message: "Invalid extension API path." });
       return false;
     }
-    proxyExtensionApi(reqPath, msg.method || "GET", msg.payload ?? null, msg.queryParams ?? null)
+    proxyExtensionApi(
+      reqPath,
+      msg.method || "GET",
+      msg.payload ?? null,
+      msg.queryParams ?? null,
+      msg.extraHeaders ?? null,
+    )
       .then(safeReply, (e) => safeReply({ ok: false, message: String(e?.message || e) }));
     return true;
   }

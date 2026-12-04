@@ -640,4 +640,124 @@ describe("AI Buddy 2.0 — Diagnostics, Correlation Tracing, Music Assistant & C
     await runSmartFill(null, { explicitPairs: [{ target: "OTP", value: "123456" }] });
     expect(historyLog.at(-1)?.text).toContain("Ye field aap khud page par bharo");
   });
+
+  it("6. Handles Priority 4/5 punctuated commands, enforces unified Shared App URL across docs/code, and forwards safe headers in proxy fallback", async () => {
+    const spCode = fs.readFileSync(path.join(ROOT, "extension/sidepanel.js"), "utf8");
+    const helperStart = spCode.indexOf("function extractRequestedDocFieldKeys(");
+    const helperEnd = spCode.indexOf("async function executeNaturalBrowserAction(", helperStart);
+    const sandbox: Record<string, unknown> = {
+      $: () => null,
+      activeFormSession: null,
+      pendingSlot: null,
+      pendingAction: null,
+      pendingDisambiguation: null,
+      lastHighlightSelector: null,
+      lastExecutionAttempt: null,
+      sessionTaskContext: {
+        lastItems: [
+          { index: 1, title: "Item 1", url: "https://example.com/1" },
+          { index: 2, title: "Item 2", url: "https://example.com/2" },
+        ],
+        lastPlatform: "google",
+      },
+      isSensitiveFieldLabel: () => false,
+    };
+    vm.runInNewContext(spCode.slice(helperStart, helperEnd), sandbox);
+    const parseIntent = sandbox.parseActionIntent as (
+      t: string,
+      c?: Record<string, unknown>,
+    ) => Record<string, unknown>;
+
+    expect(parseIntent("Koi achha song chalao.").type).toBe("MUSIC_NEED_PREFERENCE");
+    expect(
+      parseIntent("Old Bollywood.", { pendingSlot: { type: "music_preference" } }),
+    ).toMatchObject({
+      type: "PLAY_MUSIC",
+      query: "Old Bollywood songs",
+    });
+    expect(parseIntent("Kishore Kumar ka song chalao.")).toMatchObject({
+      type: "PLAY_MUSIC",
+      query: "Kishore Kumar song",
+    });
+    expect(parseIntent("Google par car cover search karo.")).toMatchObject({
+      type: "WEB_SEARCH",
+      query: "car cover",
+    });
+    expect(
+      parseIntent("Pehle wale result ko kholo.", { session: sandbox.sessionTaskContext }),
+    ).toMatchObject({
+      type: "OPEN_URL",
+      url: "https://example.com/1",
+    });
+    expect(
+      parseIntent("Ab next result dikhao.", { session: sandbox.sessionTaskContext }),
+    ).toMatchObject({
+      type: "FIND",
+      target: "next result",
+    });
+    expect(parseIntent("Is field mein product SKU fill karo.")).toMatchObject({
+      type: "FORM_FILL",
+      explicitPairs: [{ target: "__CURRENT__", value: "product SKU", overwrite: false }],
+    });
+    expect(parseIntent("Is page ka summary do.").type).toBe("ASK");
+    expect(parseIntent("Is table ko Excel mein banao.").type).toBe("ASK");
+    expect(parseIntent("Is form ko review karo, submit mat karna.").type).toBe("ASK");
+
+    // Verify authoritative Shared App URL across docs & extension & download page
+    const PROD_URL = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
+    for (const rel of [
+      "extension/background.js",
+      "extension/sidepanel.js",
+      "extension/popup.js",
+      "src/routes/download.tsx",
+      "LAUNCH_CHECKLIST.md",
+    ]) {
+      const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
+      expect(txt).toContain(PROD_URL);
+      expect(txt).not.toContain("eeu52wqogcw5tcptsmhvmw");
+    }
+
+    // Verify fetchExtensionApiWithProxy forwards safe x-user-* headers to PROXY_EXTENSION_API
+    const proxyStart = spCode.indexOf("async function fetchExtensionApiWithProxy(");
+    const proxyEnd = spCode.indexOf("const GUEST_SESSION_HEADER =", proxyStart);
+    expect(proxyStart).toBeGreaterThan(0);
+    expect(proxyEnd).toBeGreaterThan(proxyStart);
+
+    const sentMsgs: Array<Record<string, unknown>> = [];
+    const proxySandbox: Record<string, unknown> = {
+      URL,
+      Headers,
+      getResolvedBackendBase: async () => PROD_URL,
+      fetchWithTimeout: async () => new Response("Not Found", { status: 404 }),
+      chrome: {
+        runtime: {
+          sendMessage: async (msg: Record<string, unknown>) => {
+            sentMsgs.push(msg);
+            return { ok: true, status: 200, providers: [] };
+          },
+        },
+      },
+      verifiedBackendBaseCache: null,
+    };
+    vm.runInNewContext(spCode.slice(proxyStart, proxyEnd), proxySandbox);
+    const fetchProxy = proxySandbox.fetchExtensionApiWithProxy as (
+      p: string,
+      o: RequestInit,
+    ) => Promise<Response>;
+    await fetchProxy("/api/public/extension/test-model", {
+      method: "POST",
+      headers: {
+        "x-user-api-key": "test-placeholder-only",
+        "x-user-provider": "anthropic",
+        "x-request-id": "req_hdr_fwd_1",
+      },
+      body: JSON.stringify({ provider: "anthropic" }),
+    });
+    expect(sentMsgs).toHaveLength(1);
+    expect(sentMsgs[0].extraHeaders).toEqual({
+      "x-user-api-key": "test-placeholder-only",
+      "x-user-provider": "anthropic",
+      "x-request-id": "req_hdr_fwd_1",
+    });
+  });
 });
