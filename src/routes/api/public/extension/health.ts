@@ -6,6 +6,7 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 
+import { CANONICAL_PROVIDER_IDS } from "@/lib/ai/model-hub";
 import { getGeminiKey, isProviderConfigured } from "@/lib/ai/provider-keys.server";
 import {
   extensionJsonResponse,
@@ -46,19 +47,7 @@ export const Route = createFileRoute("/api/public/extension/health")({
           crypto.randomUUID();
         const geminiKey = getGeminiKey();
         const hasGemini = Boolean(geminiKey);
-        const providerNames = [
-          "gemini",
-          "lovable-gateway",
-          "groq",
-          "openrouter",
-          "openai",
-          "anthropic",
-          "github",
-          "cloudflare",
-          "huggingface",
-          "ollama",
-        ] as const;
-        const configuredProviders = providerNames.filter((p) => isProviderConfigured(p));
+        const configuredProviders = CANONICAL_PROVIDER_IDS.filter((p) => isProviderConfigured(p));
         const hasAnyProvider = configuredProviders.length > 0;
 
         const checks: Record<string, { ok: boolean; detail: string }> = {

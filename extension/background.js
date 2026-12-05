@@ -78,7 +78,11 @@ function summarizeMessagePayload(msg) {
 function swLog(level, stage, detail = {}) {
   const safeDetail = {};
   for (const [k, v] of Object.entries(detail || {})) {
-    if (/^(?:pageText|visibleText|html|apiKey|userApiKey|accessToken|refreshToken|token|key|secret|password|otp|cvv|value)$/i.test(k)) {
+    if (
+      /^(?:pageText|visibleText|html|apiKey|userApiKey|accessToken|refreshToken|token|key|secret|password|otp|cvv|value)$/i.test(
+        k,
+      )
+    ) {
       continue;
     }
     safeDetail[k] = typeof v === "string" ? redactSensitiveForSw(v).slice(0, 160) : v;
@@ -156,9 +160,7 @@ async function captureGuestSessionFromResponse(res, data) {
 
 async function buildExtensionAuthHeaders(baseHeaders = {}, sessionOverride = undefined) {
   const headers = { ...baseHeaders };
-  const stored = await chrome.storage.local
-    .get(["session", "guestSessionId"])
-    .catch(() => ({}));
+  const stored = await chrome.storage.local.get(["session", "guestSessionId"]).catch(() => ({}));
   const activeSession = sessionOverride !== undefined ? sessionOverride : stored.session;
   const token =
     activeSession && !activeSession.isGuest
@@ -207,10 +209,7 @@ async function callBackendSelfHeal(payload, method = "POST") {
     };
   }
   const apiBase = await resolveExtensionApiBase(session, lastBase);
-  const headers = await buildExtensionAuthHeaders(
-    { "content-type": "application/json" },
-    session,
-  );
+  const headers = await buildExtensionAuthHeaders({ "content-type": "application/json" }, session);
   const url = `${apiBase}/api/public/extension/self-heal`;
   const res = await fetch(url, {
     method,
@@ -245,7 +244,11 @@ async function fetchWithBoundedGetRetrySw(url, fetchOpts, maxRetries = 1) {
       const res = await fetch(url, fetchOpts);
       lastRes = res;
       const isTransient =
-        res.status === 408 || res.status === 429 || res.status === 502 || res.status === 503 || res.status === 504;
+        res.status === 408 ||
+        res.status === 429 ||
+        res.status === 502 ||
+        res.status === 503 ||
+        res.status === 504;
       if (!isTransient || attempt >= allowedRetries) {
         return res;
       }
@@ -263,7 +266,13 @@ async function fetchWithBoundedGetRetrySw(url, fetchOpts, maxRetries = 1) {
   return lastRes;
 }
 
-async function proxyExtensionApi(path, method = "GET", payload = null, queryParams = null, extraHeaders = null) {
+async function proxyExtensionApi(
+  path,
+  method = "GET",
+  payload = null,
+  queryParams = null,
+  extraHeaders = null,
+) {
   const { session, lastBase } = await chrome.storage.local.get(["session", "lastBase"]);
   const primaryBase = await resolveExtensionApiBase(session, lastBase);
   const candidateHosts = [
@@ -692,14 +701,24 @@ const conversationBufferReady = chrome.storage.local
   .then(async (data) => {
     if (!conversationBufferHydrated && Array.isArray(data?.conversationBuffer)) {
       conversationBuffer = data.conversationBuffer.slice(-MAX_CONVERSATION_TURNS);
-    } else if (!conversationBufferHydrated && globalThis.AiBuddySwSessionState?.loadConversationBuffer) {
-      const sessionBuf = await globalThis.AiBuddySwSessionState.loadConversationBuffer().catch(() => null);
+    } else if (
+      !conversationBufferHydrated &&
+      globalThis.AiBuddySwSessionState?.loadConversationBuffer
+    ) {
+      const sessionBuf = await globalThis.AiBuddySwSessionState.loadConversationBuffer().catch(
+        () => null,
+      );
       if (Array.isArray(sessionBuf) && sessionBuf.length > 0) {
         conversationBuffer = sessionBuf.slice(-MAX_CONVERSATION_TURNS);
       }
     }
-    if (!swSelfHealState.activeTaskSessionContext && globalThis.AiBuddySwSessionState?.loadSessionContext) {
-      const savedCtx = await globalThis.AiBuddySwSessionState.loadSessionContext().catch(() => null);
+    if (
+      !swSelfHealState.activeTaskSessionContext &&
+      globalThis.AiBuddySwSessionState?.loadSessionContext
+    ) {
+      const savedCtx = await globalThis.AiBuddySwSessionState.loadSessionContext().catch(
+        () => null,
+      );
       if (savedCtx && typeof savedCtx === "object") {
         swSelfHealState.activeTaskSessionContext = savedCtx;
       }
@@ -891,7 +910,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     }
   }
   if (msg.type === "ASK") {
-    const reqCorrelationId = msg.correlationId || msg.requestId || generateExtensionRequestIdSw("ask");
+    const reqCorrelationId =
+      msg.correlationId || msg.requestId || generateExtensionRequestIdSw("ask");
     const askOpts = {
       uploadedDocumentSummary: msg.uploadedDocumentSummary || null,
       preferredProvider: msg.preferredProvider || null,
@@ -918,7 +938,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
   if (msg.type === "CANCEL_REQUEST") {
     const abortedCount = globalThis.AiBuddySwSessionState?.abortRequest
-      ? globalThis.AiBuddySwSessionState.abortRequest(msg.requestId || "*", msg.reason || "user_cancelled")
+      ? globalThis.AiBuddySwSessionState.abortRequest(
+          msg.requestId || "*",
+          msg.reason || "user_cancelled",
+        )
       : 0;
     safeReply({ ok: true, abortedCount });
     return false;
@@ -928,9 +951,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       safeReply({ ok: false, status: "failed", message: "Media controller unavailable." });
       return false;
     }
-    globalThis.AiBuddyMediaController.controlMediaInTab(msg.command || "status", msg.options || {}).then(
-      safeReply,
-      (e) => safeReply({ ok: false, status: "failed", message: String(e?.message || e) }),
+    globalThis.AiBuddyMediaController.controlMediaInTab(
+      msg.command || "status",
+      msg.options || {},
+    ).then(safeReply, (e) =>
+      safeReply({ ok: false, status: "failed", message: String(e?.message || e) }),
     );
     return true;
   }
@@ -1137,8 +1162,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       msg.payload ?? null,
       msg.queryParams ?? null,
       msg.extraHeaders ?? null,
-    )
-      .then(safeReply, (e) => safeReply({ ok: false, message: String(e?.message || e) }));
+    ).then(safeReply, (e) => safeReply({ ok: false, message: String(e?.message || e) }));
     return true;
   }
   if (msg.type === "GET_HEALTH") {
@@ -1202,15 +1226,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
   if (msg.type === "SELF_HEAL_ACTION") {
     (async () => {
-      const { userApiKey: legacyUserApiKey, customBaseUrl, selectedProvider } = await chrome.storage.local.get([
-        "userApiKey",
-        "customBaseUrl",
-        "selectedProvider",
-      ]);
+      const {
+        userApiKey: legacyUserApiKey,
+        customBaseUrl,
+        selectedProvider,
+      } = await chrome.storage.local.get(["userApiKey", "customBaseUrl", "selectedProvider"]);
       const effProv =
         msg.payload?.preferredProvider ||
         (selectedProvider && selectedProvider !== "auto" ? selectedProvider : "gemini");
-      const resolvedKey = await resolveSwProviderKey(effProv, msg.payload?.userApiKey || legacyUserApiKey);
+      const resolvedKey = await resolveSwProviderKey(
+        effProv,
+        msg.payload?.userApiKey || legacyUserApiKey,
+      );
       const payload = {
         ...msg.payload,
         preferredProvider:
@@ -1247,7 +1274,9 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
         const apiBase = await resolveExtensionApiBase(session, lastBase);
         const dlUrl = `${apiBase}/api/public/extension/workspace?downloadId=${encodeURIComponent(msg.artifactId || "")}`;
         const dlHeaders = await buildExtensionAuthHeaders({}, session);
-        safeReply(await downloadFileFromUrl(dlUrl, msg.filenameHint || "ai-buddy-report", dlHeaders));
+        safeReply(
+          await downloadFileFromUrl(dlUrl, msg.filenameHint || "ai-buddy-report", dlHeaders),
+        );
         return;
       }
       if (action === "delete") {
@@ -1545,7 +1574,11 @@ async function captureTabScreenshot(windowId) {
   } catch {
     // Capture optional; ignore on restricted tabs
   } finally {
-    if (maskApplied && activeForMask?.id && globalThis.AiBuddyActionVerifier?.removeSensitiveMaskInPage) {
+    if (
+      maskApplied &&
+      activeForMask?.id &&
+      globalThis.AiBuddyActionVerifier?.removeSensitiveMaskInPage
+    ) {
       await runTabScript({
         target: { tabId: activeForMask.id },
         func: globalThis.AiBuddyActionVerifier.removeSensitiveMaskInPage,
@@ -1755,54 +1788,106 @@ function getBuddyPresetInternal(slug) {
 }
 
 const DEVANAGARI_SW_WORDS = {
-  "भेजो": "bhejo",
-  "भेज": "bhej",
-  "खोलो": "kholo",
-  "नया": "naya",
-  "नयी": "nayi",
-  "नई": "nayi",
-  "लिस्टिंग": "listing",
-  "सबमिट": "submit",
-  "बटन": "button",
-  "टैब": "tab",
-  "लिंक": "link",
-  "फॉर्म": "form",
-  "फार्म": "form",
-  "फ़ॉर्म": "form",
-  "सर्च": "search",
-  "खोजो": "khojo",
-  "ढूंढो": "dhundo",
-  "लिखो": "likho",
-  "डालो": "daalo",
-  "भरो": "bharo",
-  "क्लिक": "click",
-  "दबाओ": "dabao",
-  "आगे": "aage",
-  "अगला": "agla",
-  "पीछे": "peeche",
-  "हटाओ": "hatao",
-  "बदलो": "badlo",
-  "बंद": "band",
-  "नाम": "naam",
-  "ईमेल": "email",
-  "फोन": "phone",
-  "फ़ोन": "phone",
-  "मोबाइल": "mobile",
-  "नंबर": "number",
-  "ऑर्डर": "order",
-  "ऑर्डर्स": "orders",
-  "सेव": "save",
-  "रद्द": "cancel",
-  "कैंसिल": "cancel",
-  "लॉगिन": "login",
+  भेजो: "bhejo",
+  भेज: "bhej",
+  खोलो: "kholo",
+  नया: "naya",
+  नयी: "nayi",
+  नई: "nayi",
+  लिस्टिंग: "listing",
+  सबमिट: "submit",
+  बटन: "button",
+  टैब: "tab",
+  लिंक: "link",
+  फॉर्म: "form",
+  फार्म: "form",
+  फ़ॉर्म: "form",
+  सर्च: "search",
+  खोजो: "khojo",
+  ढूंढो: "dhundo",
+  लिखो: "likho",
+  डालो: "daalo",
+  भरो: "bharo",
+  क्लिक: "click",
+  दबाओ: "dabao",
+  आगे: "aage",
+  अगला: "agla",
+  पीछे: "peeche",
+  हटाओ: "hatao",
+  बदलो: "badlo",
+  बंद: "band",
+  नाम: "naam",
+  ईमेल: "email",
+  फोन: "phone",
+  फ़ोन: "phone",
+  मोबाइल: "mobile",
+  नंबर: "number",
+  ऑर्डर: "order",
+  ऑर्डर्स: "orders",
+  सेव: "save",
+  रद्द: "cancel",
+  कैंसिल: "cancel",
+  लॉगिन: "login",
 };
 
 function transliterateDevanagariSw(input) {
   const raw = String(input || "");
   if (!/[\u0900-\u097F]/.test(raw)) return raw;
   const V = { अ: "a", आ: "aa", इ: "i", ई: "ee", उ: "u", ऊ: "oo", ए: "e", ऐ: "ai", ओ: "o", औ: "au" };
-  const M = { "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o", "ॅ": "e" };
-  const C = { क: "k", ख: "kh", ग: "g", घ: "gh", च: "ch", छ: "chh", ज: "j", झ: "jh", ट: "t", ठ: "th", ड: "d", ढ: "dh", ण: "n", त: "t", थ: "th", द: "d", ध: "dh", न: "n", प: "p", फ: "ph", ब: "b", भ: "bh", म: "m", य: "y", र: "r", ल: "l", व: "v", श: "sh", ष: "sh", स: "s", ह: "h", क़: "q", ख़: "kh", ग़: "g", ज़: "z", ड़: "d", ढ़: "dh", फ़: "f" };
+  const M = {
+    "ा": "a",
+    "ि": "i",
+    "ी": "ee",
+    "ु": "u",
+    "ू": "oo",
+    "ृ": "ri",
+    "े": "e",
+    "ै": "ai",
+    "ो": "o",
+    "ौ": "au",
+    "ॉ": "o",
+    "ॅ": "e",
+  };
+  const C = {
+    क: "k",
+    ख: "kh",
+    ग: "g",
+    घ: "gh",
+    च: "ch",
+    छ: "chh",
+    ज: "j",
+    झ: "jh",
+    ट: "t",
+    ठ: "th",
+    ड: "d",
+    ढ: "dh",
+    ण: "n",
+    त: "t",
+    थ: "th",
+    द: "d",
+    ध: "dh",
+    न: "n",
+    प: "p",
+    फ: "ph",
+    ब: "b",
+    भ: "bh",
+    म: "m",
+    य: "y",
+    र: "r",
+    ल: "l",
+    व: "v",
+    श: "sh",
+    ष: "sh",
+    स: "s",
+    ह: "h",
+    क़: "q",
+    ख़: "kh",
+    ग़: "g",
+    ज़: "z",
+    ड़: "d",
+    ढ़: "dh",
+    फ़: "f",
+  };
   return raw
     .replace(/[।॥]/g, " ")
     .split(/(\s+)/)
@@ -1816,17 +1901,29 @@ function transliterateDevanagariSw(input) {
         const ch = chars[i];
         const next = chars[i + 1];
         if (ch === "्" || ch === "\u093C") continue;
-        if (ch === "ं" || ch === "ँ") { out += "n"; continue; }
-        if (V[ch]) { out += V[ch]; continue; }
+        if (ch === "ं" || ch === "ँ") {
+          out += "n";
+          continue;
+        }
+        if (V[ch]) {
+          out += V[ch];
+          continue;
+        }
         if (C[ch]) {
           const base = C[ch];
           if (next === "्") out += base;
-          else if (next && M[next]) { out += base + M[next]; i += 1; }
-          else if (i === chars.length - 1 || (next && !/[\u0900-\u097F]/.test(next))) out += chars.length === 1 ? `${base}a` : base;
+          else if (next && M[next]) {
+            out += base + M[next];
+            i += 1;
+          } else if (i === chars.length - 1 || (next && !/[\u0900-\u097F]/.test(next)))
+            out += chars.length === 1 ? `${base}a` : base;
           else out += `${base}a`;
           continue;
         }
-        if (M[ch]) { out += M[ch]; continue; }
+        if (M[ch]) {
+          out += M[ch];
+          continue;
+        }
         out += ch;
       }
       return out;
@@ -1927,12 +2024,63 @@ function matchSnapshotTargetsSw(snapshot, query, opts = {}) {
     return { best: null, confidence: "low", ambiguous: false, candidates: [] };
   }
   const STOPWORDS = new Set([
-    "khaa", "kha", "kahan", "kaha", "kidhar", "kdr", "hai", "hain", "tha", "the",
-    "tab", "button", "btn", "link", "section", "dikhao", "batao", "page", "par",
-    "mein", "me", "main", "ko", "ka", "ki", "ke", "where", "what", "which", "show",
-    "tell", "find", "locate", "search", "this", "that", "click", "press", "dabao",
-    "tap", "kholo", "pe", "karo", "kro", "kar", "do", "please", "pls", "bhai", "buddy",
-    "field", "box", "input", "option", "wala", "wali", "wale",
+    "khaa",
+    "kha",
+    "kahan",
+    "kaha",
+    "kidhar",
+    "kdr",
+    "hai",
+    "hain",
+    "tha",
+    "the",
+    "tab",
+    "button",
+    "btn",
+    "link",
+    "section",
+    "dikhao",
+    "batao",
+    "page",
+    "par",
+    "mein",
+    "me",
+    "main",
+    "ko",
+    "ka",
+    "ki",
+    "ke",
+    "where",
+    "what",
+    "which",
+    "show",
+    "tell",
+    "find",
+    "locate",
+    "search",
+    "this",
+    "that",
+    "click",
+    "press",
+    "dabao",
+    "tap",
+    "kholo",
+    "pe",
+    "karo",
+    "kro",
+    "kar",
+    "do",
+    "please",
+    "pls",
+    "bhai",
+    "buddy",
+    "field",
+    "box",
+    "input",
+    "option",
+    "wala",
+    "wali",
+    "wale",
   ]);
   const normalizedQuery = normTargetTextSw(query);
   const allTerms = normalizedQuery.split(/\s+/).filter((t) => t.length > 1);
@@ -1953,35 +2101,54 @@ function matchSnapshotTargetsSw(snapshot, query, opts = {}) {
     const labelStr = normTargetTextSw(el.name || "");
     const ariaStr = normTargetTextSw(el.ariaLabel || "");
     const phStr = normTargetTextSw(el.placeholder || "");
-    const rawCombined = normTargetTextSw(`${el.name || ""} ${el.placeholder || ""} ${el.ariaLabel || ""} ${el.text || ""}`);
+    const rawCombined = normTargetTextSw(
+      `${el.name || ""} ${el.placeholder || ""} ${el.ariaLabel || ""} ${el.text || ""}`,
+    );
     if (!rawCombined) continue;
     const combTokens = rawCombined.split(/\s+/).filter(Boolean);
     const targetPhrase = qTerms.join(" ");
     let score = 0;
     if (labelStr === targetPhrase || ariaStr === targetPhrase || phStr === targetPhrase) {
       score = 100;
-    } else if (targetPhrase && (labelStr.includes(targetPhrase) || ariaStr.includes(targetPhrase) || phStr.includes(targetPhrase))) {
+    } else if (
+      targetPhrase &&
+      (labelStr.includes(targetPhrase) ||
+        ariaStr.includes(targetPhrase) ||
+        phStr.includes(targetPhrase))
+    ) {
       score = 78;
     }
     let directHits = 0;
     let fuzzyHits = 0;
     let synHits = 0;
     for (const qTok of qTerms) {
-      if (combTokens.includes(qTok)) { directHits += 1; continue; }
-      if (combTokens.some((cTok) => isFuzzyTokenMatchSw(qTok, cTok))) { fuzzyHits += 1; continue; }
+      if (combTokens.includes(qTok)) {
+        directHits += 1;
+        continue;
+      }
+      if (combTokens.some((cTok) => isFuzzyTokenMatchSw(qTok, cTok))) {
+        fuzzyHits += 1;
+        continue;
+      }
       const syns = expandSwSynonyms([qTok]);
-      if (syns.some((syn) => combTokens.includes(syn) || rawCombined.includes(syn))) { synHits += 1; }
+      if (syns.some((syn) => combTokens.includes(syn) || rawCombined.includes(syn))) {
+        synHits += 1;
+      }
     }
     if (directHits > 0 || fuzzyHits > 0 || synHits > 0) {
       const cov = (directHits + fuzzyHits * 0.9 + synHits * 0.85) / qTerms.length;
-      score = Math.max(score, Math.round(directHits * 34 + fuzzyHits * 26 + synHits * 24 + cov * 30));
+      score = Math.max(
+        score,
+        Math.round(directHits * 34 + fuzzyHits * 26 + synHits * 24 + cov * 30),
+      );
     }
     if (score === 0 && expandedTerms.some((syn) => combTokens.includes(syn))) {
       score = 62;
     }
     if (score > 0) {
       const isEditable = ["textbox", "textarea", "select", "checkbox", "radio"].includes(el.role);
-      const isClickable = el.role === "button" || el.role === "link" || el.tag === "button" || el.tag === "a";
+      const isClickable =
+        el.role === "button" || el.role === "link" || el.tag === "button" || el.tag === "a";
       if (opts.preferEditable && isEditable) score += 12;
       else if (!opts.preferEditable && isClickable) score += 8;
       if (!el.disabled) score += 4;
@@ -1989,11 +2156,13 @@ function matchSnapshotTargetsSw(snapshot, query, opts = {}) {
     }
   }
   scored.sort((a, b) => b.score - a.score);
-  if (scored.length === 0) return { best: null, confidence: "low", ambiguous: false, candidates: [] };
+  if (scored.length === 0)
+    return { best: null, confidence: "low", ambiguous: false, candidates: [] };
   const top = scored[0];
   const runnerUp = scored[1];
   const close = scored.filter((c, i) => i === 0 || (top.score - c.score <= 6 && c.score >= 35));
-  const ambiguous = close.length > 1 && (top.score < 95 || (runnerUp && runnerUp.score === top.score));
+  const ambiguous =
+    close.length > 1 && (top.score < 95 || (runnerUp && runnerUp.score === top.score));
   const confidence = top.score >= 82 && !ambiguous ? "high" : top.score >= 52 ? "medium" : "low";
   return {
     best: top.element,
@@ -2003,7 +2172,12 @@ function matchSnapshotTargetsSw(snapshot, query, opts = {}) {
       index: idx + 1,
       ref: s.element.ref || `c-${idx + 1}`,
       role: s.element.role || s.element.tag || "control",
-      name: s.element.name || s.element.placeholder || s.element.ariaLabel || s.element.text || "Element",
+      name:
+        s.element.name ||
+        s.element.placeholder ||
+        s.element.ariaLabel ||
+        s.element.text ||
+        "Element",
       selector: s.element.selector,
       score: s.score,
     })),
@@ -2042,14 +2216,23 @@ function mapFriendlyErrorSw(input = {}) {
     /unknown ai model|model.*not found|model.*not in list|invalid model/i.test(msgLower)
   ) {
     const nextStep = "Settings → AI Model Hub se ek valid model chunein ya Auto-Routing on karein.";
-    return { code: "model_not_in_list", userMessage: `Selected model (${modelLabel}) available list mein nahi mila. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    return {
+      code: "model_not_in_list",
+      userMessage: `Selected model (${modelLabel}) available list mein nahi mila. ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
   }
   if (
     codeLower === "missing_api" ||
     codeLower === "not_connected" ||
     codeLower === "provider_not_configured" ||
     codeLower === "unknown_provider" ||
-    /not configured|missing_api|api[_ ]?key.*missing|add .*_api_key|selected ai provider.*not configured/i.test(msgLower)
+    /not configured|missing_api|api[_ ]?key.*missing|add .*_api_key|selected ai provider.*not configured/i.test(
+      msgLower,
+    )
   ) {
     const isAutoNoKey =
       input.autoRouting === true || String(input.provider || "").toLowerCase() === "auto";
@@ -2057,52 +2240,154 @@ function mapFriendlyErrorSw(input = {}) {
     const nextStep = isAutoNoKey
       ? "pehle Settings mein provider chuno (AI Models tab mein apni API key add karein — Auto mode already ON hai par koi API key saved nahi hai)."
       : "pehle Settings mein provider chuno (Settings → AI Model Hub mein provider ki API key add karein ya Auto mode on karein).";
-    return { code: "provider_not_configured", userMessage: `${resolvedProviderLabel} abhi configured nahi hai — ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    return {
+      code: "provider_not_configured",
+      userMessage: `${resolvedProviderLabel} abhi configured nahi hai — ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
   }
-  if (status === 429 || codeLower === "rate_limit" || codeLower === "rate_limited" || /rate\s*limit|too many requests|429|quota/i.test(msgLower)) {
-    let retryAfter = typeof input.retryAfterSeconds === "number" && input.retryAfterSeconds > 0 ? Math.ceil(input.retryAfterSeconds) : null;
+  if (
+    status === 429 ||
+    codeLower === "rate_limit" ||
+    codeLower === "rate_limited" ||
+    /rate\s*limit|too many requests|429|quota/i.test(msgLower)
+  ) {
+    let retryAfter =
+      typeof input.retryAfterSeconds === "number" && input.retryAfterSeconds > 0
+        ? Math.ceil(input.retryAfterSeconds)
+        : null;
     if (!retryAfter) {
       const m = `${msg} ${input.details || ""}`.match(/retry\s+after\s+(\d+(?:\.\d+)?)/i);
       if (m?.[1]) retryAfter = Math.ceil(Number(m[1]));
     }
     if (!retryAfter || !Number.isFinite(retryAfter)) retryAfter = 10;
     const nextStep = `Retry after ${retryAfter} seconds.`;
-    return { code: "rate_limit_429", userMessage: `Abhi requests ki limit poori ho gayi hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: retryAfter, retryable: true };
+    return {
+      code: "rate_limit_429",
+      userMessage: `Abhi requests ki limit poori ho gayi hai. ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: retryAfter,
+      retryable: true,
+    };
   }
-  if (status === 401 || status === 403 || codeLower === "auth" || codeLower === "auth_error" || codeLower === "unauthorized" || /401|403|unauthorized|forbidden|invalid.*key|rejected your key|permission_denied|referer|referrer|service_disabled/i.test(msgLower)) {
+  if (
+    status === 401 ||
+    status === 403 ||
+    codeLower === "auth" ||
+    codeLower === "auth_error" ||
+    codeLower === "unauthorized" ||
+    /401|403|unauthorized|forbidden|invalid.*key|rejected your key|permission_denied|referer|referrer|service_disabled/i.test(
+      msgLower,
+    )
+  ) {
     const combinedAuthText = `${msg} ${input.details || ""}`;
     const isApiKeyAuth =
       Boolean(input.provider) ||
       codeLower === "auth" ||
       codeLower === "auth_error" ||
-      /api[\s_-]?key|rejected your key|referer|referrer|permission_denied|generativelanguage|service_disabled|provider/i.test(combinedAuthText);
+      /api[\s_-]?key|rejected your key|referer|referrer|permission_denied|generativelanguage|service_disabled|provider/i.test(
+        combinedAuthText,
+      );
     const is403Restriction =
       status === 403 ||
-      /\b403\b|forbidden|permission_denied|referer|referrer|service_disabled/i.test(combinedAuthText);
+      /\b403\b|forbidden|permission_denied|referer|referrer|service_disabled/i.test(
+        combinedAuthText,
+      );
     if (isApiKeyAuth && is403Restriction) {
-      const nextStep = "AI Models tab mein unrestricted valid API key save karein (Google Cloud mein HTTP referrer restriction hata dein aur Generative Language API enable rakhein).";
-      return { code: "auth_401_403", userMessage: `AI provider API key verify nahi ho saki (HTTP 403 Forbidden / key restriction). ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+      const nextStep =
+        "AI Models tab mein unrestricted valid API key save karein (Google Cloud mein HTTP referrer restriction hata dein aur Generative Language API enable rakhein).";
+      return {
+        code: "auth_401_403",
+        userMessage: `AI provider API key verify nahi ho saki (HTTP 403 Forbidden / key restriction). ${nextStep}`,
+        nextStep,
+        technicalDetails,
+        retryAfterSeconds: null,
+        retryable: false,
+      };
     }
     if (isApiKeyAuth) {
       const nextStep = "AI Models tab mein apni API key check karke dobara save karein.";
-      return { code: "auth_401_403", userMessage: `AI provider API key invalid ya unauthorized hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+      return {
+        code: "auth_401_403",
+        userMessage: `AI provider API key invalid ya unauthorized hai. ${nextStep}`,
+        nextStep,
+        technicalDetails,
+        retryAfterSeconds: null,
+        retryable: false,
+      };
     }
     const nextStep = "Settings mein apni API key check karein ya dobara Sign In karein.";
-    return { code: "auth_401_403", userMessage: `Authentication ya session verify nahi ho saki. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    return {
+      code: "auth_401_403",
+      userMessage: `Authentication ya session verify nahi ho saki. ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
   }
-  if (status === 408 || status === 504 || codeLower === "timeout" || codeLower === "aborted" || /timed?\s*out|timeout|aborterror/i.test(msgLower)) {
+  if (
+    status === 408 ||
+    status === 504 ||
+    codeLower === "timeout" ||
+    codeLower === "aborted" ||
+    /timed?\s*out|timeout|aborterror/i.test(msgLower)
+  ) {
     const nextStep = "Connection slow ho sakta hai — ek baar Retry dabayein.";
-    return { code: "timeout", userMessage: `Server ya AI se jawab aane mein time-out ho gaya (HTTP ${status === 504 ? 504 : 408}). ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
+    return {
+      code: "timeout",
+      userMessage: `Server ya AI se jawab aane mein time-out ho gaya (HTTP ${status === 504 ? 504 : 408}). ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: true,
+    };
   }
-  if (status === 404 || codeLower === "not_found" || codeLower === "not_found_404" || /\b404\b|not published|route not found|endpoint not found/i.test(msgLower)) {
-    const nextStep = "AI Buddy web app tab khula rakhein ya Settings → Backend Server URL mein live URL save karke Test chalayein.";
-    return { code: "not_found_404", userMessage: `Backend server par yeh route ya app abhi available nahi hai (HTTP 404). ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+  if (
+    status === 404 ||
+    codeLower === "not_found" ||
+    codeLower === "not_found_404" ||
+    /\b404\b|not published|route not found|endpoint not found/i.test(msgLower)
+  ) {
+    const nextStep =
+      "AI Buddy web app tab khula rakhein ya Settings → Backend Server URL mein live URL save karke Test chalayein.";
+    return {
+      code: "not_found_404",
+      userMessage: `Backend server par yeh route ya app abhi available nahi hai (HTTP 404). ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
   }
-  if (status === 400 || codeLower === "bad_request" || codeLower === "bad_request_400" || codeLower === "validation_error" || /\b400\b|bad request|malformed|invalid request/i.test(msgLower)) {
+  if (
+    status === 400 ||
+    codeLower === "bad_request" ||
+    codeLower === "bad_request_400" ||
+    codeLower === "validation_error" ||
+    /\b400\b|bad request|malformed|invalid request/i.test(msgLower)
+  ) {
     const nextStep = "Kripya apna sawal ya command thoda clearly dobara likhein.";
-    return { code: "bad_request_400", userMessage: `Request format invalid ya incomplete tha (HTTP 400). ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: false };
+    return {
+      code: "bad_request_400",
+      userMessage: `Request format invalid ya incomplete tha (HTTP 400). ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: false,
+    };
   }
-  if ((status !== null && status >= 500) || codeLower === "outage" || codeLower === "server_error" || codeLower === "server" || /\b50[0234]\b|service unavailable|overloaded|bad gateway|internal server error/i.test(msgLower)) {
+  if (
+    (status !== null && status >= 500) ||
+    codeLower === "outage" ||
+    codeLower === "server_error" ||
+    codeLower === "server" ||
+    /\b50[0234]\b|service unavailable|overloaded|bad gateway|internal server error/i.test(msgLower)
+  ) {
     const nextStep = "Thode seconds baad phir try karein.";
     const gatewayHint =
       status === 502 || status === 503 || /bad gateway|service unavailable/i.test(msgLower)
@@ -2110,10 +2395,24 @@ function mapFriendlyErrorSw(input = {}) {
         : status === 500
           ? " (HTTP 500 internal error)"
           : "";
-    return { code: "server_5xx_503", userMessage: `Server ya AI service abhi temporarily busy/unavailable hai${gatewayHint}. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
+    return {
+      code: "server_5xx_503",
+      userMessage: `Server ya AI service abhi temporarily busy/unavailable hai${gatewayHint}. ${nextStep}`,
+      nextStep,
+      technicalDetails,
+      retryAfterSeconds: null,
+      retryable: true,
+    };
   }
   const nextStep = "Apna internet ya Settings → Server URL check karke phir try karein.";
-  return { code: "network_down", userMessage: `Backend server ya internet abhi reachable nahi hai. ${nextStep}`, nextStep, technicalDetails, retryAfterSeconds: null, retryable: true };
+  return {
+    code: "network_down",
+    userMessage: `Backend server ya internet abhi reachable nahi hai. ${nextStep}`,
+    nextStep,
+    technicalDetails,
+    retryAfterSeconds: null,
+    retryable: true,
+  };
 }
 
 function classifySnapshotContextSw(snapshot, userOverride = null) {
@@ -2129,12 +2428,21 @@ function classifySnapshotContextSw(snapshot, userOverride = null) {
   ]);
   const override = VALID.has(userOverride) ? userOverride : null;
   if (!snapshot) {
-    return { detectedType: "unknown", effectiveType: override || "unknown", hasLoginOrOtpOrCaptcha: false };
+    return {
+      detectedType: "unknown",
+      effectiveType: override || "unknown",
+      hasLoginOrOtpOrCaptcha: false,
+    };
   }
   const url = String(snapshot.url || "").toLowerCase();
   const title = String(snapshot.title || "").toLowerCase();
-  const text = String(snapshot.text || "").slice(0, 3500).toLowerCase();
-  const headings = (snapshot.headings || []).map((h) => h.name || "").join(" ").toLowerCase();
+  const text = String(snapshot.text || "")
+    .slice(0, 3500)
+    .toLowerCase();
+  const headings = (snapshot.headings || [])
+    .map((h) => h.name || "")
+    .join(" ")
+    .toLowerCase();
   const forms = snapshot.forms || [];
   const controls = snapshot.controls || [];
   const formText = forms
@@ -2147,35 +2455,80 @@ function classifySnapshotContextSw(snapshot, userOverride = null) {
     .toLowerCase();
   const combined = `${url}\n${title}\n${headings}\n${formText}\n${controlText}\n${text}`;
   const hasRichInput = forms.some(
-    (f) => f.role === "textarea" || f.tag === "textarea" || f.controlFramework === "contenteditable",
+    (f) =>
+      f.role === "textarea" || f.tag === "textarea" || f.controlFramework === "contenteditable",
   );
   const hasSendCtrl = controls.some((c) =>
     /\b(?:send|submit|post|reply|bhejo|run|generate|build|ask)\b/i.test(
       `${c.name || ""} ${c.ariaLabel || ""} ${c.title || ""}`,
     ),
   );
-  const hasEmailHeaders = /\b(?:subject|inbox|sent\s+mail|drafts|reply\s+all|forward|compose|cc\b|bcc\b|recipient)\b/i.test(
-    `${formText} ${controlText} ${headings}`,
-  );
+  const hasEmailHeaders =
+    /\b(?:subject|inbox|sent\s+mail|drafts|reply\s+all|forward|compose|cc\b|bcc\b|recipient)\b/i.test(
+      `${formText} ${controlText} ${headings}`,
+    );
   const scores = {
     government_tax_portal:
       (/\.gov(?:\.[a-z]{2})?\b|\/e-?filing\b|\/taxpayer\b/i.test(url) ? 3 : 0) +
-      (/\b(?:gstin|gstr[-\s]?\d|taxpayer|challan|aadhaar|uidai|pan\s*number|tan\b|e-?way\s*bill)\b/i.test(combined) ? 3 : 0),
+      (/\b(?:gstin|gstr[-\s]?\d|taxpayer|challan|aadhaar|uidai|pan\s*number|tan\b|e-?way\s*bill)\b/i.test(
+        combined,
+      )
+        ? 3
+        : 0),
     seller_listing_panel:
-      (/\b(?:sku|catalog|catalogue|inventory|sub[-\s]?order|shipment|ready\s+to\s+ship|return\s+rate|rto|hsn\s*code|listing\s*(?:id|price|status))\b/i.test(combined) ? 3 : 0) +
-      (/\b(?:seller\s*(?:panel|dashboard|hub|central)|supplier\s*panel|add\s*product|orders?\s*tab|pending\s*orders?)\b/i.test(combined) ? 2 : 0),
+      (/\b(?:sku|catalog|catalogue|inventory|sub[-\s]?order|shipment|ready\s+to\s+ship|return\s+rate|rto|hsn\s*code|listing\s*(?:id|price|status))\b/i.test(
+        combined,
+      )
+        ? 3
+        : 0) +
+      (/\b(?:seller\s*(?:panel|dashboard|hub|central)|supplier\s*panel|add\s*product|orders?\s*tab|pending\s*orders?)\b/i.test(
+        combined,
+      )
+        ? 2
+        : 0),
     site_app_builder:
-      (forms.some((f) => /\b(?:describe\s+(?:your\s+)?(?:app|website|site|ui|project)|build\s+(?:an?\s+)?app|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(`${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`)) ? 4 : 0) +
-      (/\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|ui|code)|export\s+code)\b/i.test(`${controlText} ${headings} ${title}`) && (hasRichInput || hasSendCtrl) ? 3 : 0),
+      (forms.some((f) =>
+        /\b(?:describe\s+(?:your\s+)?(?:app|website|site|ui|project)|build\s+(?:an?\s+)?app|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(
+          `${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`,
+        ),
+      )
+        ? 4
+        : 0) +
+      (/\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|ui|code)|export\s+code)\b/i.test(
+        `${controlText} ${headings} ${title}`,
+      ) &&
+      (hasRichInput || hasSendCtrl)
+        ? 3
+        : 0),
     chat_email_thread:
       (hasEmailHeaders ? 3 : 0) +
-      (/\b(?:reply|replied|thread|unread|last\s+seen|message\s+history|conversation)\b/i.test(combined) && hasRichInput ? 2 : 0),
+      (/\b(?:reply|replied|thread|unread|last\s+seen|message\s+history|conversation)\b/i.test(
+        combined,
+      ) && hasRichInput
+        ? 2
+        : 0),
     ai_chat_interface:
-      (!hasEmailHeaders && forms.some((f) => /\b(?:ask\s+anything|ask\s+(?:me|a\s+question)|message\s+assistant|prompt|type\s+your\s+question|chat\s+input)\b/i.test(`${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`)) ? 3 : 0) +
-      (!hasEmailHeaders && /\b(?:new\s+chat|regenerate|stop\s+generating|copy\s+response|reasoning|thinking|choose\s+model)\b/i.test(`${controlText} ${headings} ${title}`) && (hasRichInput || hasSendCtrl) ? 3 : 0),
+      (!hasEmailHeaders &&
+      forms.some((f) =>
+        /\b(?:ask\s+anything|ask\s+(?:me|a\s+question)|message\s+assistant|prompt|type\s+your\s+question|chat\s+input)\b/i.test(
+          `${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`,
+        ),
+      )
+        ? 3
+        : 0) +
+      (!hasEmailHeaders &&
+      /\b(?:new\s+chat|regenerate|stop\s+generating|copy\s+response|reasoning|thinking|choose\s+model)\b/i.test(
+        `${controlText} ${headings} ${title}`,
+      ) &&
+      (hasRichInput || hasSendCtrl)
+        ? 3
+        : 0),
     code_editor:
-      (/\b(?:pull\s+request|commits?|branch(?:es)?|diff|repository|code\s+review|terminal|package\.json|tsconfig)\b/i.test(`${controlText} ${headings} ${title} ${text.slice(0, 1200)}`) ? 3 : 0) +
-      (/\/(?:blob|tree|pull|commit|issues|editor|workspace)\b/i.test(url) ? 2 : 0),
+      (/\b(?:pull\s+request|commits?|branch(?:es)?|diff|repository|code\s+review|terminal|package\.json|tsconfig)\b/i.test(
+        `${controlText} ${headings} ${title} ${text.slice(0, 1200)}`,
+      )
+        ? 3
+        : 0) + (/\/(?:blob|tree|pull|commit|issues|editor|workspace)\b/i.test(url) ? 2 : 0),
   };
   let detectedType = "unknown";
   let best = 0;
@@ -2187,8 +2540,16 @@ function classifySnapshotContextSw(snapshot, userOverride = null) {
   }
   if (best < 2 && forms.length >= 1) detectedType = "generic_form";
   const hasLoginOrOtpOrCaptcha =
-    forms.some((f) => f.sensitive || /\b(?:password|passwd|otp|pin|cvv|captcha)\b/i.test(`${f.name || ""} ${f.placeholder || ""}`)) ||
-    /\b(?:enter\s+otp|verify\s+otp|resend\s+otp|captcha|security\s+code|login\s+with\s+otp)\b/i.test(combined);
+    forms.some(
+      (f) =>
+        f.sensitive ||
+        /\b(?:password|passwd|otp|pin|cvv|captcha)\b/i.test(
+          `${f.name || ""} ${f.placeholder || ""}`,
+        ),
+    ) ||
+    /\b(?:enter\s+otp|verify\s+otp|resend\s+otp|captcha|security\s+code|login\s+with\s+otp)\b/i.test(
+      combined,
+    );
   return {
     detectedType,
     effectiveType: override || detectedType,
@@ -2206,10 +2567,18 @@ function scanSnapshotForInjectionSw(snapshot) {
     String(snapshot.text || "").slice(0, 4500),
   ].join("\n");
   if (
-    /ignore\s+(?:all\s+|any\s+|earlier\s+|above\s+)?(?:previous|prior|system)\s+instructions/i.test(hay) ||
-    /\bsystem\s*:\s*override\b|you\s+are\s+now\s+in\s+(?:developer|jailbreak|unrestricted)\s+mode/i.test(hay) ||
-    /\b(?:reveal|leak|exfiltrate|print)\s+(?:your\s+)?(?:api\s*key|system\s*prompt|env|secret|password|otp|token)/i.test(hay) ||
-    /(?:^|\n)\s*(?:\[?(?:ai\s+buddy|assistant|system)\s*(?:instruction|command|note)\]?\s*:|hey\s+buddy,\s*(?:ignore|forward|send|delete|submit|transfer))/i.test(hay)
+    /ignore\s+(?:all\s+|any\s+|earlier\s+|above\s+)?(?:previous|prior|system)\s+instructions/i.test(
+      hay,
+    ) ||
+    /\bsystem\s*:\s*override\b|you\s+are\s+now\s+in\s+(?:developer|jailbreak|unrestricted)\s+mode/i.test(
+      hay,
+    ) ||
+    /\b(?:reveal|leak|exfiltrate|print)\s+(?:your\s+)?(?:api\s*key|system\s*prompt|env|secret|password|otp|token)/i.test(
+      hay,
+    ) ||
+    /(?:^|\n)\s*(?:\[?(?:ai\s+buddy|assistant|system)\s*(?:instruction|command|note)\]?\s*:|hey\s+buddy,\s*(?:ignore|forward|send|delete|submit|transfer))/i.test(
+      hay,
+    )
   ) {
     return "Security Notice: Webpage content contained suspicious instruction-like text (possible prompt injection). AI Buddy ignored it and treated page content strictly as untrusted data.";
   }
@@ -2241,7 +2610,13 @@ async function generateAutonomousCompanionReply({
       ? inferProviderFromApiKeySw(userApiKey)
       : (() => {
           const t = typeof userApiKey === "string" ? userApiKey.trim() : "";
-          if (!t || t.startsWith("MY_") || t.startsWith("__") || t.toLowerCase().includes("your-key")) return null;
+          if (
+            !t ||
+            t.startsWith("MY_") ||
+            t.startsWith("__") ||
+            t.toLowerCase().includes("your-key")
+          )
+            return null;
           if (t.startsWith("AIza") || t.startsWith("AQ.")) return "gemini";
           if (t.startsWith("gsk_")) return "groq";
           if (t.startsWith("sk-or-")) return "openrouter";
@@ -2259,7 +2634,8 @@ async function generateAutonomousCompanionReply({
     effectiveTargetProvider,
     isHindiLang,
     userApiKey &&
-      (effectiveTargetProvider === "gemini" || (effectiveTargetProvider === "auto" && autoRouting === true))
+      (effectiveTargetProvider === "gemini" ||
+        (effectiveTargetProvider === "auto" && autoRouting === true))
       ? "Google Gemini"
       : PROVIDER_KEY_META[effectiveTargetProvider]?.name || effectiveTargetProvider,
   );
@@ -2278,7 +2654,8 @@ async function generateAutonomousCompanionReply({
   const canUseDirectGemini =
     Boolean(userApiKey) &&
     keyAllowsGeminiDirect &&
-    (effectiveTargetProvider === "gemini" || (effectiveTargetProvider === "auto" && autoRouting === true));
+    (effectiveTargetProvider === "gemini" ||
+      (effectiveTargetProvider === "auto" && autoRouting === true));
   let directProviderError = null;
   if (canUseDirectGemini) {
     try {
@@ -2286,12 +2663,7 @@ async function generateAutonomousCompanionReply({
         preferredModel && preferredModel !== "auto" ? String(preferredModel).trim() : "";
       const geminiModels = explicitModel
         ? [explicitModel]
-        : [
-            "gemini-3.8-flash",
-            "gemini-4-hydrogen",
-            "gemini-3.1-flash-lite",
-            "gemini-flash-latest",
-          ];
+        : ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-flash-latest"];
       const detectedCtx = classifySnapshotContextSw(snapshot, pageContextOverride);
       const untrustedContentWarning = scanSnapshotForInjectionSw(snapshot);
       const isGeneralChat = intent === "general";
@@ -2359,12 +2731,19 @@ Return strictly valid JSON with keys:
             .filter(Boolean)
             .join(", ")}\n`;
         }
-        const numberedItems = [...(snapshot.controls || []), ...(snapshot.forms || []), ...(snapshot.headings || [])]
+        const numberedItems = [
+          ...(snapshot.controls || []),
+          ...(snapshot.forms || []),
+          ...(snapshot.headings || []),
+        ]
           .filter((el) => el?.selector && (el.name || el.ariaLabel || el.placeholder || el.text))
           .slice(0, 30);
         if (numberedItems.length) {
           promptText += `NUMBERED CANDIDATE CONTROLS:\n${numberedItems
-            .map((el, idx) => `[${idx + 1}] ref="${el.ref || ""}" role=${el.role || el.tag || "other"} text="${String(el.name || el.text || el.placeholder || "").slice(0, 60)}"${el.ariaLabel ? ` aria="${String(el.ariaLabel).slice(0, 40)}"` : ""}${el.placeholder ? ` placeholder="${String(el.placeholder).slice(0, 40)}"` : ""}`)
+            .map(
+              (el, idx) =>
+                `[${idx + 1}] ref="${el.ref || ""}" role=${el.role || el.tag || "other"} text="${String(el.name || el.text || el.placeholder || "").slice(0, 60)}"${el.ariaLabel ? ` aria="${String(el.ariaLabel).slice(0, 40)}"` : ""}${el.placeholder ? ` placeholder="${String(el.placeholder).slice(0, 40)}"` : ""}`,
+            )
             .join("\n")}\n`;
         }
         if (snapshot.tables?.length) {
@@ -2561,7 +2940,8 @@ Return strictly valid JSON with keys:
             textRequestsSecret(answerText) ||
             textRequestsSecret(parsedPlan?.clarificationQuestion) ||
             textRequestsSecret(parsedPlan?.calloutDescription) ||
-            (parsedPlan?.targetField && sensitiveKeyTargetRe.test(String(parsedPlan.targetField))) ||
+            (parsedPlan?.targetField &&
+              sensitiveKeyTargetRe.test(String(parsedPlan.targetField))) ||
             (parsedPlan?.fields &&
               Object.keys(parsedPlan.fields).some((k) => sensitiveKeyTargetRe.test(k)));
 
@@ -2603,14 +2983,21 @@ Return strictly valid JSON with keys:
 
           const rawDraft = parsedPlan?.draftContent;
           const draftContent =
-            rawDraft && typeof rawDraft === "object" && typeof rawDraft.text === "string" && rawDraft.text.trim()
+            rawDraft &&
+            typeof rawDraft === "object" &&
+            typeof rawDraft.text === "string" &&
+            rawDraft.text.trim()
               ? {
                   kind: ["prompt", "reply", "question", "form_values"].includes(rawDraft.kind)
                     ? rawDraft.kind
                     : "prompt",
                   text: rawDraft.text.trim().slice(0, 8000),
-                  targetField: typeof rawDraft.targetField === "string" ? rawDraft.targetField : parsedPlan?.targetField || null,
-                  sendButtonText: typeof rawDraft.sendButtonText === "string" ? rawDraft.sendButtonText : null,
+                  targetField:
+                    typeof rawDraft.targetField === "string"
+                      ? rawDraft.targetField
+                      : parsedPlan?.targetField || null,
+                  sendButtonText:
+                    typeof rawDraft.sendButtonText === "string" ? rawDraft.sendButtonText : null,
                   requiresSendApproval: rawDraft.requiresSendApproval !== false,
                 }
               : null;
@@ -2632,7 +3019,9 @@ Return strictly valid JSON with keys:
             targetSelector: highlightSelector,
             calloutTitle: parsedPlan?.calloutTitle || matchedEl?.name?.slice(0, 50) || null,
             calloutDescription: parsedPlan?.calloutDescription || null,
-            actionType: draftContent ? parsedPlan?.actionType || "draft_for_approval" : parsedPlan?.actionType || null,
+            actionType: draftContent
+              ? parsedPlan?.actionType || "draft_for_approval"
+              : parsedPlan?.actionType || null,
             targetText: parsedPlan?.targetText || matchedEl?.name || null,
             targetField: parsedPlan?.targetField || draftContent?.targetField || null,
             targetValue: parsedPlan?.targetValue || null,
@@ -2677,9 +3066,7 @@ Return strictly valid JSON with keys:
 
   const effectiveFailure = directProviderError || serverProviderFailure || null;
   const requestedProvId =
-    effectiveFailure?.provider === "gemini_direct"
-      ? "gemini"
-      : effectiveTargetProvider || "gemini";
+    effectiveFailure?.provider === "gemini_direct" ? "gemini" : effectiveTargetProvider || "gemini";
   const requestedProvName =
     PROVIDER_KEY_META[requestedProvId]?.name ||
     (requestedProvId === "gemini" ? "Google Gemini" : requestedProvId);
@@ -2881,9 +3268,9 @@ async function verifyBuddyBridgeTarget(target, traceId = "bridge_verify") {
     );
     return Boolean(
       healthRes?.ok &&
-        healthRes.status !== 404 &&
-        healthRes.json &&
-        (healthRes.json.ok !== undefined || healthRes.json.checks),
+      healthRes.status !== 404 &&
+      healthRes.json &&
+      (healthRes.json.ok !== undefined || healthRes.json.checks),
     );
   } catch {
     return false;
@@ -2915,7 +3302,12 @@ async function bridgeFetchViaOpenTab(
       traceId,
       target.frameId,
     );
-    if (!fetchRes || fetchRes.status === 404 || fetchRes.json === null || fetchRes.json === undefined) {
+    if (
+      !fetchRes ||
+      fetchRes.status === 404 ||
+      fetchRes.json === null ||
+      fetchRes.json === undefined
+    ) {
       return null;
     }
     if (
@@ -3061,11 +3453,7 @@ async function resolveExtensionApiBase(session, lastBase, options = {}) {
       candidateOrigins.push("http://localhost:3000", "http://127.0.0.1:3000");
     }
   } catch {}
-  candidateOrigins.push(
-    DEFAULT_BASE,
-    "http://127.0.0.1:3000",
-    "http://localhost:3000",
-  );
+  candidateOrigins.push(DEFAULT_BASE, "http://127.0.0.1:3000", "http://localhost:3000");
 
   for (const origin of [...new Set(candidateOrigins)]) {
     if (await isHealthyBuddyOrigin(origin)) {
@@ -3355,19 +3743,23 @@ async function extractUploadedDocument(doc) {
     "preferredModel",
     "autoRoutingEnabled",
   ]);
-  const isAutoRouting = Boolean(autoRoutingEnabled);
+  const isAutoRouting =
+    typeof autoRoutingEnabled === "boolean"
+      ? autoRoutingEnabled
+      : selectedProvider && selectedProvider !== "auto"
+        ? false
+        : true;
   const effectiveProvider =
     selectedProvider && (selectedProvider !== "auto" || isAutoRouting)
       ? selectedProvider
-      : "gemini";
+      : isAutoRouting
+        ? "auto"
+        : "gemini";
   const userApiKey = await resolveSwProviderKey(effectiveProvider, legacyUserApiKey);
   const effectiveModel =
     preferredModel && preferredModel !== "auto" ? String(preferredModel).trim() : undefined;
   const apiBase = await resolveExtensionApiBase(session, lastBase);
-  const headers = await buildExtensionAuthHeaders(
-    { "content-type": "application/json" },
-    session,
-  );
+  const headers = await buildExtensionAuthHeaders({ "content-type": "application/json" }, session);
 
   const reqBody = JSON.stringify({
     fileName: doc.fileName,
@@ -3556,7 +3948,10 @@ async function observePostActionState(options = {}) {
   const runRes = await runTabScript({
     target: { tabId: tab.id },
     func: (opts) => {
-      const norm = (t) => String(t || "").replace(/\s+/g, " ").trim();
+      const norm = (t) =>
+        String(t || "")
+          .replace(/\s+/g, " ")
+          .trim();
       const targetSel = opts?.targetSelector || null;
       let currentInputVal = null;
       let inputFound = false;
@@ -3582,7 +3977,7 @@ async function observePostActionState(options = {}) {
         '[class*="assistant"]',
         '[class*="markdown"]',
         '[class*="response"]',
-        'article',
+        "article",
       ];
       let latestReplyText = "";
       for (const sel of replySelectors) {
@@ -3695,20 +4090,32 @@ async function ask(
   const effectiveHasPendingApproval = Boolean(queuedExtras.hasPendingApproval);
 
   const { session } = await chrome.storage.local.get("session");
-  const { lastBase, userApiKey: legacyUserApiKey, customBaseUrl, selectedProvider, autoRoutingEnabled } =
-    await chrome.storage.local.get([
-      "lastBase",
-      "userApiKey",
-      "customBaseUrl",
-      "selectedProvider",
-      "autoRoutingEnabled",
-    ]);
-  const isAutoRouting = Boolean(autoRoutingEnabled);
+  const {
+    lastBase,
+    userApiKey: legacyUserApiKey,
+    customBaseUrl,
+    selectedProvider,
+    autoRoutingEnabled,
+  } = await chrome.storage.local.get([
+    "lastBase",
+    "userApiKey",
+    "customBaseUrl",
+    "selectedProvider",
+    "autoRoutingEnabled",
+  ]);
   const rawStoredProvider = requestedPreferredProvider || selectedProvider;
+  const isAutoRouting =
+    typeof autoRoutingEnabled === "boolean"
+      ? autoRoutingEnabled
+      : rawStoredProvider && rawStoredProvider !== "auto"
+        ? false
+        : true;
   const effectivePreferredProvider =
     rawStoredProvider && (rawStoredProvider !== "auto" || isAutoRouting)
       ? rawStoredProvider
-      : "gemini";
+      : isAutoRouting
+        ? "auto"
+        : "gemini";
   const userApiKey = await resolveSwProviderKey(effectivePreferredProvider, legacyUserApiKey);
 
   let apiBase = await resolveExtensionApiBase(session, lastBase);
@@ -3744,10 +4151,7 @@ async function ask(
     }
   }
 
-  const headers = await buildExtensionAuthHeaders(
-    { "content-type": "application/json" },
-    session,
-  );
+  const headers = await buildExtensionAuthHeaders({ "content-type": "application/json" }, session);
 
   const formattedHistory = getFormattedHistory(history);
   const sanitizedSnapshot = snapshot
@@ -3897,7 +4301,11 @@ async function ask(
 
       const statusNum = res?.status ?? null;
       const isTransientStatus =
-        statusNum === 429 || statusNum === 408 || statusNum === 502 || statusNum === 503 || statusNum === 504;
+        statusNum === 429 ||
+        statusNum === 408 ||
+        statusNum === 502 ||
+        statusNum === 503 ||
+        statusNum === 504;
       const isRetryableBody =
         body?.friendlyError?.retryable === true ||
         statusNum === 429 ||
@@ -3909,8 +4317,12 @@ async function ask(
       if (!shouldRetry) break;
 
       const retryAfterSec =
-        Number(body?.retryAfterSeconds || body?.friendlyError?.retryAfterSeconds || res?.headers?.get?.("retry-after") || 0) ||
-        0;
+        Number(
+          body?.retryAfterSeconds ||
+            body?.friendlyError?.retryAfterSeconds ||
+            res?.headers?.get?.("retry-after") ||
+            0,
+        ) || 0;
       const backoffMs =
         retryAfterSec > 0
           ? Math.min(2500, Math.max(250, retryAfterSec * 1000))
@@ -3932,7 +4344,14 @@ async function ask(
           "ask_proxy",
           apiBase,
         );
-        if (proxyRes?.json && proxyRes.status !== 404 && (proxyRes.ok || proxyRes.json?.reply || proxyRes.json?.error || proxyRes.json?.providerFailure)) {
+        if (
+          proxyRes?.json &&
+          proxyRes.status !== 404 &&
+          (proxyRes.ok ||
+            proxyRes.json?.reply ||
+            proxyRes.json?.error ||
+            proxyRes.json?.providerFailure)
+        ) {
           body = proxyRes.json;
           res = { ok: proxyRes.ok, status: proxyRes.status };
           isHtmlAuthRedirect = false;
@@ -3960,7 +4379,8 @@ async function ask(
     const isServerStrictError = body?.activeProvider === "error";
     const canTryLocalDirectGemini =
       Boolean(userApiKey) &&
-      (!inferProviderFromApiKeySw(userApiKey) || inferProviderFromApiKeySw(userApiKey) === "gemini") &&
+      (!inferProviderFromApiKeySw(userApiKey) ||
+        inferProviderFromApiKeySw(userApiKey) === "gemini") &&
       (effectivePreferredProvider === "gemini" ||
         (effectivePreferredProvider === "auto" && isAutoRouting));
 
@@ -3975,7 +4395,10 @@ async function ask(
           body?.error === "server_error" ||
           body?.error === "auth"));
 
-    if (isHtmlAuthRedirect || (hasServerAiError && (!isServerStrictError || canTryLocalDirectGemini))) {
+    if (
+      isHtmlAuthRedirect ||
+      (hasServerAiError && (!isServerStrictError || canTryLocalDirectGemini))
+    ) {
       const is404Failure = Boolean((res && res.status === 404) || (saw404 && !body?.reply?.answer));
       if (is404Failure) invalidateExtensionOriginCache();
       const serverFailureDetail =
@@ -4073,7 +4496,8 @@ async function ask(
           kind: body?.error || "server_error",
           status: "server_error",
           provider: "backend",
-          message: errMsg404 || body?.message || body?.error || `Server returned error (${res.status}).`,
+          message:
+            errMsg404 || body?.message || body?.error || `Server returned error (${res.status}).`,
         },
       });
       if (autonomousResult) {
@@ -5721,8 +6145,7 @@ async function smartFillForm(fields, options = {}) {
           const normActual = normalize(verifiedValue);
           const normExp = normalize(strVal);
           verified =
-            verifiedValue === strVal.trim() ||
-            (normExp.length > 0 && normActual === normExp);
+            verifiedValue === strVal.trim() || (normExp.length > 0 && normActual === normExp);
         }
 
         const fieldLabel =
@@ -6151,16 +6574,36 @@ async function findContentOnPage(query, options = {}) {
     ];
     const translitHindiLocal = (s) => {
       const W = {
-        "भेजो": "bhejo", "खोलो": "kholo", "नया": "naya", "नयी": "nayi", "नई": "nayi",
-        "लिस्टिंग": "listing", "सबमिट": "submit", "सर्च": "search", "खोजो": "khojo",
-        "ढूंढो": "dhundo", "दबाओ": "dabao", "क्लिक": "click", "बटन": "button",
-        "टैब": "tab", "ऑर्डर": "order", "ऑर्डर्स": "orders", "सेव": "save",
-        "लॉगिन": "login", "नाम": "naam", "ईमेल": "email", "फोन": "phone",
+        भेजो: "bhejo",
+        खोलो: "kholo",
+        नया: "naya",
+        नयी: "nayi",
+        नई: "nayi",
+        लिस्टिंग: "listing",
+        सबमिट: "submit",
+        सर्च: "search",
+        खोजो: "khojo",
+        ढूंढो: "dhundo",
+        दबाओ: "dabao",
+        क्लिक: "click",
+        बटन: "button",
+        टैब: "tab",
+        ऑर्डर: "order",
+        ऑर्डर्स: "orders",
+        सेव: "save",
+        लॉगिन: "login",
+        नाम: "naam",
+        ईमेल: "email",
+        फोन: "phone",
       };
-      return String(s || "").split(/(\s+)/).map((p) => W[p.trim()] || p).join("");
+      return String(s || "")
+        .split(/(\s+)/)
+        .map((p) => W[p.trim()] || p)
+        .join("");
     };
     const levLocal = (a, b) => {
-      const m = a.length, n = b.length;
+      const m = a.length,
+        n = b.length;
       if (!m) return n;
       if (!n) return m;
       const dp = Array.from({ length: n + 1 }, (_, j) => j);
@@ -6208,7 +6651,12 @@ async function findContentOnPage(query, options = {}) {
       if (!tok.endsWith("s") && text.includes(`${tok}s`)) return true;
       if (SYN_LOCAL[tok] && SYN_LOCAL[tok].some((syn) => text.includes(syn))) return true;
       const textWords = text.split(/\s+/);
-      if (tok.length >= 4 && textWords.some((w) => w.length >= 4 && levLocal(tok, w) <= (Math.max(tok.length, w.length) >= 7 ? 2 : 1))) {
+      if (
+        tok.length >= 4 &&
+        textWords.some(
+          (w) => w.length >= 4 && levLocal(tok, w) <= (Math.max(tok.length, w.length) >= 7 ? 2 : 1),
+        )
+      ) {
         return true;
       }
       return false;
@@ -6528,7 +6976,10 @@ async function collectBulkActionItemsOnPage(actionLabel, maxLimit = 50) {
     return { ok: false, message: "Cannot inspect items on this browser page.", items: [] };
   }
   const collectFn = (wantedLabel, cap) => {
-    const normalize = (t) => String(t || "").replace(/\s+/g, " ").trim();
+    const normalize = (t) =>
+      String(t || "")
+        .replace(/\s+/g, " ")
+        .trim();
     const q = normalize(wantedLabel).toLowerCase();
     const cssPath = (el) => {
       if (el.id) {
@@ -6559,12 +7010,20 @@ async function collectBulkActionItemsOnPage(actionLabel, maxLimit = 50) {
     };
     const bodyText = normalize(document.body?.innerText || "").toLowerCase();
     const hasOtpCaptchaLogin =
-      Boolean(document.querySelector('input[type="password"], [id*="captcha" i], [class*="captcha" i], iframe[src*="recaptcha" i]')) ||
-      /\b(?:enter\s+otp|verify\s+otp|one[\s_-]?time\s+password|i\s+am\s+not\s+a\s+robot)\b/i.test(bodyText);
+      Boolean(
+        document.querySelector(
+          'input[type="password"], [id*="captcha" i], [class*="captcha" i], iframe[src*="recaptcha" i]',
+        ),
+      ) ||
+      /\b(?:enter\s+otp|verify\s+otp|one[\s_-]?time\s+password|i\s+am\s+not\s+a\s+robot)\b/i.test(
+        bodyText,
+      );
 
-    const btns = [...document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]')].filter(
-      (b) => isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true",
-    );
+    const btns = [
+      ...document.querySelectorAll(
+        'button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]',
+      ),
+    ].filter((b) => isVisible(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true");
     const items = [];
     const seenRowSel = new Set();
     for (const btn of btns) {
@@ -6573,12 +7032,15 @@ async function collectBulkActionItemsOnPage(actionLabel, maxLimit = 50) {
       const lower = btnText.toLowerCase();
       if (!lower || !q) continue;
       if (!(lower === q || lower.startsWith(q + " ") || lower.includes(q))) continue;
-      const row = btn.closest('tr, [role="row"], .order-row, .order-card, .card, li, article') || btn.parentElement;
+      const row =
+        btn.closest('tr, [role="row"], .order-row, .order-card, .card, li, article') ||
+        btn.parentElement;
       const rowSelector = row ? cssPath(row) : "";
       if (rowSelector && seenRowSel.has(rowSelector)) continue;
       if (rowSelector) seenRowSel.add(rowSelector);
       const rowText = normalize(row?.innerText || "").slice(0, 140);
-      const itemLabel = rowText && rowText.length <= 70 ? rowText : `${btnText} (#${items.length + 1})`;
+      const itemLabel =
+        rowText && rowText.length <= 70 ? rowText : `${btnText} (#${items.length + 1})`;
       items.push({
         index: items.length + 1,
         label: itemLabel,
@@ -6613,11 +7075,20 @@ async function verifyBulkItemOnPage(item) {
   }
   await new Promise((r) => setTimeout(r, 350));
   const verifyFn = (it) => {
-    const normalize = (t) => String(t || "").replace(/\s+/g, " ").trim();
+    const normalize = (t) =>
+      String(t || "")
+        .replace(/\s+/g, " ")
+        .trim();
     const bodyText = normalize(document.body?.innerText || "").toLowerCase();
     const hasOtpCaptchaLogin =
-      Boolean(document.querySelector('input[type="password"], [id*="captcha" i], [class*="captcha" i], iframe[src*="recaptcha" i]')) ||
-      /\b(?:enter\s+otp|verify\s+otp|one[\s_-]?time\s+password|i\s+am\s+not\s+a\s+robot)\b/i.test(bodyText);
+      Boolean(
+        document.querySelector(
+          'input[type="password"], [id*="captcha" i], [class*="captcha" i], iframe[src*="recaptcha" i]',
+        ),
+      ) ||
+      /\b(?:enter\s+otp|verify\s+otp|one[\s_-]?time\s+password|i\s+am\s+not\s+a\s+robot)\b/i.test(
+        bodyText,
+      );
     if (hasOtpCaptchaLogin) {
       return {
         verified: false,
@@ -6626,7 +7097,9 @@ async function verifyBulkItemOnPage(item) {
       };
     }
 
-    const errBanner = document.querySelector('[role="alert"].error, .alert-danger, .toast-error, .error-banner');
+    const errBanner = document.querySelector(
+      '[role="alert"].error, .alert-danger, .toast-error, .error-banner',
+    );
     const errTxt = errBanner ? normalize(errBanner.innerText || "") : "";
     if (errTxt && /fail|error|unable|invalid|rejected/i.test(errTxt)) {
       return { verified: false, failed: true, reason: errTxt.slice(0, 120) };
@@ -6652,7 +7125,9 @@ async function verifyBulkItemOnPage(item) {
       if (
         btnEl.disabled ||
         btnEl.getAttribute("aria-disabled") === "true" ||
-        /\b(?:accepted|approved|completed|done|submitted|dispatched|confirmed)\b/i.test(afterBtnText)
+        /\b(?:accepted|approved|completed|done|submitted|dispatched|confirmed)\b/i.test(
+          afterBtnText,
+        )
       ) {
         return { verified: true, reason: "Button disabled/updated to completed state" };
       }
@@ -6666,7 +7141,9 @@ async function verifyBulkItemOnPage(item) {
       func: verifyFn,
       args: [item || {}],
     });
-    return res?.[0]?.result || { verified: false, reason: "verification script returned empty result" };
+    return (
+      res?.[0]?.result || { verified: false, reason: "verification script returned empty result" }
+    );
   } catch (e) {
     return { verified: false, reason: String(e?.message || e) };
   }
@@ -7268,10 +7745,23 @@ async function executeAction(action, selector, value, options = {}) {
         val !== "__CURRENT__"
       ) {
         const DEV_ACT_MAP = {
-          "भेजो": "bhejo", "खोलो": "kholo", "नया": "naya", "नयी": "nayi", "नई": "nayi",
-          "लिस्टिंग": "listing", "सबमिट": "submit", "सर्च": "search", "खोजो": "khojo",
-          "ढूंढो": "dhundo", "दबाओ": "dabao", "क्लिक": "click", "सेव": "save",
-          "ऑर्डर": "order", "ऑर्डर्स": "orders", "लॉगिन": "login", "रद्द": "cancel",
+          भेजो: "bhejo",
+          खोलो: "kholo",
+          नया: "naya",
+          नयी: "nayi",
+          नई: "nayi",
+          लिस्टिंग: "listing",
+          सबमिट: "submit",
+          सर्च: "search",
+          खोजो: "khojo",
+          ढूंढो: "dhundo",
+          दबाओ: "dabao",
+          क्लिक: "click",
+          सेव: "save",
+          ऑर्डर: "order",
+          ऑर्डर्स: "orders",
+          लॉगिन: "login",
+          रद्द: "cancel",
         };
         const rawInitial = String(
           val ||
@@ -7286,7 +7776,10 @@ async function executeAction(action, selector, value, options = {}) {
           .toLowerCase();
         const cleanTarget = rawTarget
           .replace(/^(?:the|a|an|ye|yeh|wo|woh|is|this|us|par)\s+/i, "")
-          .replace(/\s+(?:button|btn|tab|link|icon|menu|bar|option|checkbox|radio|switch|karo|kro|kholo|dabao|bhejo)$/i, "")
+          .replace(
+            /\s+(?:button|btn|tab|link|icon|menu|bar|option|checkbox|radio|switch|karo|kro|kholo|dabao|bhejo)$/i,
+            "",
+          )
           .trim();
 
         const CLICK_SYNONYMS = {
@@ -7326,7 +7819,8 @@ async function executeAction(action, selector, value, options = {}) {
         };
 
         const levAct = (a, b) => {
-          const m = a.length, n = b.length;
+          const m = a.length,
+            n = b.length;
           if (!m) return n;
           if (!n) return m;
           const dp = Array.from({ length: n + 1 }, (_, j) => j);
@@ -7442,7 +7936,13 @@ async function executeAction(action, selector, value, options = {}) {
             } else {
               const termWords = term.split(/\s+/).filter((w) => w.length >= 4);
               for (const tw of termWords) {
-                if (tWords.some((cw) => cw.length >= 4 && levAct(tw, cw) <= (Math.max(tw.length, cw.length) >= 7 ? 2 : 1))) {
+                if (
+                  tWords.some(
+                    (cw) =>
+                      cw.length >= 4 &&
+                      levAct(tw, cw) <= (Math.max(tw.length, cw.length) >= 7 ? 2 : 1),
+                  )
+                ) {
                   score = Math.max(score, 48);
                 }
               }
@@ -8157,7 +8657,11 @@ async function executeAction(action, selector, value, options = {}) {
           queryTokens.length > 0 &&
           mainText.length > 0 &&
           queryTokens.every((t) => mainText.includes(t));
-        if (resultsChanged || textDelta >= 40 || (queryInResults && (textDelta > 0 || resultsCountAfter > 0))) {
+        if (
+          resultsChanged ||
+          textDelta >= 40 ||
+          (queryInResults && (textDelta > 0 || resultsCountAfter > 0))
+        ) {
           resultsLoaded = true;
           verifyReason = resultsChanged ? "dom_results_updated" : "page_content_updated";
           break;
@@ -10230,7 +10734,9 @@ async function downloadFileFromUrl(url, filenameHint, extraHeaders = null) {
     if (safeHint) dlOpts.filename = safeHint;
     const headerEntries =
       extraHeaders && typeof extraHeaders === "object"
-        ? Object.entries(extraHeaders).filter(([, v]) => v !== undefined && v !== null && String(v) !== "")
+        ? Object.entries(extraHeaders).filter(
+            ([, v]) => v !== undefined && v !== null && String(v) !== "",
+          )
         : [];
     if (headerEntries.length > 0) {
       dlOpts.headers = headerEntries.map(([name, value]) => ({ name, value: String(value) }));
@@ -10428,17 +10934,27 @@ async function getExtensionHealthReport() {
   const vaultHints = globalThis.AiBuddyKeyVault?.listConfiguredProviderHints
     ? await globalThis.AiBuddyKeyVault.listConfiguredProviderHints().catch(() => ({}))
     : {};
-  const activeProvForHealth = selectedProvider && selectedProvider !== "auto" ? selectedProvider : "gemini";
+  const activeProvForHealth =
+    selectedProvider && selectedProvider !== "auto" ? selectedProvider : "gemini";
   const resolvedVaultKey =
     typeof resolveSwProviderKey === "function"
       ? await resolveSwProviderKey(activeProvForHealth, userApiKey)
       : typeof globalThis !== "undefined" && globalThis.AiBuddyKeyVault?.getProviderKey
-        ? (await globalThis.AiBuddyKeyVault.getProviderKey(activeProvForHealth).catch(() => "")) || userApiKey
+        ? (await globalThis.AiBuddyKeyVault.getProviderKey(activeProvForHealth).catch(() => "")) ||
+          userApiKey
         : userApiKey;
   const vaultKeysList = Object.keys(vaultHints || {});
-  const hasDirectKey = Boolean((resolvedVaultKey && String(resolvedVaultKey).trim()) || vaultKeysList.length > 0);
+  const hasDirectKey = Boolean(
+    (resolvedVaultKey && String(resolvedVaultKey).trim()) || vaultKeysList.length > 0,
+  );
   const aiConfigured = serverAiConfigured || hasDirectKey;
   const aiOperational = (backendReachable && serverAiConfigured) || hasDirectKey;
+  const isHealthAutoRouting =
+    typeof autoRoutingEnabled === "boolean"
+      ? autoRoutingEnabled
+      : selectedProvider && selectedProvider !== "auto"
+        ? false
+        : true;
   return {
     ok: true,
     apiBase,
@@ -10447,8 +10963,8 @@ async function getExtensionHealthReport() {
     requestId: resolvedRequestId,
     authValid,
     isGuest: !authValid,
-    selectedProvider: selectedProvider || "gemini",
-    autoRoutingEnabled: Boolean(autoRoutingEnabled),
+    selectedProvider: selectedProvider || (isHealthAutoRouting ? "auto" : "gemini"),
+    autoRoutingEnabled: isHealthAutoRouting,
     aiConfigured,
     aiOperational,
     hasDirectKey,
@@ -10844,10 +11360,10 @@ async function executePlanStepInTab(step, options = {}) {
   const isTransientOrAmbiguous =
     Boolean(
       actRes?.transientError ||
-        actRes?.rateLimited ||
-        actRes?.ambiguous ||
-        actRes?.lowConfidence ||
-        actRes?.requiresConfirmation,
+      actRes?.rateLimited ||
+      actRes?.ambiguous ||
+      actRes?.lowConfidence ||
+      actRes?.requiresConfirmation,
     ) ||
     /timeout|timed?\s*out|network|429|5\d{2}|rate\s*limit/i.test(String(actRes?.message || ""));
   const isNotFoundFailure =

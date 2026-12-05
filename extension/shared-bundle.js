@@ -3933,6 +3933,7 @@ ${text.slice(0, 3500)}`;
   }
   function detectPreferredSpeechLang(text) {
     const s = String(text || "");
+    if (/[\u0600-\u06FF]/.test(s)) return "ur-PK";
     if (/[\u0900-\u097F]/.test(s)) return "hi-IN";
     const hinglishHits = s.match(
       /\b(?:karo|karein|kardo|karna|batao|dikhao|dhoondho|dhundo|kaha|kahan|kidhar|naam|pata|bhai|yaar|hain|hai|hoon|mein|main|aapka|aap|kya|kaise|kripya|namaste|neeche|upar|bharo|bharein|chahiye|nahi|tha|raha|rahi|maine|iske|baad|pehle|phir)\b/gi

@@ -22,8 +22,10 @@ export async function verifyBearer(authHeader: string | null): Promise<BearerCon
   const token = authHeader.slice(7).trim();
   if (!token || token.split(".").length !== 3) return null;
 
-  const url = process.env["SUPABASE_URL"];
-  const key = process.env["SUPABASE_PUBLISHABLE_KEY"];
+  const url = process.env["SUPABASE_URL"]?.trim();
+  const key =
+    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    process.env["SUPABASE_ANON_KEY"]?.trim();
   if (!url || !key) return null;
 
   const db = createClient<Database>(url, key, {
@@ -42,7 +44,11 @@ export async function verifyBearer(authHeader: string | null): Promise<BearerCon
     auth: { storage: undefined, persistSession: false, autoRefreshToken: false },
   });
 
-  const { data, error } = await db.auth.getClaims(token);
-  if (error || !data?.claims?.sub) return null;
-  return { db, userId: data.claims.sub };
+  try {
+    const { data, error } = await db.auth.getClaims(token);
+    if (error || !data?.claims?.sub) return null;
+    return { db, userId: data.claims.sub };
+  } catch {
+    return null;
+  }
 }

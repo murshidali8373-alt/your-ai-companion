@@ -95,8 +95,10 @@ export const Route = createFileRoute("/api/public/extension/connectors")({
               error: "rate_limited",
               message: `Too many connector requests. Retry after ${rate.retryAfterSeconds}s.`,
               retryAfterSeconds: rate.retryAfterSeconds,
+              ...guestPayload,
             },
             429,
+            guestHeaders,
           );
         }
 
@@ -104,7 +106,12 @@ export const Route = createFileRoute("/api/public/extension/connectors")({
         try {
           body = postSchema.parse(await request.json());
         } catch {
-          return extensionJsonResponse(request, { ok: false, message: "Invalid connector request." }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, message: "Invalid connector request.", ...guestPayload },
+            400,
+            guestHeaders,
+          );
         }
 
         if (body.action === "connect") {
@@ -121,7 +128,12 @@ export const Route = createFileRoute("/api/public/extension/connectors")({
             expiresInSeconds: body.expiresInSeconds,
           });
           span.finish(res.ok ? "ok" : "error", res.message);
-          return extensionJsonResponse(request, res, res.ok ? 200 : 400);
+          return extensionJsonResponse(
+            request,
+            { ...res, ...guestPayload },
+            res.ok ? 200 : 400,
+            guestHeaders,
+          );
         }
 
         const span = startTelemetrySpan({
@@ -135,16 +147,28 @@ export const Route = createFileRoute("/api/public/extension/connectors")({
           span.finish("blocked", "Duplicate connector call in flight");
           return extensionJsonResponse(
             request,
-            { ok: false, error: "duplicate_in_flight", message: "Connector action is already running." },
+            {
+              ok: false,
+              error: "duplicate_in_flight",
+              message: "Connector action is already running.",
+              ...guestPayload,
+            },
             409,
+            guestHeaders,
           );
         }
         if (idem.state === "replay") {
           span.finish("ok", "Idempotent connector replay");
-          return extensionJsonResponse(request, {
-            ...(idem.cachedResult as Record<string, unknown>),
-            idempotentReplay: true,
-          });
+          return extensionJsonResponse(
+            request,
+            {
+              ...(idem.cachedResult as Record<string, unknown>),
+              idempotentReplay: true,
+              ...guestPayload,
+            },
+            200,
+            guestHeaders,
+          );
         }
 
         try {
@@ -157,14 +181,19 @@ export const Route = createFileRoute("/api/public/extension/connectors")({
           });
           completeIdempotencyLock(idem.lockKey, res);
           span.finish(res.ok ? "ok" : res.requiresApproval ? "blocked" : "error", res.message);
-          return extensionJsonResponse(request, res);
+          return extensionJsonResponse(request, { ...res, ...guestPayload }, 200, guestHeaders);
         } catch (err) {
           releaseIdempotencyLock(idem.lockKey);
           span.finish("error", err instanceof Error ? err.message : "Connector execution failed");
           return extensionJsonResponse(
             request,
-            { ok: false, message: err instanceof Error ? err.message : "Connector execution failed." },
+            {
+              ok: false,
+              message: err instanceof Error ? err.message : "Connector execution failed.",
+              ...guestPayload,
+            },
             500,
+            guestHeaders,
           );
         }
       },

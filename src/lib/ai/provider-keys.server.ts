@@ -124,6 +124,9 @@ export function isProviderConfigured(
       process.env["OLLAMA_ENABLED"] === "true",
     );
   }
+  if (provider === "cloudflare") {
+    return Boolean(getProviderKey("cloudflare") && process.env["CLOUDFLARE_ACCOUNT_ID"]?.trim());
+  }
   if (!(provider in ENV_KEYS)) return false;
   return Boolean(getProviderKey(provider));
 }

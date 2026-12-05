@@ -227,7 +227,7 @@ export const Route = createFileRoute("/api/public/extension/ask")({
                   correlationId: span.correlationId,
                 }
               : idem.cachedResult;
-          return extensionJsonResponse(request, replayPayload);
+          return extensionJsonResponse(request, replayPayload, 200, guestHeaders);
         }
 
         const onAbortRelease = () => {
@@ -346,6 +346,7 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               }),
             },
             500,
+            guestHeaders,
           );
         }
       },

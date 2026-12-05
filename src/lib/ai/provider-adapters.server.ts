@@ -553,20 +553,34 @@ export async function callHuggingFace(
 
   const baseUrl = resolveSafeBaseUrl(
     opts.customBaseUrl,
-    PROVIDERS.huggingface.defaultBaseUrl || "https://api-inference.huggingface.co/models",
+    PROVIDERS.huggingface.defaultBaseUrl || "https://router.huggingface.co/v1",
     "huggingface",
   );
-  const url = `${baseUrl}/${model.providerModelId}`;
+  const useLegacyModelPath = /\/models\/?$/i.test(baseUrl);
+  const url = useLegacyModelPath
+    ? `${baseUrl}/${model.providerModelId}`
+    : `${baseUrl}/chat/completions`;
+  const payload = useLegacyModelPath
+    ? {
+        inputs: `System: ${opts.systemPrompt}\nUser: ${opts.userPrompt}\nAssistant:`,
+        parameters: { max_new_tokens: 1024, return_full_text: false },
+      }
+    : {
+        model: model.providerModelId || model.id,
+        messages: [
+          { role: "system", content: opts.systemPrompt },
+          { role: "user", content: opts.userPrompt },
+        ],
+        max_tokens: 1024,
+      };
+
   const res = await fetch(url, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${apiKey}`,
     },
-    body: JSON.stringify({
-      inputs: `System: ${opts.systemPrompt}\nUser: ${opts.userPrompt}\nAssistant:`,
-      parameters: { max_new_tokens: 1024, return_full_text: false },
-    }),
+    body: JSON.stringify(payload),
     signal: opts.signal ?? AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
   });
 
@@ -576,8 +590,11 @@ export async function callHuggingFace(
   }
 
   const data = (await res.json()) as
-    Array<{ generated_text?: string }> | { generated_text?: string };
-  const text = Array.isArray(data) ? (data[0]?.generated_text ?? "") : (data.generated_text ?? "");
+    | Array<{ generated_text?: string }>
+    | { generated_text?: string; choices?: Array<{ message?: { content?: string } }> };
+  const text = Array.isArray(data)
+    ? (data[0]?.generated_text ?? "")
+    : (data.choices?.[0]?.message?.content ?? data.generated_text ?? "");
   if (!text.trim()) {
     throw new AiError("invalid_response", "Hugging Face returned an empty response.", {
       retryable: true,
@@ -1111,6 +1128,17 @@ export async function verifyProviderConnection(
             status: "needs_key",
             latencyMs: 0,
             message: "Cloudflare Workers AI token is required (CLOUDFLARE_API_TOKEN).",
+          };
+        }
+        const accountId = process.env["CLOUDFLARE_ACCOUNT_ID"]?.trim();
+        if (!accountId) {
+          return {
+            providerId,
+            ok: false,
+            status: "needs_key",
+            latencyMs: 0,
+            message:
+              "CLOUDFLARE_ACCOUNT_ID is missing for Cloudflare Workers AI inference.",
           };
         }
         const res = await fetch("https://api.cloudflare.com/client/v4/user/tokens/verify", {

@@ -544,14 +544,20 @@ describe("Phase 2 — Honesty and Safety Fixes (12 Required Items)", () => {
     ).rejects.toThrow(/Gemini API key/i);
   });
 
-  // ── B8: Auto-routing must be OFF until user enables it ────────────────────────────────
-  it("Item 8: autoRouting defaults to OFF across routing, /api/public/extension/models, and extension UI", async () => {
-    const decisionDefault = resolveProviderRouting({
+  // ── B8: Auto-routing is the default UX while explicit manual selection stays strict ─────
+  it("Item 8: autoRouting defaults to ON when unspecified while explicit provider selection remains strict", async () => {
+    const decisionAutoDefault = resolveProviderRouting({
+      defaultCandidates: MODELS,
+    });
+    expect(decisionAutoDefault.strictSelection).toBe(false);
+    expect(decisionAutoDefault.autoRoutingUsed).toBe(true);
+
+    const decisionManualProvider = resolveProviderRouting({
       preferredProvider: "groq",
       preferredModel: null,
       defaultCandidates: MODELS,
     });
-    expect(decisionDefault.strictSelection).toBe(true);
+    expect(decisionManualProvider.strictSelection).toBe(true);
 
     const decisionOptIn = resolveProviderRouting({
       preferredProvider: "groq",
@@ -564,14 +570,13 @@ describe("Phase 2 — Honesty and Safety Fixes (12 Required Items)", () => {
     const getModels = (modelsRoute.options.server as { handlers: { GET: () => Promise<Response> } })
       .handlers.GET;
     const modelsJson = await (await getModels()).json();
-    expect(modelsJson.autoRoutingDefault).toBe(false);
+    expect(modelsJson.autoRoutingDefault).toBe(true);
     expect(modelsJson.defaultProvider).toBe("gemini");
 
-    expect(sidepanelHtml).toContain('<option value="gemini" selected>');
-    expect(sidepanelHtml).toContain('<option value="auto" disabled>');
-    expect(sidepanelHtml).toContain('<input type="checkbox" id="autoRoutingToggle" />');
-    expect(sidepanelJs).toContain('let selectedProvider = "gemini"');
-    expect(sidepanelJs).toContain("let autoRoutingEnabled = false");
+    expect(sidepanelHtml).toContain('<option value="auto" selected>');
+    expect(sidepanelHtml).toContain('<input type="checkbox" id="autoRoutingToggle" checked />');
+    expect(sidepanelJs).toContain('let selectedProvider = "auto"');
+    expect(sidepanelJs).toContain("let autoRoutingEnabled = true");
   });
 
   // ── B9: Add missing dispatcher cases (cloudflare, lovable-gateway) ────────────────────

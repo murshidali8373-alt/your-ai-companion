@@ -1080,7 +1080,11 @@ export function resolveProviderRouting(params: {
       })
     : undefined;
 
-  const autoEnabled = params.autoRouting === true || params.preferredProvider === "auto";
+  const hasExplicitManualChoice = Boolean(explicitProvider || explicitModelId);
+  const autoEnabled =
+    params.autoRouting !== undefined
+      ? Boolean(params.autoRouting)
+      : params.preferredProvider === "auto" || !hasExplicitManualChoice;
   const strict =
     params.strictSelection !== undefined ? Boolean(params.strictSelection) : !autoEnabled;
   const requestedProvider = explicitProvider || targetModel?.provider || "gemini";
@@ -1239,9 +1243,11 @@ export function resolveProviderRouting(params: {
         ),
       ];
       if (keyProvCandidates.length) {
+        const backupOtherProviders = configuredPool.filter((m) => m.provider !== keyProvider);
         candidates = [
-          ...keyProvCandidates,
-          ...configuredPool.filter((m) => m.provider !== keyProvider),
+          keyProvCandidates[0]!,
+          ...backupOtherProviders,
+          ...keyProvCandidates.slice(1),
         ];
         effectiveProvider = keyProvider;
         const provLabel = PROVIDERS[keyProvider as ProviderId]?.name || keyProvider;
@@ -1579,8 +1585,17 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
       ? wrapUntrustedContent("active_webpage", rawPageContext, correlationId)
       : null;
   const pageContext = pageWrap ? pageWrap.wrapped : rawPageContext;
-  const askAutoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
-  const askHasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
+  const askHasExplicitProvider = Boolean(
+    input.preferredProvider && input.preferredProvider.trim().toLowerCase() !== "auto",
+  );
+  const askHasExplicitModel = Boolean(
+    input.preferredModel && input.preferredModel.trim().toLowerCase() !== "auto",
+  );
+  const askAutoRoutingEnabled =
+    input.autoRouting !== undefined
+      ? Boolean(input.autoRouting)
+      : input.preferredProvider?.trim().toLowerCase() === "auto" ||
+        (!askHasExplicitProvider && !askHasExplicitModel);
   const askStrictSelection = !askAutoRoutingEnabled;
   const askTaskAwareIntent: TaskIntent = isGeneralChat
     ? "general"
@@ -2208,8 +2223,17 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       ? wrapUntrustedContent("active_webpage", rawPageContext, guestCorrelationId)
       : null;
   const pageContext = pageWrap ? pageWrap.wrapped : rawPageContext;
-  const guestAutoRoutingEnabled = input.autoRouting === true || input.preferredProvider === "auto";
-  const guestHasExplicitModel = Boolean(input.preferredModel && input.preferredModel !== "auto");
+  const guestHasExplicitProvider = Boolean(
+    input.preferredProvider && input.preferredProvider.trim().toLowerCase() !== "auto",
+  );
+  const guestHasExplicitModel = Boolean(
+    input.preferredModel && input.preferredModel.trim().toLowerCase() !== "auto",
+  );
+  const guestAutoRoutingEnabled =
+    input.autoRouting !== undefined
+      ? Boolean(input.autoRouting)
+      : input.preferredProvider?.trim().toLowerCase() === "auto" ||
+        (!guestHasExplicitProvider && !guestHasExplicitModel);
   const guestStrictSelection = !guestAutoRoutingEnabled;
   const guestTaskAwareIntent: TaskIntent = isGeneralChat
     ? "general"

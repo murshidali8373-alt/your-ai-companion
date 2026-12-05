@@ -11,6 +11,7 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
+import { checkApiRateLimit, extractCallerKey } from "@/lib/security/guardrails.server";
 
 const testSchema = z.object({
   provider: z.enum([
@@ -39,6 +40,25 @@ export const Route = createFileRoute("/api/public/extension/test-model")({
           request.headers.get("x-request-id")?.trim() ||
           request.headers.get("x-correlation-id")?.trim() ||
           crypto.randomUUID();
+        const callerKey = extractCallerKey(request, null);
+        const rate = checkApiRateLimit("extension_test_model", callerKey, {
+          maxRequests: 30,
+          windowMs: 60_000,
+        });
+        if (!rate.allowed) {
+          return extensionJsonResponse(
+            request,
+            {
+              ok: false,
+              error: "rate_limited",
+              correlationId,
+              requestId: correlationId,
+              message: `Too many provider test requests. Retry after ${rate.retryAfterSeconds}s.`,
+              retryAfterSeconds: rate.retryAfterSeconds,
+            },
+            429,
+          );
+        }
         let body: z.infer<typeof testSchema>;
         try {
           body = testSchema.parse(await request.json());

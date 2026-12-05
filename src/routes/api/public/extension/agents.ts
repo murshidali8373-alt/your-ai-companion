@@ -332,7 +332,12 @@ export const Route = createFileRoute("/api/public/extension/agents")({
           existing.status = "paused";
           existing.updatedAt = new Date().toISOString();
           await persistRun(userId, existing);
-          return extensionJsonResponse(request, { ok: true, run: existing, isGuest });
+          return extensionJsonResponse(
+            request,
+            { ok: true, run: existing, isGuest, ...guestPayload },
+            200,
+            guestHeaders,
+          );
         }
 
         if (body.action === "cancel") {
@@ -354,15 +359,21 @@ export const Route = createFileRoute("/api/public/extension/agents")({
           }
           existing.updatedAt = new Date().toISOString();
           await persistRun(userId, existing);
-          return extensionJsonResponse(request, { ok: true, run: existing, isGuest });
+          return extensionJsonResponse(
+            request,
+            { ok: true, run: existing, isGuest, ...guestPayload },
+            200,
+            guestHeaders,
+          );
         }
 
         if (body.action === "skip_step") {
           if (!body.subtaskId) {
             return extensionJsonResponse(
               request,
-              { ok: false, error: "subtaskId is required for skip_step" },
+              { ok: false, error: "subtaskId is required for skip_step", ...guestPayload },
               400,
+              guestHeaders,
             );
           }
           const skipRes = ctrl
@@ -371,8 +382,9 @@ export const Route = createFileRoute("/api/public/extension/agents")({
           if (!skipRes.ok) {
             return extensionJsonResponse(
               request,
-              { ok: false, error: skipRes.reason || "Cannot skip this subtask" },
+              { ok: false, error: skipRes.reason || "Cannot skip this subtask", ...guestPayload },
               409,
+              guestHeaders,
             );
           }
           if (ctrl) {
@@ -389,7 +401,12 @@ export const Route = createFileRoute("/api/public/extension/agents")({
           }
           await persistRun(userId, existing);
           if (skipRes.completedRun || existing.status !== "running" || liveActive) {
-            return extensionJsonResponse(request, { ok: true, run: existing, isGuest });
+            return extensionJsonResponse(
+              request,
+              { ok: true, run: existing, isGuest, ...guestPayload },
+              200,
+              guestHeaders,
+            );
           }
         }
 

@@ -8,6 +8,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { CANONICAL_PROVIDER_IDS } from "@/lib/ai/model-hub";
 import { isProviderConfigured } from "@/lib/ai/provider-keys.server";
 import { listAllAgents } from "@/lib/agents/agents-registry";
 import { listRegisteredCustomAgents } from "@/lib/agents/agent-sdk";
@@ -42,24 +43,12 @@ export interface ReleaseReadinessReport {
   rollbackManifest: RollbackManifest;
 }
 
-const PROVIDER_NAMES = [
-  "gemini",
-  "lovable-gateway",
-  "groq",
-  "openrouter",
-  "openai",
-  "github",
-  "cloudflare",
-  "huggingface",
-  "ollama",
-] as const;
-
 export function evaluateReleaseReadiness(options?: { repoRoot?: string }): ReleaseReadinessReport {
   const root = options?.repoRoot ?? process.cwd();
   const checks: ReleaseCheckItem[] = [];
 
   // 1. AI Providers check
-  const configuredProviders = PROVIDER_NAMES.filter((p) => isProviderConfigured(p));
+  const configuredProviders = CANONICAL_PROVIDER_IDS.filter((p) => isProviderConfigured(p));
   checks.push(
     configuredProviders.length > 0
       ? {

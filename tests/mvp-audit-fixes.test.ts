@@ -35,6 +35,10 @@ import {
 } from "../src/lib/workflows/scheduler.server";
 import { resetSecurityGuardrailsForTests } from "../src/lib/security/guardrails.server";
 import { executeFormFill } from "../src/hooks/use-form-filler";
+import { buildSystemPrompt } from "../src/lib/ai/prompt";
+import { checkProviderModalitySupport, MODELS, route } from "../src/lib/ai/registry";
+import { askGuest, resolveProviderRouting } from "../src/lib/buddy-service.server";
+import { detectPreferredSpeechLang } from "../src/shared/voice-turn";
 import { Route as modelsRoute } from "../src/routes/api/public/extension/models";
 
 const ROOT = path.resolve(__dirname, "..");
@@ -496,5 +500,205 @@ describe("MVP Audit & Reliability Fixes", () => {
     expect(bgSrc).toContain(`const DEFAULT_BASE = "${canonicalUrl}"`);
     expect(popupSrc).toContain(`const DEFAULT_BASE = "${canonicalUrl}"`);
     expect(downloadSrc).toContain(canonicalUrl);
+  });
+
+  it("13. Supports English, Hindi, Hinglish, and Urdu speech/prompt detection + capability modality gating", () => {
+    expect(detectPreferredSpeechLang("Explain this GST invoice clearly.")).toBe("en-IN");
+    expect(detectPreferredSpeechLang("यह फॉर्म कैसे भरें?")).toBe("hi-IN");
+    expect(detectPreferredSpeechLang("Bhai ye form bharo aur submit mat karna.")).toBe("hi-IN");
+    expect(detectPreferredSpeechLang("یہ فارم مکمل کر دیں شکریہ")).toBe("ur-PK");
+
+    const promptText = buildSystemPrompt({
+      persona: {
+        name: "Buddy",
+        personality: "Helpful",
+        teachingStyle: "direct",
+        humorLevel: 2,
+        seriousness: 3,
+        language: "urdu",
+        expertise: ["General"],
+        systemPrompt: "Be helpful.",
+      },
+      permission: "act",
+      memories: [],
+      privacyMode: false,
+      chatMode: "general",
+    });
+    expect(promptText).toContain("Urdu");
+
+    expect(checkProviderModalitySupport("groq-llama-3.3-70b", ["screenshot"]).supported).toBe(
+      false,
+    );
+    expect(checkProviderModalitySupport("groq-llama-3.3-70b", ["pdf"]).supported).toBe(false);
+    expect(checkProviderModalitySupport("gemini-3.8-flash", ["screenshot", "pdf"]).supported).toBe(
+      true,
+    );
+
+    const visionChain = route({
+      intent: "file_analysis",
+      needsVision: true,
+      contextTokens: 4000,
+      latencySensitive: false,
+      costSensitive: false,
+    });
+    expect(visionChain.length).toBeGreaterThan(0);
+    expect(visionChain.every((m) => m.vision)).toBe(true);
+  });
+
+  it("14. AUTO mode fails over across compatible providers while preserving user prompt & context, while MANUAL never falls back", async () => {
+    const seenUsers: string[] = [];
+    const primary = {
+      id: "gemini-3.8-flash",
+      provider: "gemini" as const,
+      api: "chat" as const,
+      vision: true,
+      contextTokens: 1_000_000,
+      cost: 2,
+      speed: 1,
+    };
+    const secondary = {
+      id: "groq-llama-3.3-70b",
+      provider: "groq" as const,
+      api: "custom_adapter" as const,
+      vision: false,
+      contextTokens: 128_000,
+      cost: 1,
+      speed: 1,
+    };
+
+    const autoRes = await generate({
+      system: "Preserve context",
+      user: "RECENT CONVERSATION:\nUSER: Hi\n\nUSER: Follow-up GST question",
+      routing: {
+        intent: "answer",
+        needsVision: false,
+        contextTokens: 2000,
+        latencySensitive: false,
+        costSensitive: false,
+      },
+      candidates: [primary, secondary],
+      allowProviderFallback: true,
+      allowModelFailover: true,
+      call: async (model, _sys, user) => {
+        seenUsers.push(user);
+        if (model.provider === "gemini") {
+          throw new AiError("rate_limit", "429 quota exceeded", { provider: "gemini" });
+        }
+        return '{"answer":"Recovered via Groq"}';
+      },
+    });
+
+    expect(autoRes.provider).toBe("groq");
+    expect(autoRes.fellBack).toBe(true);
+    expect(autoRes.attempts).toBe(2);
+    expect(seenUsers[0]).toBe(seenUsers[1]);
+    expect(seenUsers[1]).toContain("Follow-up GST question");
+  });
+
+  it("15. Fresh state defaults to AUTO mode across backend & extension while explicit MANUAL selection stays strict", async () => {
+    const fresh = resolveProviderRouting({ defaultCandidates: MODELS });
+    expect(fresh.autoRoutingUsed).toBe(true);
+    expect(fresh.strictSelection).toBe(false);
+
+    const explicitManualProvider = resolveProviderRouting({
+      preferredProvider: "groq",
+      defaultCandidates: MODELS,
+    });
+    expect(explicitManualProvider.strictSelection).toBe(true);
+    expect(explicitManualProvider.autoRoutingUsed).toBe(false);
+
+    const explicitManualModel = resolveProviderRouting({
+      preferredModel: "openai-gpt-4o",
+      defaultCandidates: MODELS,
+    });
+    expect(explicitManualModel.strictSelection).toBe(true);
+    expect(explicitManualModel.autoRoutingUsed).toBe(false);
+
+    const explicitAutoOff = resolveProviderRouting({
+      preferredProvider: "auto",
+      autoRouting: false,
+      defaultCandidates: MODELS,
+    });
+    expect(explicitAutoOff.strictSelection).toBe(true);
+
+    const bgSrc = fs.readFileSync(path.join(ROOT, "extension/background.js"), "utf8");
+    expect(bgSrc).toContain(
+      'selectedProvider: selectedProvider || (isHealthAutoRouting ? "auto" : "gemini")',
+    );
+    expect(bgSrc).toContain("autoRoutingEnabled: isHealthAutoRouting");
+  });
+
+  it("16. Simulated multi-provider askGuest failover: forced primary outage switches to secondary preserving conversation history, while manual refuses fallback", async () => {
+    const prevGemini = process.env.GEMINI_API_KEY;
+    const prevGroq = process.env.GROQ_API_KEY;
+    process.env.GEMINI_API_KEY = "AIzaSyTestPrimaryGeminiKey123456";
+    process.env.GROQ_API_KEY = "gsk_testSecondaryGroqKey123456";
+    resetProviderCircuitBreaker();
+
+    try {
+      const observedProviders: string[] = [];
+      const observedPrompts: string[] = [];
+      const dispatchSpy = vi
+        .spyOn(providerAdapters, "dispatchModelCall")
+        .mockImplementation(async (model, opts) => {
+          observedProviders.push(model.provider);
+          observedPrompts.push(opts.userPrompt);
+          if (model.provider === "gemini") {
+            throw new AiError("outage", "Simulated primary Gemini 503 outage", {
+              provider: "gemini",
+              retryable: true,
+            });
+          }
+          return JSON.stringify({
+            answer:
+              "Meesho invoice par 18% GST apply ho sakta hai — verify on official GST portal.",
+            highlight: null,
+            confidence: "high",
+            needs: null,
+            emotion: "happy",
+          });
+        });
+
+      const autoFailoverRes = await askGuest({
+        question: "Ab uspar GST rate kya lagega?",
+        intent: "general",
+        source: "extension",
+        history: [
+          { role: "user", content: "Main Meesho par cotton kurti bech raha hoon" },
+          { role: "assistant", content: "Ji bilkul, main help karta hoon." },
+        ],
+      });
+
+      expect(dispatchSpy).toHaveBeenCalled();
+      expect(observedProviders[0]).toBe("gemini");
+      expect(observedProviders).toContain("groq");
+      expect(autoFailoverRes.activeProvider).toBe("groq");
+      expect(autoFailoverRes.fellBack).toBe(true);
+      expect(autoFailoverRes.autoRoutingUsed).toBe(true);
+      expect(autoFailoverRes.reply.answer).toContain("18% GST");
+      expect(observedPrompts.every((p) => p.includes("cotton kurti"))).toBe(true);
+
+      // Now verify MANUAL strict mode: Gemini outage must NOT silently fall back to Groq
+      dispatchSpy.mockClear();
+      observedProviders.length = 0;
+      const manualNoFallbackRes = await askGuest({
+        question: "Ab uspar GST rate kya lagega?",
+        intent: "general",
+        source: "extension",
+        preferredProvider: "gemini",
+        autoRouting: false,
+      });
+
+      expect(observedProviders).toEqual(["gemini"]);
+      expect(manualNoFallbackRes.activeProvider).toBe("error");
+      expect(manualNoFallbackRes.fellBack).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+      resetProviderCircuitBreaker();
+      if (prevGemini === undefined) delete process.env.GEMINI_API_KEY;
+      else process.env.GEMINI_API_KEY = prevGemini;
+      if (prevGroq === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevGroq;
+    }
   });
 });

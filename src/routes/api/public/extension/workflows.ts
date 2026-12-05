@@ -155,8 +155,9 @@ export const Route = createFileRoute("/api/public/extension/workflows")({
         } catch {
           return extensionJsonResponse(
             request,
-            { ok: false, message: "Invalid workflow request payload." },
+            { ok: false, message: "Invalid workflow request payload.", ...guestPayload },
             400,
+            guestHeaders,
           );
         }
 

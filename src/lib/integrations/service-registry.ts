@@ -284,7 +284,7 @@ export const KNOWN_SERVICE_CONNECTORS: Record<string, ServiceConnector> = {
       "Inspect repositories, commits, and files, and open isolated fix PRs with explicit approval.",
     authType: "token",
     requiredScopes: ["repo", "read:user"],
-    envTokenKeys: ["GITHUB_TOKEN"],
+    envTokenKeys: ["GITHUB_TOKEN", "GITHUB_BOT_TOKEN"],
     capabilities: [
       {
         id: "inspect_repo",
@@ -299,9 +299,9 @@ export const KNOWN_SERVICE_CONNECTORS: Record<string, ServiceConnector> = {
         consequential: true,
       },
     ],
-    isConfigured: () => hasServerEnvToken(["GITHUB_TOKEN"]),
+    isConfigured: () => hasServerEnvToken(["GITHUB_TOKEN", "GITHUB_BOT_TOKEN"]),
     getStatus: () => {
-      const ok = hasServerEnvToken(["GITHUB_BOT_TOKEN", "GITHUB_TOKEN"]);
+      const ok = hasServerEnvToken(["GITHUB_TOKEN", "GITHUB_BOT_TOKEN"]);
       return ok
         ? {
             operational: true,

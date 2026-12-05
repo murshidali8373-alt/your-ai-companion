@@ -139,9 +139,10 @@ export function stripSpokenFiller(reply: string): string {
     .trim();
 }
 
-/** Detects Hindi/Hinglish vs Indian English for more natural TTS voice & pronunciation. */
-export function detectPreferredSpeechLang(text: string): "hi-IN" | "en-IN" {
+/** Detects Hindi/Hinglish, Urdu, or Indian English for more natural TTS voice & pronunciation. */
+export function detectPreferredSpeechLang(text: string): "hi-IN" | "en-IN" | "ur-PK" {
   const s = String(text || "");
+  if (/[\u0600-\u06FF]/.test(s)) return "ur-PK";
   if (/[\u0900-\u097F]/.test(s)) return "hi-IN";
   const hinglishHits = s.match(
     /\b(?:karo|karein|kardo|karna|batao|dikhao|dhoondho|dhundo|kaha|kahan|kidhar|naam|pata|bhai|yaar|hain|hai|hoon|mein|main|aapka|aap|kya|kaise|kripya|namaste|neeche|upar|bharo|bharein|chahiye|nahi|tha|raha|rahi|maine|iske|baad|pehle|phir)\b/gi,

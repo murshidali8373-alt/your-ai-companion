@@ -63,7 +63,8 @@ export async function runQuickTalk(data: QuickTalkInput) {
   const autoRouting =
     data.autoRouting !== undefined
       ? Boolean(data.autoRouting)
-      : data.preferredProvider?.trim().toLowerCase() === "auto";
+      : data.preferredProvider?.trim().toLowerCase() === "auto" ||
+        (!explicitProvider && !explicitModel);
 
   if (explicitProvider && !(explicitProvider in PROVIDERS)) {
     return {

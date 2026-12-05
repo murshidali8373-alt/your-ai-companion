@@ -246,7 +246,12 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
         try {
           rawBody = (await request.json()) as Record<string, unknown>;
         } catch {
-          return extensionJsonResponse(request, { ok: false, message: "Invalid JSON body." }, 400);
+          return extensionJsonResponse(
+            request,
+            { ok: false, message: "Invalid JSON body.", ...guestPayload },
+            400,
+            guestHeaders,
+          );
         }
 
         const action = String(rawBody["action"] ?? "upload");
@@ -264,8 +269,13 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
               span.finish("blocked", `Path traversal rejected in upload filename: ${safeName}`);
               return extensionJsonResponse(
                 request,
-                { ok: false, message: "Invalid filename: path separators are not allowed." },
+                {
+                  ok: false,
+                  message: "Invalid filename: path separators are not allowed.",
+                  ...guestPayload,
+                },
                 400,
+                guestHeaders,
               );
             }
             const buffer = parsedReq.base64Data
@@ -336,7 +346,12 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
             const compArt = getWorkspaceArtifact(req.compareArtifactId, ownerId);
             if (!baseArt || !compArt) {
               span.finish("blocked", "One or both artifacts not found for comparison");
-              return extensionJsonResponse(request, { ok: false, message: "One or both artifacts not found." }, 404);
+              return extensionJsonResponse(
+                request,
+                { ok: false, message: "One or both artifacts not found.", ...guestPayload },
+                404,
+                guestHeaders,
+              );
             }
             if (baseArt.extension === "xlsx" && compArt.extension === "xlsx") {
               const res = await compareXlsxBuffers({
@@ -348,7 +363,12 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
                 compareFields: req.compareFields,
               });
               span.finish("ok", `Compared XLSX ${baseArt.filename} vs ${compArt.filename}`);
-              return extensionJsonResponse(request, { ok: true, ...res });
+              return extensionJsonResponse(
+                request,
+                { ok: true, ...res, ...guestPayload },
+                200,
+                guestHeaders,
+              );
             }
             const parsedBase = await parseWorkspaceBuffer(baseArt.filename, baseArt.buffer);
             const parsedComp = await parseWorkspaceBuffer(compArt.filename, compArt.buffer);
@@ -372,7 +392,12 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
               compareFileName: compArt.filename,
             });
             span.finish("ok", `Compared ${baseArt.filename} vs ${compArt.filename}`);
-            return extensionJsonResponse(request, { ok: true, comparison });
+            return extensionJsonResponse(
+              request,
+              { ok: true, comparison, ...guestPayload },
+              200,
+              guestHeaders,
+            );
           }
 
           if (action === "generate") {
@@ -381,8 +406,13 @@ export const Route = createFileRoute("/api/public/extension/workspace")({
               span.finish("blocked", "Path traversal rejected in generate filename");
               return extensionJsonResponse(
                 request,
-                { ok: false, message: "Invalid filename: path separators are not allowed." },
+                {
+                  ok: false,
+                  message: "Invalid filename: path separators are not allowed.",
+                  ...guestPayload,
+                },
                 400,
+                guestHeaders,
               );
             }
             const safeRequestedName = sanitizeContentDispositionFilename(req.filename);

@@ -783,7 +783,9 @@
         padding: 4px 8px;
         cursor: pointer;
         text-align: left;
-        transition: background 0.15s ease, border-color 0.15s ease;
+        transition:
+          background 0.15s ease,
+          border-color 0.15s ease;
       }
       .msg-candidate-btn:hover:not(:disabled) {
         background: rgba(99, 102, 241, 0.24);
@@ -1859,7 +1861,13 @@
         >
           <span
             id="pageContextBannerText"
-            style="flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"
+            style="
+              flex: 1;
+              min-width: 0;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            "
           >
             🧭 Main yeh page general webpage jaisa samajh raha hoon
           </span>
@@ -1935,7 +1943,15 @@
 
         <!-- UNIVERSAL DRAFT APPROVAL CARD (TASK 2) -->
         <div id="universalDraftCard" class="confirm-card" style="margin-bottom: 6px" hidden>
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 4px">
+          <div
+            style="
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 6px;
+              margin-bottom: 4px;
+            "
+          >
             <h4 style="font-size: 11px; color: var(--accent-cyan); margin: 0">
               📝 Draft Ready for Approval
             </h4>
@@ -1968,7 +1984,10 @@
               color: var(--text);
             "
           ></pre>
-          <p id="universalDraftQuestion" style="font-size: 11px; color: var(--warning); margin: 0 0 6px">
+          <p
+            id="universalDraftQuestion"
+            style="font-size: 11px; color: var(--warning); margin: 0 0 6px"
+          >
             Isko bhej doon / bhar doon?
           </p>
           <div style="display: flex; gap: 6px; flex-wrap: wrap">
@@ -2725,7 +2744,7 @@
           <div class="section-card-title">
             <span style="color: var(--accent-cyan)">🧠 Intelligent Model Routing</span>
             <span id="routingModeTag" style="font-size: 9px; color: var(--accent); font-weight: 700"
-              >STRICT MODE</span
+              >AUTO ACTIVE</span
             >
           </div>
           <p style="font-size: 10px; color: var(--text-muted); line-height: 1.4">
@@ -2760,7 +2779,8 @@
             aria-label="AI Provider Selection"
             style="padding: 6px; width: 100%"
           >
-            <option value="gemini" selected>Google Gemini (Default)</option>
+            <option value="auto" selected>Auto (Smart Provider Routing)</option>
+            <option value="gemini">Google Gemini</option>
             <option value="anthropic">Anthropic Claude</option>
             <option value="groq">GroqCloud</option>
             <option value="openrouter">OpenRouter</option>
@@ -2769,7 +2789,6 @@
             <option value="huggingface">Hugging Face Inference</option>
             <option value="cloudflare">Cloudflare Workers AI</option>
             <option value="github">GitHub Models</option>
-            <option value="auto" disabled>Auto (Requires Auto-Routing toggle)</option>
           </select>
           <label
             for="autoRoutingToggle"
@@ -2783,8 +2802,10 @@
               cursor: pointer;
             "
           >
-            <input type="checkbox" id="autoRoutingToggle" />
-            <span>Enable Auto-Routing (allow automatic provider fallback)</span>
+            <input type="checkbox" id="autoRoutingToggle" checked />
+            <span
+              >Enable Auto-Routing (automatically picks best connected provider &amp; backup)</span
+            >
           </label>
           <div
             id="providerSelectionNotice"
@@ -2799,7 +2820,8 @@
               border: 1px solid var(--border);
             "
           >
-            Google Gemini is strictly selected by default. Auto-routing is OFF.
+            Auto-Routing is ON by default — picks the best connected AI provider automatically.
+            Choose a specific provider to switch to strict Manual mode.
           </div>
 
           <div
@@ -2927,20 +2949,31 @@
             aria-label="AI Model Selection"
             style="padding: 6px"
           >
-            <option value="gemini-3.8-flash" selected>Google Gemini 3.8 Flash (Multimodal &amp; Fast)</option>
+            <option value="auto" selected>Auto (Intelligent Routing)</option>
+            <option value="gemini-3.8-flash">
+              Google Gemini 3.8 Flash (Multimodal &amp; Fast)
+            </option>
             <option value="gemini-4-hydrogen">Google Gemini 4 Hydrogen (Multimodal Primary)</option>
             <option value="gemini-3.1-flash-lite">Google Gemini 3.1 Flash Lite (Fast Free)</option>
             <option value="groq-gpt-oss-120b">GPT OSS 120B (GroqCloud Free)</option>
             <option value="groq-gpt-oss-20b">GPT OSS 20B (GroqCloud Fast Free)</option>
             <option value="groq-llama-3.3-70b">Llama 3.3 70B (GroqCloud Fast)</option>
-            <option value="openrouter-free-nemotron-lightning">Nemotron 3.5 Lightning (Free OpenRouter)</option>
-            <option value="openrouter-free-nemotron-super-vl">Nemotron 3.5 Super VL (Free Vision OpenRouter)</option>
+            <option value="openrouter-free-nemotron-lightning">
+              Nemotron 3.5 Lightning (Free OpenRouter)
+            </option>
+            <option value="openrouter-free-nemotron-super-vl">
+              Nemotron 3.5 Super VL (Free Vision OpenRouter)
+            </option>
             <option value="openrouter-free-gemini-2.0-flash">
               Gemini 2.0 Flash (Free OpenRouter)
             </option>
             <option value="openai-gpt-4o">OpenAI GPT-4o (Vision &amp; Reasoning)</option>
-            <option value="anthropic-claude-3-7-sonnet">Anthropic Claude 3.7 Sonnet (Reasoning)</option>
-            <option value="anthropic-claude-3-5-sonnet">Anthropic Claude 3.5 Sonnet (Coding &amp; Reasoning)</option>
+            <option value="anthropic-claude-3-7-sonnet">
+              Anthropic Claude 3.7 Sonnet (Reasoning)
+            </option>
+            <option value="anthropic-claude-3-5-sonnet">
+              Anthropic Claude 3.5 Sonnet (Coding &amp; Reasoning)
+            </option>
             <option value="anthropic-claude-3-5-haiku">Anthropic Claude 3.5 Haiku (Fast)</option>
             <option value="openrouter-claude-3.5-sonnet">Claude 3.5 Sonnet via OpenRouter</option>
             <option value="ollama-llama-3.2-3b">Ollama Local (100% Offline)</option>
@@ -3710,8 +3743,15 @@
         <h4 id="bulkApprovalTitle" style="font-size: 11px; color: var(--warning)">
           📦 Bulk Action Approval
         </h4>
-        <p id="bulkApprovalSummary" style="font-size: 11px; color: var(--text-muted); white-space: pre-line"></p>
-        <p id="bulkProgressText" style="font-size: 11px; color: var(--text); margin-top: 4px" hidden></p>
+        <p
+          id="bulkApprovalSummary"
+          style="font-size: 11px; color: var(--text-muted); white-space: pre-line"
+        ></p>
+        <p
+          id="bulkProgressText"
+          style="font-size: 11px; color: var(--text); margin-top: 4px"
+          hidden
+        ></p>
         <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px">
           <button
             type="button"
@@ -3728,13 +3768,30 @@
           >
             Approve Batch
           </button>
-          <button type="button" id="bulkPauseBtn" class="ghost" style="padding: 4px 10px; font-size: 11px" hidden>
+          <button
+            type="button"
+            id="bulkPauseBtn"
+            class="ghost"
+            style="padding: 4px 10px; font-size: 11px"
+            hidden
+          >
             Pause
           </button>
-          <button type="button" id="bulkStopBtn" class="ghost" style="padding: 4px 10px; font-size: 11px" hidden>
+          <button
+            type="button"
+            id="bulkStopBtn"
+            class="ghost"
+            style="padding: 4px 10px; font-size: 11px"
+            hidden
+          >
             Stop
           </button>
-          <button type="button" id="bulkCancelBtn" class="ghost" style="padding: 4px 10px; font-size: 11px">
+          <button
+            type="button"
+            id="bulkCancelBtn"
+            class="ghost"
+            style="padding: 4px 10px; font-size: 11px"
+          >
             Cancel
           </button>
         </div>
@@ -3745,8 +3802,14 @@
         <h4 id="labelCropTitle" style="font-size: 11px; color: var(--accent-cyan)">
           ✂️ Oversized Shipping Label Detected — Crop karun?
         </h4>
-        <p id="labelCropInfo" style="font-size: 11px; color: var(--text-muted); margin-top: 2px"></p>
-        <p id="labelCropPiiWarning" style="font-size: 10px; color: var(--warning); margin-top: 4px"></p>
+        <p
+          id="labelCropInfo"
+          style="font-size: 11px; color: var(--text-muted); margin-top: 2px"
+        ></p>
+        <p
+          id="labelCropPiiWarning"
+          style="font-size: 10px; color: var(--warning); margin-top: 4px"
+        ></p>
         <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px">
           <select id="labelCropPreset" style="font-size: 11px; padding: 3px 6px">
             <option value="content_auto">Auto Content Fit</option>
@@ -3768,7 +3831,12 @@
           >
             Crop Locally
           </button>
-          <button type="button" id="labelCropDismissBtn" class="ghost" style="padding: 4px 10px; font-size: 11px">
+          <button
+            type="button"
+            id="labelCropDismissBtn"
+            class="ghost"
+            style="padding: 4px 10px; font-size: 11px"
+          >
             Dismiss
           </button>
         </div>
@@ -3776,15 +3844,30 @@
           <img
             id="labelCropPreviewImg"
             alt="Cropped Label Preview"
-            style="max-width: 100%; max-height: 180px; border: 1px solid var(--border); border-radius: 4px; display: block"
+            style="
+              max-width: 100%;
+              max-height: 180px;
+              border: 1px solid var(--border);
+              border-radius: 4px;
+              display: block;
+            "
             hidden
           />
-          <p id="labelCropResultNote" style="font-size: 11px; color: var(--text); margin-top: 4px"></p>
+          <p
+            id="labelCropResultNote"
+            style="font-size: 11px; color: var(--text); margin-top: 4px"
+          ></p>
           <a
             id="labelCropDownloadLink"
             href="#"
             download="shipping_label_cropped"
-            style="font-size: 11px; color: var(--accent-cyan); font-weight: 600; display: inline-block; margin-top: 4px"
+            style="
+              font-size: 11px;
+              color: var(--accent-cyan);
+              font-weight: 600;
+              display: inline-block;
+              margin-top: 4px;
+            "
             hidden
           >
             ⬇️ Download Cropped Copy (Original Kept)

@@ -244,7 +244,7 @@ async function buildModelsResponse(request?: Request) {
     requestId: correlationId,
     defaultProvider: "gemini",
     defaultModel: "gemini-3.8-flash",
-    autoRoutingDefault: false,
+    autoRoutingDefault: true,
     providers: providerStatuses,
     models: featuredModels,
     discovery,

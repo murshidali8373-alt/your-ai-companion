@@ -13,8 +13,10 @@ import { PERMISSION_LEVELS } from "@/shared/permissions";
 import { containsSensitive } from "@/shared/sensitive";
 
 function publicClient() {
-  const url = process.env["SUPABASE_URL"];
-  const key = process.env["SUPABASE_PUBLISHABLE_KEY"];
+  const url = process.env["SUPABASE_URL"]?.trim();
+  const key =
+    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+    process.env["SUPABASE_ANON_KEY"]?.trim();
   if (!url || !key) throw new Error("Backend is not configured");
   return createClient<Database>(url, key, {
     auth: { storage: undefined, persistSession: false, autoRefreshToken: false },
@@ -34,8 +36,10 @@ function publicClient() {
 export const listBuddies = createServerFn({ method: "GET" }).handler(async () => {
   const { BUDDY_PRESETS } = await import("./ai/buddy-personas");
   try {
-    const url = process.env["SUPABASE_URL"];
-    const key = process.env["SUPABASE_PUBLISHABLE_KEY"];
+    const url = process.env["SUPABASE_URL"]?.trim();
+    const key =
+      process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
+      process.env["SUPABASE_ANON_KEY"]?.trim();
     if (url && key) {
       const { data, error } = await publicClient()
         .from("buddies")
@@ -121,7 +125,7 @@ export const updateProfile = createServerFn({ method: "POST" })
     z
       .object({
         display_name: z.string().max(80).optional(),
-        language: z.enum(["english", "hindi", "hinglish"]).optional(),
+        language: z.enum(["english", "hindi", "hinglish", "urdu"]).optional(),
         voice: z.string().max(40).optional(),
         graphics_mode: z.enum(["low", "balanced", "high"]).optional(),
       })
@@ -180,7 +184,7 @@ export const createCustomBuddy = createServerFn({ method: "POST" })
         teaching_style: z.string().max(40).default("practical"),
         humor_level: z.number().int().min(1).max(5).default(3),
         seriousness: z.number().int().min(1).max(5).default(3),
-        language: z.enum(["english", "hindi", "hinglish"]).default("hinglish"),
+        language: z.enum(["english", "hindi", "hinglish", "urdu"]).default("hinglish"),
         voice: z.string().max(40).default("default"),
         accent_color: z.string().max(20).default("primary"),
         allowed_tools: z.array(z.string().max(40)).max(30).default([]),
@@ -400,9 +404,29 @@ export const askBuddy = createServerFn({ method: "POST" })
       .object({
         question: z.string().min(1).max(2000),
         preferredModel: z.string().max(100).optional(),
+        preferredProvider: z.string().max(40).optional(),
+        autoRouting: z.boolean().optional(),
+        buddySlug: z.string().max(80).optional(),
+        customBuddyId: z.string().max(80).optional(),
+        history: z
+          .array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().max(2000) }))
+          .max(10)
+          .optional(),
         snapshot: z.any().optional(),
         intent: z
-          .enum(["explain_page", "locate_element", "answer", "plan", "summarize", "classify"])
+          .enum([
+            "explain_page",
+            "locate_element",
+            "answer",
+            "plan",
+            "summarize",
+            "classify",
+            "deep_research",
+            "browser_action",
+            "interpret_command",
+            "file_analysis",
+            "general",
+          ])
           .default("answer"),
         userApiKey: z.string().max(200).optional(),
         customBaseUrl: z.string().max(300).optional(),
@@ -416,7 +440,12 @@ export const askBuddy = createServerFn({ method: "POST" })
       intent: data.intent,
       snapshot: (data.snapshot as never) ?? null,
       source: "web",
+      history: data.history,
       preferredModel: data.preferredModel,
+      preferredProvider: data.preferredProvider,
+      autoRouting: data.autoRouting,
+      buddySlug: data.buddySlug,
+      customBuddyId: data.customBuddyId,
       userApiKey: data.userApiKey,
       customBaseUrl: data.customBaseUrl,
     });
@@ -441,20 +470,20 @@ export const askBuddy = createServerFn({ method: "POST" })
 export const diagnose = createServerFn({ method: "GET" })
   .middleware([requireSupabaseAuth])
   .handler(async ({ context }) => {
-    const { ensureServerEnvLoaded, getProviderKey } = await import("./ai/provider-keys.server");
+    const { CANONICAL_PROVIDER_IDS, PROVIDERS } = await import("./ai/model-hub");
+    const { ensureServerEnvLoaded, isProviderConfigured, isRealKey } =
+      await import("./ai/provider-keys.server");
     ensureServerEnvLoaded();
     const checks: Array<{ name: string; ok: boolean; detail: string }> = [];
-    const configured: string[] = [];
-    if (getProviderKey("gemini")) configured.push("Gemini");
-    if (getProviderKey("groq")) configured.push("Groq");
-    if (getProviderKey("openrouter")) configured.push("OpenRouter");
-    if (getProviderKey("openai")) configured.push("OpenAI");
-    if (getProviderKey("lovable-gateway")) configured.push("Lovable Gateway");
+    const configured = CANONICAL_PROVIDER_IDS.filter((id) => isProviderConfigured(id)).map(
+      (id) => PROVIDERS[id].name,
+    );
 
-    const hasPlaceholder =
-      process.env["GEMINI_API_KEY"]?.startsWith("MY_") ||
-      process.env["GOOGLE_API_KEY"]?.startsWith("MY_") ||
-      process.env["LOVABLE_API_KEY"]?.startsWith("MY_");
+    const hasPlaceholder = [
+      process.env["GEMINI_API_KEY"],
+      process.env["GOOGLE_API_KEY"],
+      process.env["LOVABLE_API_KEY"],
+    ].some((raw) => Boolean(raw?.trim()) && !isRealKey(raw));
 
     checks.push({
       name: "AI provider",

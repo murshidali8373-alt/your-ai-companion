@@ -144,17 +144,21 @@ export const Route = createFileRoute("/api/public/extension/extract-document")({
           );
         }
 
-        const autoRoutingEnabled = parsed.autoRouting === true || parsed.preferredProvider === "auto";
+        const explicitProviderInput =
+          parsed.preferredProvider && parsed.preferredProvider.trim().toLowerCase() !== "auto"
+            ? parsed.preferredProvider.trim().toLowerCase()
+            : undefined;
         const explicitModel =
-          parsed.preferredModel && parsed.preferredModel !== "auto"
+          parsed.preferredModel && parsed.preferredModel.trim().toLowerCase() !== "auto"
             ? parsed.preferredModel.trim()
             : undefined;
+        const autoRoutingEnabled =
+          parsed.autoRouting !== undefined
+            ? Boolean(parsed.autoRouting)
+            : parsed.preferredProvider?.trim().toLowerCase() === "auto" ||
+              (!explicitProviderInput && !explicitModel);
         const inferredModelProvider = explicitModel ? findModel(explicitModel)?.provider : undefined;
-        const selectedProvider = (
-          parsed.preferredProvider && parsed.preferredProvider !== "auto"
-            ? parsed.preferredProvider.trim().toLowerCase()
-            : inferredModelProvider || "gemini"
-        ) as ProviderId;
+        const selectedProvider = (explicitProviderInput || inferredModelProvider || "gemini") as ProviderId;
 
         const isBinaryDoc =
           Boolean(parsed.base64Data) &&
@@ -259,9 +263,21 @@ export const Route = createFileRoute("/api/public/extension/extract-document")({
           let activeProvider: ProviderId = selectedProvider;
           let activeUserKey: string | undefined = keyMatchesSelected ? trimmedKey : undefined;
           if (autoRoutingEnabled && (!modalitySupport.supported || !hasProviderCred)) {
-            if (getGeminiKey() || (trimmedKey && inferredKeyProv === "gemini")) {
-              activeProvider = "gemini";
-              activeUserKey = trimmedKey && inferredKeyProv === "gemini" ? trimmedKey : undefined;
+            const candidateProviders: ProviderId[] = isPdf
+              ? ["gemini"]
+              : ["gemini", "openai", "anthropic", "openrouter", "github"];
+            for (const cand of candidateProviders) {
+              const candModality = checkProviderModalitySupport(cand, [requiredModality]);
+              if (!candModality.supported) continue;
+              const candMatchesUserKey = Boolean(trimmedKey && inferredKeyProv === cand);
+              const candHasServerKey = Boolean(
+                cand === "gemini" ? getGeminiKey() : getProviderKey(cand),
+              );
+              if (candMatchesUserKey || candHasServerKey) {
+                activeProvider = cand;
+                activeUserKey = candMatchesUserKey ? trimmedKey : undefined;
+                break;
+              }
             }
           }
 

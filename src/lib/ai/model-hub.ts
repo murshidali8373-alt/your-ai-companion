@@ -147,11 +147,11 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
   huggingface: {
     id: "huggingface",
     name: "Hugging Face Inference",
-    description: "Serverless inference for thousands of open-source models on Hugging Face Hub.",
+    description: "Serverless inference router for thousands of open-source models on Hugging Face Hub.",
     website: "https://huggingface.co",
-    apiDocUrl: "https://huggingface.co/docs/api-inference",
+    apiDocUrl: "https://huggingface.co/docs/inference-providers",
     requiresKey: true,
-    defaultBaseUrl: "https://api-inference.huggingface.co/models",
+    defaultBaseUrl: "https://router.huggingface.co/v1",
     supportsLocal: false,
     freeTierAvailable: true,
     envKeyName: "HUGGINGFACE_API_KEY",
@@ -196,6 +196,8 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
     rateLimitNote: "Capped daily shared allowance.",
   },
 };
+
+export const CANONICAL_PROVIDER_IDS = Object.keys(PROVIDERS) as ProviderId[];
 
 /**
  * 100+ Verified AI Models Catalog

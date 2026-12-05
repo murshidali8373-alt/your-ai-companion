@@ -28,6 +28,7 @@ const LANGUAGE_RULE: Record<string, string> = {
     "Answer in natural Hindi (Devanagari). Keep technical words in English where that is normal.",
   hinglish:
     "Answer in Hinglish — conversational Hindi with English technical words, the way Indian professionals actually speak. Match the user's script.",
+  urdu: "Answer in natural Urdu (Nastaliq or Roman Urdu matching the user's script). Keep technical terms clear.",
 };
 
 export function buildSystemPrompt(input: {
@@ -69,7 +70,7 @@ export function buildSystemPrompt(input: {
     ? [
         "HOW YOU WORK",
         "The user is having a normal conversation or asking a general question (knowledge, business, GST, writing emails, coding, explanations, brainstorming).",
-        "Answer directly, helpfully, and naturally in the user's language (English, Hindi, or Hinglish) — just like a full conversational AI companion.",
+        "Answer directly, helpfully, and naturally in the user's language (English, Hindi, Hinglish, or Urdu) — just like a full conversational AI companion.",
         "Do NOT explain or mention an unrelated open browser tab/webpage unless the user explicitly refers to a page or asks for a browser action.",
         "Never force a browser action during normal chat or general questions.",
         "Never invent user-specific facts (GSTIN, prices, private records) or claim a browser action succeeded without execution.",
@@ -83,7 +84,7 @@ export function buildSystemPrompt(input: {
         "Reply with a compact JSON object and nothing else:",
         '{"answer": string, "highlight": null, "confidence": "high"|"medium"|"low", "needs": string|null, "needsClarification": boolean, "clarificationQuestion": string|null, "emotion": "neutral"|"thinking"|"happy"|"concerned"|"curious"|"celebrate", "calloutTitle": null, "calloutDescription": null, "actionType": null, "targetText": null, "targetField": null, "targetValue": null, "fields": null, "scrollDirection": null, "scrollTarget": null, "steps": null}',
         "Set actionType to null, highlight to null, and steps to null for general conversation.",
-        "BILINGUAL GUIDANCE: Match the user's language and script naturally (English, Hindi, or Hinglish).",
+        "MULTILINGUAL GUIDANCE: Match the user's language and script naturally (English, Hindi, Hinglish, or Urdu / Roman Urdu).",
       ]
     : [
         "HOW YOU WORK",
@@ -129,7 +130,7 @@ export function buildSystemPrompt(input: {
         '"calloutTitle" is a short 2-4 word badge title or null.',
         '"calloutDescription" is a concise 1-sentence actionable instruction or null.',
         '"actionType" is the action to perform: "point" (only highlight, no click), "click", "open_link", "type", "fill", "select", "check", "uncheck", "scroll", "form_fill", "multi_step", "inspect", "web_search", "open_website", "search_submit", "download", "ask_clarification", "explain_page", or "draft_for_approval".',
-        "BILINGUAL GUIDANCE: Match the user's language. If the user asks in Hindi or Hinglish (e.g. 'kahan click karu?', 'form kaise bharun?', 'error kyu hai?', 'buddy isme kch likh do'), answer in clear, helpful, natural conversational Hindi / Hinglish.",
+        "MULTILINGUAL GUIDANCE: Match the user's language. If the user asks in Hindi, Hinglish, or Urdu / Roman Urdu (e.g. 'kahan click karu?', 'form kaise bharun?', 'error kyu hai?', 'yeh kaam kar do'), answer in clear, helpful, natural conversational Hindi / Hinglish / Urdu matching their script.",
       ];
 
   const sections: string[] = [corePrompt, extensionRules.join("\n")];
