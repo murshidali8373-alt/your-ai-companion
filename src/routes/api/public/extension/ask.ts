@@ -225,7 +225,27 @@ export const Route = createFileRoute("/api/public/extension/ask")({
           return extensionJsonResponse(request, replayPayload);
         }
 
+        const onAbortRelease = () => {
+          releaseIdempotencyLock(idem.lockKey);
+        };
+        if (request.signal && typeof request.signal.addEventListener === "function") {
+          request.signal.addEventListener("abort", onAbortRelease, { once: true });
+        }
+
         try {
+          if (request.signal?.aborted) {
+            releaseIdempotencyLock(idem.lockKey);
+            span.finish("blocked", "Client aborted request before execution");
+            return extensionJsonResponse(
+              request,
+              {
+                error: "request_aborted",
+                message: "Request was cancelled.",
+                correlationId: span.correlationId,
+              },
+              499,
+            );
+          }
           if (auth) {
             const result = await ask(auth.db, auth.userId, {
               question: parsed.question,
@@ -249,7 +269,11 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               hasPendingApproval: parsed.hasPendingApproval ?? false,
             });
             const payload = { ...result, correlationId: span.correlationId };
-            completeIdempotencyLock(idem.lockKey, payload);
+            if (request.signal?.aborted) {
+              releaseIdempotencyLock(idem.lockKey);
+            } else {
+              completeIdempotencyLock(idem.lockKey, payload);
+            }
             span.finish("ok", `Completed ask for user (${result.activeProvider ?? "unknown"})`);
             return extensionJsonResponse(request, payload);
           } else {

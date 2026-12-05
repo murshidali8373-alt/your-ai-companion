@@ -314,7 +314,7 @@ describe("Gemini config loop & HTTP 403 root-cause fixes", () => {
       initialStorage: {
         session: {
           isGuest: true,
-          apiBase: "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
+          apiBase: "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
         },
       },
       tabs: [

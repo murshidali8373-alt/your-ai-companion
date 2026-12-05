@@ -24,6 +24,7 @@ async function buildModelsResponse(request?: Request) {
     customBaseUrl?: string;
     selectedModel?: string;
     selectedProvider?: string;
+    configuredProvidersHint?: string[];
   } = {};
 
   if (request && request.method === "POST") {
@@ -42,6 +43,11 @@ async function buildModelsResponse(request?: Request) {
             typeof json["selectedProvider"] === "string"
               ? json["selectedProvider"].trim()
               : undefined,
+          configuredProvidersHint: Array.isArray(json["configuredProvidersHint"])
+            ? json["configuredProvidersHint"]
+                .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+                .map((x) => x.trim().toLowerCase())
+            : undefined,
         };
       }
     } catch {
@@ -71,6 +77,7 @@ async function buildModelsResponse(request?: Request) {
     bodyData.selectedModel || url?.searchParams.get("selectedModel")?.trim() || undefined;
   const selectedProvider =
     bodyData.selectedProvider || url?.searchParams.get("selectedProvider")?.trim() || undefined;
+  const hintedVaultProviders = new Set<string>(bodyData.configuredProvidersHint ?? []);
 
   let discovery: Record<string, ProviderModelDiscoveryResult> = {};
   try {
@@ -105,7 +112,9 @@ async function buildModelsResponse(request?: Request) {
     .filter((p) => p.id !== "lovable-gateway")
     .sort((a, b) => (a.id === "gemini" ? -1 : b.id === "gemini" ? 1 : 0))
     .map((p) => {
-      const configured = isProviderConfigured(p.id, userApiKey ? userKeyProvider : undefined);
+      const configured =
+        isProviderConfigured(p.id, userApiKey ? userKeyProvider : undefined, customBaseUrl) ||
+        hintedVaultProviders.has(p.id);
       const disc = discovery[p.id];
       const status = configured
         ? "connected"

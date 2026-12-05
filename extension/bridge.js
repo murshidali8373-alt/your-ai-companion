@@ -115,6 +115,14 @@ if (!window.__AI_BUDDY_BRIDGE_BOUND__) {
   // Proxy fetch handler for background worker when running under Cloud Run / auth bridge environments
   if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+      if (
+        sender?.id &&
+        typeof chrome.runtime?.id === "string" &&
+        sender.id !== chrome.runtime.id
+      ) {
+        bridgeLog("warn", "runtime_msg:rejected_sender");
+        return false;
+      }
       if (!msg || typeof msg !== "object" || typeof msg.type !== "string") {
         bridgeLog("warn", "runtime_msg:invalid_payload");
         return false;
@@ -145,9 +153,55 @@ if (!window.__AI_BUDDY_BRIDGE_BOUND__) {
           }
         };
 
-        fetch(url, {
-          method,
-          headers,
+        let parsedTarget = null;
+        try {
+          parsedTarget = new URL(String(url));
+        } catch {
+          parsedTarget = null;
+        }
+        const safeMethod = String(method || "GET").toUpperCase();
+        const allowedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+        if (
+          !parsedTarget ||
+          (parsedTarget.protocol !== "https:" && parsedTarget.protocol !== "http:") ||
+          parsedTarget.origin !== window.location.origin ||
+          !parsedTarget.pathname.startsWith("/api/") ||
+          !allowedMethods.has(safeMethod)
+        ) {
+          bridgeLog("warn", "page_fetch:blocked_target", {
+            traceId: __traceId,
+            target: targetSummary,
+          });
+          safeRespond({
+            ok: false,
+            status: 403,
+            error: "Blocked bridge fetch target outside same-origin /api/* policy.",
+          });
+          return false;
+        }
+
+        const safeHeaders = {};
+        if (headers && typeof headers === "object") {
+          for (const [hk, hv] of Object.entries(headers)) {
+            const lower = String(hk).toLowerCase();
+            if (
+              lower === "cookie" ||
+              lower === "host" ||
+              lower === "origin" ||
+              lower === "referer" ||
+              lower.startsWith("x-forwarded-")
+            ) {
+              continue;
+            }
+            if (typeof hv === "string" || typeof hv === "number") {
+              safeHeaders[hk] = String(hv);
+            }
+          }
+        }
+
+        fetch(parsedTarget.toString(), {
+          method: safeMethod,
+          headers: safeHeaders,
           body: body ? (typeof body === "string" ? body : JSON.stringify(body)) : undefined,
           credentials: "include",
         })

@@ -197,6 +197,29 @@ export function evaluateReleaseReadiness(options?: { repoRoot?: string }): Relea
         },
   );
 
+  // 8. Extension Shared Bundle & Zip Verification
+  const sharedBundlePath = path.join(root, "extension", "shared-bundle.js");
+  const playbooksPath = path.join(root, "extension", "site-playbooks.json");
+  const zipPath = path.join(root, "public", "ai-buddy-extension.zip");
+  const hasBundle = fs.existsSync(sharedBundlePath);
+  const hasPlaybooks = fs.existsSync(playbooksPath);
+  const hasZip = fs.existsSync(zipPath);
+  checks.push(
+    hasBundle && hasPlaybooks && hasZip
+      ? {
+          id: "extensionBundle",
+          label: "Extension Shared Bundle & Zip",
+          status: "pass",
+          detail: "shared-bundle.js, site-playbooks.json, and ai-buddy-extension.zip present.",
+        }
+      : {
+          id: "extensionBundle",
+          label: "Extension Shared Bundle & Zip",
+          status: "warning",
+          detail: `Run \`npm run package:extension\` to refresh missing packaging artifacts (bundle=${hasBundle}, playbooks=${hasPlaybooks}, zip=${hasZip}).`,
+        },
+  );
+
   const blockers = checks.filter((c) => c.status === "blocker");
   const warnings = checks.filter((c) => c.status === "warning");
 

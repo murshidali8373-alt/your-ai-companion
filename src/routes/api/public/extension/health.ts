@@ -92,6 +92,25 @@ export const Route = createFileRoute("/api/public/extension/health")({
         const backendReachable = Boolean(checks["backend"]?.ok);
         const aiConfigured = hasAnyProvider;
         const authValid = Boolean(auth);
+        const url = request?.url ? new URL(request.url, "http://localhost") : null;
+        const runLivePing = url?.searchParams.get("live") === "1";
+        let aiLiveReachable: boolean | null = null;
+        let aiLiveDetail = "skipped (pass ?live=1 to probe)";
+        if (runLivePing && hasAnyProvider) {
+          try {
+            const { verifyProviderConnection } = await import("@/lib/ai/provider-adapters.server");
+            const probeTarget = hasGemini ? "gemini" : configuredProviders[0]!;
+            const pingRes = await verifyProviderConnection(probeTarget);
+            aiLiveReachable = pingRes.ok;
+            aiLiveDetail = `${probeTarget}: ${pingRes.message} (${pingRes.latencyMs}ms)`;
+            checks["ai_live"] = { ok: pingRes.ok, detail: aiLiveDetail };
+          } catch (err) {
+            aiLiveReachable = false;
+            aiLiveDetail = err instanceof Error ? err.message : "Live provider ping failed";
+            checks["ai_live"] = { ok: false, detail: aiLiveDetail };
+          }
+        }
+
         const ok = Object.values(checks).every((c) => c.ok);
         const readiness = evaluateReleaseReadiness();
         return extensionJsonResponse(
@@ -102,7 +121,14 @@ export const Route = createFileRoute("/api/public/extension/health")({
             requestId: correlationId,
             backendReachable,
             aiConfigured,
+            aiLiveReachable,
             authValid,
+            planes: {
+              backend: checks["backend"],
+              auth: checks["session"],
+              aiConfig: checks["ai"],
+              aiLive: { ok: aiLiveReachable, detail: aiLiveDetail },
+            },
             checks,
             providers: {
               geminiConfigured: hasGemini,

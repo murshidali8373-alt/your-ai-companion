@@ -1527,3 +1527,247 @@ export async function discoverAllConfiguredProviderModels(opts?: {
   }
   return map;
 }
+
+export interface MediaProviderCallOptions {
+  provider: ProviderId;
+  modelId?: string;
+  systemPrompt?: string;
+  userPrompt: string;
+  mediaBase64: string;
+  mimeType: string;
+  userApiKey?: string;
+  customBaseUrl?: string;
+  signal?: AbortSignal;
+  allowModelFailover?: boolean;
+  responseMimeType?: string;
+  responseSchema?: unknown;
+}
+
+export async function callProviderWithMedia(
+  opts: MediaProviderCallOptions,
+): Promise<{ text: string; model: string; provider: ProviderId }> {
+  const provider = opts.provider;
+  const cleanMime = opts.mimeType === "image/jpg" ? "image/jpeg" : opts.mimeType;
+  const cleanBase64 = opts.mediaBase64.replace(/^data:[^;]+;base64,/, "");
+  const isPdf = /^application\/pdf$/i.test(cleanMime);
+  const explicitModel = opts.modelId && opts.modelId !== "auto" ? opts.modelId.trim() : undefined;
+
+  if (provider === "gemini") {
+    const apiKey = isRealKey(opts.userApiKey) ? opts.userApiKey.trim() : getGeminiKey();
+    if (!apiKey) {
+      throw new AiError(
+        "auth",
+        "Google Gemini API key is not configured for vision/document inspection.",
+        {
+          provider: "gemini",
+          resolution: "Add GEMINI_API_KEY on the server or in Settings → AI Model Hub.",
+        },
+      );
+    }
+    const { GoogleGenAI } = await import("@google/genai");
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { "User-Agent": "aistudio-build" } },
+    });
+    const candidates = explicitModel
+      ? [explicitModel]
+      : opts.allowModelFailover === true
+        ? ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.1-flash-lite"]
+        : ["gemini-3.8-flash"];
+
+    let lastErr: unknown = null;
+    for (const model of candidates) {
+      try {
+        if (opts.signal?.aborted) {
+          throw new AiError("timeout", "Request was canceled by user.", { provider: "gemini" });
+        }
+        const config: Record<string, unknown> = {};
+        if (opts.systemPrompt) config["systemInstruction"] = opts.systemPrompt;
+        if (opts.responseMimeType) config["responseMimeType"] = opts.responseMimeType;
+        if (opts.responseSchema) config["responseSchema"] = opts.responseSchema;
+
+        const res = await ai.models.generateContent({
+          model,
+          contents: {
+            parts: [
+              { inlineData: { mimeType: cleanMime, data: cleanBase64 } },
+              { text: opts.userPrompt },
+            ],
+          },
+          config,
+        });
+        const text = (res.text ?? "").trim();
+        if (text) return { text, model, provider: "gemini" };
+      } catch (err) {
+        lastErr = err;
+        const normalized = normalizeProviderError(err, "gemini");
+        if (
+          normalized.kind === "auth" ||
+          normalized.kind === "credits" ||
+          normalized.kind === "blocked"
+        ) {
+          throw normalized;
+        }
+      }
+    }
+    if (lastErr) throw normalizeProviderError(lastErr, "gemini");
+    throw new AiError("invalid_response", "Google Gemini returned an empty vision response.", {
+      provider: "gemini",
+    });
+  }
+
+  if (isPdf) {
+    throw new AiError(
+      "bad_request",
+      `Provider "${provider}" does not support direct binary PDF payloads. Select Google Gemini or upload a PNG/JPEG screenshot.`,
+      { provider },
+    );
+  }
+
+  if (provider === "openai" || provider === "openrouter" || provider === "github") {
+    const apiKey = resolveCredential(opts.userApiKey, provider);
+    if (!apiKey) {
+      throw new AiError(
+        "auth",
+        `${PROVIDERS[provider]?.name || provider} API key is not configured.`,
+        {
+          provider,
+          resolution: `Add your ${PROVIDERS[provider]?.name || provider} API key in Settings → AI Model Hub.`,
+        },
+      );
+    }
+    const defaultModel = provider === "openrouter" ? "anthropic/claude-3.5-sonnet" : "gpt-4o-mini";
+    const resolvedModel = explicitModel || defaultModel;
+    const defaultUrl =
+      PROVIDERS[provider]?.defaultBaseUrl ||
+      (provider === "openai"
+        ? "https://api.openai.com/v1"
+        : provider === "openrouter"
+          ? "https://openrouter.ai/api/v1"
+          : "https://models.inference.ai.azure.com");
+    const baseUrl = resolveSafeBaseUrl(opts.customBaseUrl, defaultUrl, provider);
+    const dataUrl = `data:${cleanMime};base64,${cleanBase64}`;
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${apiKey}`,
+    };
+    if (provider === "openrouter") {
+      headers["HTTP-Referer"] = "https://ai-buddy.app";
+      headers["X-Title"] = "AI Buddy Assistant";
+    }
+    const messages: Array<{ role: string; content: unknown }> = [];
+    if (opts.systemPrompt) {
+      messages.push({ role: "system", content: opts.systemPrompt });
+    }
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: opts.userPrompt },
+        { type: "image_url", image_url: { url: dataUrl } },
+      ],
+    });
+    const bodyObj: Record<string, unknown> = {
+      model: resolvedModel,
+      messages,
+      max_tokens: 4096,
+    };
+    if (opts.responseMimeType === "application/json" && provider === "openai") {
+      bodyObj["response_format"] = { type: "json_object" };
+    }
+
+    const res = await fetch(`${baseUrl}/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(bodyObj),
+      signal: opts.signal ?? AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw normalizeGatewayError(res.status, errText, res.headers.get("retry-after"), provider);
+    }
+    const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+    const text = (data.choices?.[0]?.message?.content ?? "").trim();
+    if (!text) {
+      throw new AiError(
+        "invalid_response",
+        `${PROVIDERS[provider]?.name || provider} returned an empty vision response.`,
+        {
+          retryable: true,
+          provider,
+        },
+      );
+    }
+    return { text, model: resolvedModel, provider };
+  }
+
+  if (provider === "anthropic") {
+    const apiKey = resolveCredential(opts.userApiKey, "anthropic");
+    if (!apiKey) {
+      throw new AiError("auth", "Anthropic Claude API key is not configured.", {
+        provider: "anthropic",
+        resolution: "Add your Anthropic API key (sk-ant-...) in Settings → AI Model Hub.",
+      });
+    }
+    const resolvedModel = explicitModel || "claude-3-5-sonnet-20241022";
+    const baseUrl = resolveSafeBaseUrl(
+      opts.customBaseUrl,
+      PROVIDERS.anthropic.defaultBaseUrl || "https://api.anthropic.com/v1",
+      "anthropic",
+    );
+    const res = await fetch(`${baseUrl}/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      body: JSON.stringify({
+        model: resolvedModel,
+        max_tokens: 4096,
+        ...(opts.systemPrompt ? { system: opts.systemPrompt } : {}),
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "image",
+                source: {
+                  type: "base64",
+                  media_type: cleanMime,
+                  data: cleanBase64,
+                },
+              },
+              { type: "text", text: opts.userPrompt },
+            ],
+          },
+        ],
+      }),
+      signal: opts.signal ?? AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw normalizeGatewayError(res.status, errText, res.headers.get("retry-after"), "anthropic");
+    }
+    const data = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+    };
+    const text = (data.content || [])
+      .filter((block) => block?.type === "text" && typeof block.text === "string")
+      .map((block) => block.text)
+      .join("")
+      .trim();
+    if (!text) {
+      throw new AiError("invalid_response", "Anthropic Claude returned an empty vision response.", {
+        retryable: true,
+        provider: "anthropic",
+      });
+    }
+    return { text, model: resolvedModel, provider: "anthropic" };
+  }
+
+  throw new AiError(
+    "provider_error",
+    `Provider "${provider}" does not support image/screenshot vision requests.`,
+    { provider },
+  );
+}

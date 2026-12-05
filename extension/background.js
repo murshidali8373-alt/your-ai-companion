@@ -2,7 +2,35 @@
 const RESTRICTED =
   /^(chrome|edge|about|chrome-extension|devtools|view-source):|chromewebstore\.google\.com|chrome\.google\.com\/webstore/;
 
-const DEFAULT_BASE = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
+const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
+
+if (typeof importScripts === "function") {
+  try {
+    importScripts(
+      "shared-bundle.js",
+      "modules/key-vault.js",
+      "modules/sw-session-state.js",
+      "modules/action-verifier.js",
+      "modules/media-controller.js",
+    );
+  } catch {
+    // Graceful no-op inside test slices or partial contexts
+  }
+}
+
+async function resolveSwProviderKey(providerId, legacyFallback) {
+  const cleanLegacy = typeof legacyFallback === "string" ? legacyFallback.trim() : "";
+  if (typeof globalThis !== "undefined" && globalThis.AiBuddyKeyVault?.getProviderKey) {
+    try {
+      const vaulted = await globalThis.AiBuddyKeyVault.getProviderKey(providerId || "gemini");
+      if (vaulted && String(vaulted).trim()) {
+        return String(vaulted).trim();
+      }
+    } catch {}
+  }
+  return cleanLegacy || "";
+}
+
 const MAX_CONVERSATION_TURNS = 3;
 let conversationBuffer = [];
 
@@ -661,9 +689,20 @@ async function runTabScript({ tabId, target, files, func, args, label = "script"
 let conversationBufferHydrated = false;
 const conversationBufferReady = chrome.storage.local
   .get("conversationBuffer")
-  .then((data) => {
+  .then(async (data) => {
     if (!conversationBufferHydrated && Array.isArray(data?.conversationBuffer)) {
       conversationBuffer = data.conversationBuffer.slice(-MAX_CONVERSATION_TURNS);
+    } else if (!conversationBufferHydrated && globalThis.AiBuddySwSessionState?.loadConversationBuffer) {
+      const sessionBuf = await globalThis.AiBuddySwSessionState.loadConversationBuffer().catch(() => null);
+      if (Array.isArray(sessionBuf) && sessionBuf.length > 0) {
+        conversationBuffer = sessionBuf.slice(-MAX_CONVERSATION_TURNS);
+      }
+    }
+    if (!swSelfHealState.activeTaskSessionContext && globalThis.AiBuddySwSessionState?.loadSessionContext) {
+      const savedCtx = await globalThis.AiBuddySwSessionState.loadSessionContext().catch(() => null);
+      if (savedCtx && typeof savedCtx === "object") {
+        swSelfHealState.activeTaskSessionContext = savedCtx;
+      }
     }
     conversationBufferHydrated = true;
   })
@@ -715,6 +754,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       nextOriginPath && prevOriginPath && nextOriginPath === prevOriginPath && !changeInfo.url,
     );
     if (nextOriginPath) tabLastOriginPathMap.set(tabId, nextOriginPath);
+    if (changeInfo.url && !isSamePageUpdate) {
+      clearHighlightOverlay().catch(() => {});
+    }
     sendPanelNotification({
       type: "TAB_UPDATED",
       tabId,
@@ -725,6 +767,40 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     });
   }
 });
+
+if (chrome.webNavigation?.onHistoryStateUpdated) {
+  chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
+    if (!details || details.frameId !== 0 || !details.tabId) return;
+    const nextOriginPath = getOriginPath(details.url);
+    if (nextOriginPath) tabLastOriginPathMap.set(details.tabId, nextOriginPath);
+    clearHighlightOverlay().catch(() => {});
+    sendPanelNotification({
+      type: "TAB_UPDATED",
+      tabId: details.tabId,
+      active: true,
+      url: details.url,
+      isSpaUpdate: true,
+      trigger: "webNavigation_history",
+    });
+  });
+}
+
+if (chrome.webNavigation?.onCommitted) {
+  chrome.webNavigation.onCommitted.addListener((details) => {
+    if (!details || details.frameId !== 0 || !details.tabId) return;
+    const nextOriginPath = getOriginPath(details.url);
+    if (nextOriginPath) tabLastOriginPathMap.set(details.tabId, nextOriginPath);
+    clearHighlightOverlay().catch(() => {});
+    sendPanelNotification({
+      type: "TAB_UPDATED",
+      tabId: details.tabId,
+      active: true,
+      url: details.url,
+      isSpaUpdate: false,
+      trigger: "webNavigation_committed",
+    });
+  });
+}
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || typeof msg !== "object" || typeof msg.type !== "string") {
@@ -815,13 +891,21 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     }
   }
   if (msg.type === "ASK") {
-    pendingAskOptionsQueue.push({
+    const reqCorrelationId = msg.correlationId || msg.requestId || generateExtensionRequestIdSw("ask");
+    const askOpts = {
       uploadedDocumentSummary: msg.uploadedDocumentSummary || null,
       preferredProvider: msg.preferredProvider || null,
       actionContext: msg.actionContext || null,
       pageContextOverride: msg.pageContextOverride || null,
       hasPendingApproval: Boolean(msg.hasPendingApproval),
-    });
+      correlationId: reqCorrelationId,
+    };
+    if (globalThis.AiBuddySwSessionState?.putAskOptions) {
+      globalThis.AiBuddySwSessionState.putAskOptions(reqCorrelationId, askOpts);
+    } else {
+      pendingAskOptionsQueue.push(askOpts);
+    }
+    pendingAskCorrelationIds.push(reqCorrelationId);
     ask(
       msg.question,
       msg.intent,
@@ -830,6 +914,24 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       msg.customBuddyId,
       msg.preferredModel
     ).then(safeReply, (e) => safeReply({ error: String(e?.message || e) }));
+    return true;
+  }
+  if (msg.type === "CANCEL_REQUEST") {
+    const abortedCount = globalThis.AiBuddySwSessionState?.abortRequest
+      ? globalThis.AiBuddySwSessionState.abortRequest(msg.requestId || "*", msg.reason || "user_cancelled")
+      : 0;
+    safeReply({ ok: true, abortedCount });
+    return false;
+  }
+  if (msg.type === "CONTROL_MEDIA") {
+    if (!globalThis.AiBuddyMediaController?.controlMediaInTab) {
+      safeReply({ ok: false, status: "failed", message: "Media controller unavailable." });
+      return false;
+    }
+    globalThis.AiBuddyMediaController.controlMediaInTab(msg.command || "status", msg.options || {}).then(
+      safeReply,
+      (e) => safeReply({ ok: false, status: "failed", message: String(e?.message || e) }),
+    );
     return true;
   }
   if (msg.type === "EXTRACT_DOCUMENT") {
@@ -843,6 +945,8 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     conversationBufferHydrated = true;
     conversationBuffer = [];
     swSelfHealState.activeTaskSessionContext = null;
+    globalThis.AiBuddySwSessionState?.saveSessionContext?.(null).catch(() => {});
+    globalThis.AiBuddySwSessionState?.saveConversationBuffer?.([]).catch(() => {});
     chrome.storage.local
       .remove(["session", "conversationBuffer"])
       .then(() =>
@@ -1098,17 +1202,21 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
   if (msg.type === "SELF_HEAL_ACTION") {
     (async () => {
-      const { userApiKey, customBaseUrl, selectedProvider } = await chrome.storage.local.get([
+      const { userApiKey: legacyUserApiKey, customBaseUrl, selectedProvider } = await chrome.storage.local.get([
         "userApiKey",
         "customBaseUrl",
         "selectedProvider",
       ]);
+      const effProv =
+        msg.payload?.preferredProvider ||
+        (selectedProvider && selectedProvider !== "auto" ? selectedProvider : "gemini");
+      const resolvedKey = await resolveSwProviderKey(effProv, msg.payload?.userApiKey || legacyUserApiKey);
       const payload = {
         ...msg.payload,
         preferredProvider:
           msg.payload?.preferredProvider ||
           (selectedProvider && selectedProvider !== "auto" ? selectedProvider : undefined),
-        userApiKey: msg.payload?.userApiKey || userApiKey || undefined,
+        userApiKey: resolvedKey || undefined,
         customBaseUrl: msg.payload?.customBaseUrl || customBaseUrl || undefined,
       };
       const res = await callBackendSelfHeal(payload, "POST");
@@ -1212,6 +1320,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     const ctx = swSelfHealState.activeTaskSessionContext;
     if (action === "clear_context") {
       swSelfHealState.activeTaskSessionContext = null;
+      globalThis.AiBuddySwSessionState?.saveSessionContext?.(null).catch(() => {});
       safeReply({ ok: true, sessionContext: null });
       return false;
     }
@@ -1404,8 +1513,25 @@ function mergeFrameSnapshots(results) {
 }
 
 async function captureTabScreenshot(windowId) {
+  let activeForMask = null;
+  let maskApplied = false;
   try {
     if (!chrome.tabs?.captureVisibleTab) return null;
+    const candidateTab = await activeTab().catch(() => null);
+    if (
+      candidateTab?.id &&
+      candidateTab.url &&
+      !RESTRICTED.test(candidateTab.url) &&
+      globalThis.AiBuddyActionVerifier?.applySensitiveMaskInPage
+    ) {
+      activeForMask = candidateTab;
+      await runTabScript({
+        target: { tabId: candidateTab.id },
+        func: globalThis.AiBuddyActionVerifier.applySensitiveMaskInPage,
+        label: "screenshot:applySensitiveMask",
+      }).catch(() => {});
+      maskApplied = true;
+    }
     const dataUrl = await chrome.tabs.captureVisibleTab(
       windowId || chrome.windows.WINDOW_ID_CURRENT,
       {
@@ -1418,6 +1544,14 @@ async function captureTabScreenshot(windowId) {
     }
   } catch {
     // Capture optional; ignore on restricted tabs
+  } finally {
+    if (maskApplied && activeForMask?.id && globalThis.AiBuddyActionVerifier?.removeSensitiveMaskInPage) {
+      await runTabScript({
+        target: { tabId: activeForMask.id },
+        func: globalThis.AiBuddyActionVerifier.removeSensitiveMaskInPage,
+        label: "screenshot:removeSensitiveMask",
+      }).catch(() => {});
+    }
   }
   return null;
 }
@@ -1478,6 +1612,7 @@ async function recordTurn(userQuestion, assistantAnswer) {
     conversationBuffer.shift();
   }
   chrome.storage.local.set({ conversationBuffer }).catch(() => {});
+  globalThis.AiBuddySwSessionState?.saveConversationBuffer?.(conversationBuffer).catch(() => {});
 }
 
 async function getPageSnapshot() {
@@ -3205,20 +3340,27 @@ async function extractUploadedDocument(doc) {
   if (!doc || !doc.fileName) {
     return { ok: false, error: "No document provided." };
   }
-  const { session, lastBase, userApiKey, selectedProvider, preferredModel, autoRoutingEnabled } =
-    await chrome.storage.local.get([
-      "session",
-      "lastBase",
-      "userApiKey",
-      "selectedProvider",
-      "preferredModel",
-      "autoRoutingEnabled",
-    ]);
+  const {
+    session,
+    lastBase,
+    userApiKey: legacyUserApiKey,
+    selectedProvider,
+    preferredModel,
+    autoRoutingEnabled,
+  } = await chrome.storage.local.get([
+    "session",
+    "lastBase",
+    "userApiKey",
+    "selectedProvider",
+    "preferredModel",
+    "autoRoutingEnabled",
+  ]);
   const isAutoRouting = Boolean(autoRoutingEnabled);
   const effectiveProvider =
     selectedProvider && (selectedProvider !== "auto" || isAutoRouting)
       ? selectedProvider
       : "gemini";
+  const userApiKey = await resolveSwProviderKey(effectiveProvider, legacyUserApiKey);
   const effectiveModel =
     preferredModel && preferredModel !== "auto" ? String(preferredModel).trim() : undefined;
   const apiBase = await resolveExtensionApiBase(session, lastBase);
@@ -3514,6 +3656,7 @@ async function observePostActionState(options = {}) {
 }
 
 const pendingAskOptionsQueue = [];
+const pendingAskCorrelationIds = [];
 
 async function ask(
   question,
@@ -3525,9 +3668,24 @@ async function ask(
   uploadedDocumentSummary,
   preferredProvider,
   actionContext,
+  correlationId,
 ) {
-  const queuedExtras = pendingAskOptionsQueue.shift() || {};
+  const effectiveCorrelationId = correlationId || pendingAskCorrelationIds.shift() || null;
+  const askReqId = effectiveCorrelationId || generateExtensionRequestIdSw("ask");
+  const abortHandle = globalThis.AiBuddySwSessionState?.registerAbortController
+    ? globalThis.AiBuddySwSessionState.registerAbortController(askReqId)
+    : null;
+  if (abortHandle?.signal?.aborted) {
+    return { error: "cancelled", cancelled: true, message: "Request cancelled by user." };
+  }
+  const queuedExtras =
+    effectiveCorrelationId && globalThis.AiBuddySwSessionState?.takeAskOptions
+      ? globalThis.AiBuddySwSessionState.takeAskOptions(effectiveCorrelationId)
+      : pendingAskOptionsQueue.shift() || {};
   await ensureConversationBufferLoaded();
+  if (abortHandle?.signal?.aborted) {
+    return { error: "cancelled", cancelled: true, message: "Request cancelled by user." };
+  }
   const effectiveDocSummary =
     uploadedDocumentSummary || queuedExtras.uploadedDocumentSummary || undefined;
   const requestedPreferredProvider =
@@ -3537,7 +3695,7 @@ async function ask(
   const effectiveHasPendingApproval = Boolean(queuedExtras.hasPendingApproval);
 
   const { session } = await chrome.storage.local.get("session");
-  const { lastBase, userApiKey, customBaseUrl, selectedProvider, autoRoutingEnabled } =
+  const { lastBase, userApiKey: legacyUserApiKey, customBaseUrl, selectedProvider, autoRoutingEnabled } =
     await chrome.storage.local.get([
       "lastBase",
       "userApiKey",
@@ -3551,6 +3709,7 @@ async function ask(
     rawStoredProvider && (rawStoredProvider !== "auto" || isAutoRouting)
       ? rawStoredProvider
       : "gemini";
+  const userApiKey = await resolveSwProviderKey(effectivePreferredProvider, legacyUserApiKey);
 
   let apiBase = await resolveExtensionApiBase(session, lastBase);
 
@@ -3600,9 +3759,11 @@ async function ask(
       }
     : null;
 
-  const askReqId = generateExtensionRequestIdSw("ask");
   const askIdempotencyKey = generateExtensionRequestIdSw("idem");
   headers["x-request-id"] = askReqId;
+  if (abortHandle?.signal?.aborted) {
+    return { error: "cancelled", cancelled: true, message: "Request cancelled by user." };
+  }
 
   const payload = JSON.stringify({
     question,
@@ -3658,12 +3819,16 @@ async function ask(
       lastNetErr = null;
 
       for (const host of candidateHosts) {
+        if (abortHandle?.signal?.aborted) {
+          throw new DOMException("Aborted by user", "AbortError");
+        }
         try {
           const tryRes = await fetch(`${host}/api/public/extension/ask`, {
             method: "POST",
             headers,
             body: payload,
             credentials: "omit",
+            signal: abortHandle?.signal,
           });
           const contentType = tryRes.headers.get("content-type") || "";
           if (contentType.includes("text/html")) {
@@ -3723,6 +3888,9 @@ async function ask(
           }
           res = tryRes;
         } catch (err) {
+          if (err?.name === "AbortError" || abortHandle?.signal?.aborted) {
+            throw err;
+          }
           lastNetErr = err;
         }
       }
@@ -3943,9 +4111,13 @@ async function ask(
     }
     if (body.sessionContext) {
       swSelfHealState.activeTaskSessionContext = body.sessionContext;
+      globalThis.AiBuddySwSessionState?.saveSessionContext?.(body.sessionContext).catch(() => {});
     }
     return { ...body, pageReadable: Boolean(snapshot), snapshot, highlightCoords };
   } catch (err) {
+    if (err?.name === "AbortError" || abortHandle?.signal?.aborted) {
+      return { error: "cancelled", cancelled: true, message: "Request cancelled by user." };
+    }
     try {
       const networkErrMsg = err instanceof Error ? err.message : String(err || "Network error");
       const autonomousResult = await generateAutonomousCompanionReply({
@@ -4013,6 +4185,8 @@ async function ask(
       message: friendly.userMessage,
       friendlyError: friendly,
     };
+  } finally {
+    globalThis.AiBuddySwSessionState?.clearAbortController?.(askReqId);
   }
 }
 
@@ -4039,8 +4213,19 @@ async function highlight(selector, title, description, options = {}) {
         }
         if (!hit) return null;
         if (i === parts.length - 1) return hit;
-        if (!hit.shadowRoot) return null;
-        curRoot = hit.shadowRoot;
+        if (hit.shadowRoot) {
+          curRoot = hit.shadowRoot;
+        } else {
+          try {
+            if (hit.contentDocument) {
+              curRoot = hit.contentDocument;
+            } else {
+              return null;
+            }
+          } catch {
+            return null;
+          }
+        }
       }
       return null;
     }
@@ -4050,12 +4235,20 @@ async function highlight(selector, title, description, options = {}) {
     } catch {
       return null;
     }
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+    const walker = (root.ownerDocument || document).createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
     let node;
     while ((node = walker.nextNode())) {
       if (node.shadowRoot) {
         const found = queryDeepSelector(sel, node.shadowRoot);
         if (found) return found;
+      }
+      if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
+        try {
+          if (node.contentDocument) {
+            const found = queryDeepSelector(sel, node.contentDocument);
+            if (found) return found;
+          }
+        } catch {}
       }
     }
     return null;
@@ -4288,11 +4481,27 @@ async function highlight(selector, title, description, options = {}) {
   };
 
   const onViewportChange = () => updatePositions();
+  let resizeObs = null;
+  let intersectObs = null;
+  if (typeof ResizeObserver === "function") {
+    try {
+      resizeObs = new ResizeObserver(onViewportChange);
+      resizeObs.observe(el);
+    } catch {}
+  }
+  if (typeof IntersectionObserver === "function") {
+    try {
+      intersectObs = new IntersectionObserver(onViewportChange, { threshold: [0, 0.25, 0.5, 1] });
+      intersectObs.observe(el);
+    } catch {}
+  }
   let cleanedUp = false;
   const cleanupOverlay = () => {
     if (cleanedUp) return;
     cleanedUp = true;
     cancelAnimationFrame(frame);
+    resizeObs?.disconnect?.();
+    intersectObs?.disconnect?.();
     window.removeEventListener("scroll", onViewportChange, true);
     window.removeEventListener("resize", onViewportChange);
     window.visualViewport?.removeEventListener?.("resize", onViewportChange);
@@ -10203,7 +10412,18 @@ async function getExtensionHealthReport() {
     }
   }
 
-  const hasDirectKey = Boolean(userApiKey && String(userApiKey).trim());
+  const vaultHints = globalThis.AiBuddyKeyVault?.listConfiguredProviderHints
+    ? await globalThis.AiBuddyKeyVault.listConfiguredProviderHints().catch(() => ({}))
+    : {};
+  const activeProvForHealth = selectedProvider && selectedProvider !== "auto" ? selectedProvider : "gemini";
+  const resolvedVaultKey =
+    typeof resolveSwProviderKey === "function"
+      ? await resolveSwProviderKey(activeProvForHealth, userApiKey)
+      : typeof globalThis !== "undefined" && globalThis.AiBuddyKeyVault?.getProviderKey
+        ? (await globalThis.AiBuddyKeyVault.getProviderKey(activeProvForHealth).catch(() => "")) || userApiKey
+        : userApiKey;
+  const vaultKeysList = Object.keys(vaultHints || {});
+  const hasDirectKey = Boolean((resolvedVaultKey && String(resolvedVaultKey).trim()) || vaultKeysList.length > 0);
   const aiConfigured = serverAiConfigured || hasDirectKey;
   const aiOperational = (backendReachable && serverAiConfigured) || hasDirectKey;
   return {
@@ -10220,6 +10440,7 @@ async function getExtensionHealthReport() {
     aiOperational,
     hasDirectKey,
     configuredProviders,
+    localVaultProviders: vaultKeysList,
     detail: healthErr || undefined,
   };
 }

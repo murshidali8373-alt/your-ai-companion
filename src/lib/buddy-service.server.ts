@@ -125,74 +125,28 @@ function sanitizeTextForPrompt(raw: string): string {
     );
 }
 
-async function callGeminiWithScreenshot(params: {
+async function callVisionWithScreenshot(params: {
+  provider: ProviderId;
   system: string;
   userText: string;
   screenshotBase64: string;
   userApiKey?: string | null;
+  customBaseUrl?: string | null;
   preferredModel?: string | null;
   strictModel?: boolean;
-}): Promise<{ text: string; model: string } | null> {
-  const { getGeminiKey } = await import("./ai/provider-keys.server");
-  const { normalizeProviderError } = await import("./ai/errors");
-  const apiKey = params.userApiKey?.trim() || getGeminiKey();
-  if (!apiKey) {
-    throw new AiError(
-      "auth",
-      "Google Gemini API key is not configured for screenshot inspection.",
-      {
-        provider: "gemini",
-        resolution: "Add GEMINI_API_KEY on the server or in Settings → AI Model Hub.",
-      },
-    );
-  }
-
-  const { GoogleGenAI } = await import("@google/genai");
-  const ai = new GoogleGenAI({
-    apiKey,
-    httpOptions: { headers: { "User-Agent": "aistudio-build" } },
-  });
-  const cleanData = params.screenshotBase64.replace(/^data:image\/[^;]+;base64,/, "");
-  const explicitModel =
-    params.preferredModel && params.preferredModel !== "auto" ? params.preferredModel.trim() : "";
-  const models = explicitModel
-    ? [explicitModel]
-    : params.strictModel
-      ? ["gemini-3.8-flash"]
-      : ["gemini-4-hydrogen", "gemini-3.1-flash-lite"];
+}): Promise<{ text: string; model: string; provider: ProviderId }> {
+  const { callProviderWithMedia } = await import("./ai/provider-adapters.server");
   const visualPrompt = `${params.userText}\n\n[VISUAL INTELLIGENCE INSPECTION]\nInspect the visible screenshot carefully for:\n1) Primary visible buttons/controls and labels.\n2) Any blocking modals, cookie/promo overlays, or confirmation dialogs.\n3) Loading spinners, skeleton placeholders, or disabled submit controls.\n4) Inline validation warnings or unexpected visual UI changes.\nGround your reply strictly in what is visibly shown; never invent elements not seen.`;
-  let lastError: unknown = null;
-  for (const model of models) {
-    try {
-      const res = await ai.models.generateContent({
-        model,
-        contents: {
-          parts: [
-            { inlineData: { mimeType: "image/jpeg", data: cleanData } },
-            { text: visualPrompt },
-          ],
-        },
-        config: { systemInstruction: params.system },
-      });
-      const text = (res.text ?? "").trim();
-      if (text) return { text, model };
-    } catch (err) {
-      lastError = err;
-      const normalized = normalizeProviderError(err, "gemini");
-      if (
-        normalized.kind === "auth" ||
-        normalized.kind === "credits" ||
-        normalized.kind === "blocked"
-      ) {
-        throw normalized;
-      }
-    }
-  }
-  if (lastError) {
-    throw normalizeProviderError(lastError, "gemini");
-  }
-  throw new AiError("invalid_response", "Google Gemini returned an empty screenshot response.", {
-    provider: "gemini",
+  return callProviderWithMedia({
+    provider: params.provider,
+    modelId: params.preferredModel ?? undefined,
+    systemPrompt: params.system,
+    userPrompt: visualPrompt,
+    mediaBase64: params.screenshotBase64,
+    mimeType: "image/jpeg",
+    userApiKey: params.userApiKey ?? undefined,
+    customBaseUrl: params.customBaseUrl ?? undefined,
+    allowModelFailover: !params.strictModel,
   });
 }
 
@@ -1794,22 +1748,17 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     }
 
     const candidates = routingDecision.candidates;
-    const useGeminiScreenshot =
-      !isGeneralChat &&
-      Boolean(input.screenshotBase64) &&
-      routingDecision.effectiveProvider === "gemini";
-
-    const visionResult =
-      useGeminiScreenshot && input.screenshotBase64
-        ? await callGeminiWithScreenshot({
-            system,
-            userText: user,
-            screenshotBase64: input.screenshotBase64,
-            userApiKey: input.userApiKey,
-            preferredModel: input.preferredModel,
-            strictModel: hasExplicitModel || strictSelection,
-          })
-        : null;
+    const visionProvider = (
+      routingDecision.effectiveProvider === "auto" ? "gemini" : routingDecision.effectiveProvider
+    ) as ProviderId;
+    const supportsScreenshot = checkProviderModalitySupport(
+      hasExplicitModel && input.preferredModel && input.preferredModel !== "auto"
+        ? input.preferredModel
+        : visionProvider,
+      ["screenshot"],
+    ).supported;
+    const useVisionScreenshot =
+      !isGeneralChat && Boolean(input.screenshotBase64) && supportsScreenshot;
 
     const trimmedUserKey = input.userApiKey?.trim();
     const inferredUserKeyProvider = inferProviderFromApiKey(trimmedUserKey);
@@ -1821,11 +1770,25 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
         ? trimmedUserKey
         : undefined;
 
+    const visionResult =
+      useVisionScreenshot && input.screenshotBase64
+        ? await callVisionWithScreenshot({
+            provider: visionProvider,
+            system,
+            userText: user,
+            screenshotBase64: input.screenshotBase64,
+            userApiKey: directUserApiKey,
+            customBaseUrl: input.customBaseUrl ?? undefined,
+            preferredModel: input.preferredModel,
+            strictModel: hasExplicitModel || strictSelection,
+          })
+        : null;
+
     const result = visionResult
       ? {
           text: visionResult.text,
           model: visionResult.model,
-          provider: "gemini",
+          provider: visionResult.provider,
           latencyMs: 0,
           attempts: 1,
           fellBack: false,
@@ -2395,22 +2358,17 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     }
 
     const candidates = routingDecision.candidates;
-    const useGeminiScreenshot =
-      !isGeneralChat &&
-      Boolean(input.screenshotBase64) &&
-      routingDecision.effectiveProvider === "gemini";
-
-    const visionResult =
-      useGeminiScreenshot && input.screenshotBase64
-        ? await callGeminiWithScreenshot({
-            system,
-            userText: user,
-            screenshotBase64: input.screenshotBase64,
-            userApiKey: input.userApiKey,
-            preferredModel: input.preferredModel,
-            strictModel: hasExplicitModel || strictSelection,
-          })
-        : null;
+    const visionProvider = (
+      routingDecision.effectiveProvider === "auto" ? "gemini" : routingDecision.effectiveProvider
+    ) as ProviderId;
+    const supportsScreenshot = checkProviderModalitySupport(
+      hasExplicitModel && input.preferredModel && input.preferredModel !== "auto"
+        ? input.preferredModel
+        : visionProvider,
+      ["screenshot"],
+    ).supported;
+    const useVisionScreenshot =
+      !isGeneralChat && Boolean(input.screenshotBase64) && supportsScreenshot;
 
     const trimmedUserKey = input.userApiKey?.trim();
     const inferredUserKeyProvider = inferProviderFromApiKey(trimmedUserKey);
@@ -2422,11 +2380,25 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
         ? trimmedUserKey
         : undefined;
 
+    const visionResult =
+      useVisionScreenshot && input.screenshotBase64
+        ? await callVisionWithScreenshot({
+            provider: visionProvider,
+            system,
+            userText: user,
+            screenshotBase64: input.screenshotBase64,
+            userApiKey: directUserApiKey,
+            customBaseUrl: input.customBaseUrl ?? undefined,
+            preferredModel: input.preferredModel,
+            strictModel: hasExplicitModel || strictSelection,
+          })
+        : null;
+
     const result = visionResult
       ? {
           text: visionResult.text,
           model: visionResult.model,
-          provider: "gemini",
+          provider: visionResult.provider,
           latencyMs: 0,
           attempts: 1,
           fellBack: false,

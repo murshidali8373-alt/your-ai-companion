@@ -10,6 +10,7 @@ Every permission declared in `extension/manifest.json` is actively required by r
 - `storage`: Persists extension session state, preferred model/provider selection, custom backend URL override, checkpoints, and local preferences cleanly.
 - `sidePanel`: Hosts the AI Buddy side panel companion workspace next to the browser viewport.
 - `downloads`: Downloads files and exports verification/CSV/PDF reports when explicitly instructed by the user.
+- `webNavigation`: Observes `onHistoryStateUpdated` and `onCommitted` navigation transitions in dynamic SPAs so stale page snapshots and highlights are invalidated reliably.
 
 ### Host Permissions
 - `<all_urls>`: Required because AI Buddy is a universal webpage companion that inspects/interacts with any webpage the user visits (seller portals, government/tax sites, email/chat apps, builders, docs) and connects to user-configurable backend origins.
@@ -20,8 +21,8 @@ Every permission declared in `extension/manifest.json` is actively required by r
 ## 2. Manifest V3 Code Hygiene & Security Verification
 - Zero remote JavaScript URLs (`<script src="https://...">` or dynamic remote module loading) anywhere in `extension/`.
 - Zero `eval(...)` or `new Function(...)` calls anywhere in `extension/` (including `extension/vendor/`).
-- No hardcoded API keys or secrets anywhere in `extension/` or frontend bundles.
-- Production backend constant `DEFAULT_BASE` unified to `https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app`, with Settings URL override (`lastBase`, `session.apiBase`, `buddyApiBaseUrl`, `customBaseUrl`) preserved.
+- No hardcoded API keys or secrets anywhere in `extension/` or frontend bundles; optional user provider keys are stored encrypted per provider via WebCrypto AES-GCM in `extension/modules/key-vault.js`.
+- Production backend constant `DEFAULT_BASE` unified to `https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app`, with Settings URL override (`lastBase`, `session.apiBase`, `buddyApiBaseUrl`, `customBaseUrl`) preserved.
 - Developer/debug UI (`#settingsSelfHealStatusBtn`, `#planInspectLogsBtn`, `#selfHealCard`, `window.__aiBuddyGetCommLogs`) and sensitive/verbose `console.log`/`console.debug` statements removed.
 
 ## 3. Runtime Safety & Reliability Checks

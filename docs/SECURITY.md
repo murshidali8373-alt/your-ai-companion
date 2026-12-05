@@ -1,55 +1,20 @@
-# Security
+# AI Buddy 2.0 — Security & Privacy Architecture
 
-## Secrets
+## 1. Per-Provider Encrypted API Key Vault (`extension/modules/key-vault.js`)
+- Each provider key (`gemini`, `groq`, `openrouter`, `openai`, `anthropic`, `huggingface`, `github`, `cloudflare`, `ollama`) is encrypted individually using **WebCrypto AES-GCM (256-bit)**.
+- The wrapping key is generated with `extractable = false` and stored in IndexedDB (`ai_buddy_vault_keystore`).
+- Only ciphertexts (`encryptedProviderVaultV1`) and masked hints (`vaultProviderHints`) are stored in `chrome.storage.local`. Plaintext keys are never written to `chrome.storage.local`, sync payloads, logs, or extension telemetry.
+- Saving a key for one provider preserves all other providers' keys.
+- Legacy plaintext `userApiKey` values are automatically migrated into the AES-GCM vault and deleted from `chrome.storage.local`.
 
-`LOVABLE_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY` and every provider key are read with
-`process.env[...]` **inside** server handlers. They are never sent to the browser, the
-extension, or an AI prompt. The extension holds only the user's own Supabase session
-tokens, in `chrome.storage.local`.
+## 2. Content-Script Isolation & Bridge Perimeter (`extension/bridge.js`, `extension/snapshot.js`)
+- Content scripts **never** have access to API keys or auth tokens.
+- `bridge.js` enforces strict sender origin checks (`sender?.id !== chrome.runtime.id`), validates `AI_BUDDY_PAGE_FETCH` to same-origin `/api/*` paths only with method allowlists (`GET`, `POST`, `DELETE`) and sensitive header stripping.
+- `snapshot.js` excludes values from password, OTP, CVV, PIN, Aadhaar, and card fields (`sensitive: true`, `value: undefined`).
 
-## Least privilege (extension)
+## 3. Pre-Screenshot Privacy Redaction (`extension/modules/action-verifier.js`)
+- Before `chrome.tabs.captureVisibleTab` runs inside `extension/background.js`, `applySensitiveMaskInPage` temporarily overlays sensitive inputs in `#090d16` and removes the overlays inside a guaranteed `finally` block.
 
-Requested permissions: `sidePanel`, `storage`, `activeTab`, `scripting`, `tabs`.
-No `<all_urls>` host permission is declared — the content script only runs where the
-user opens the panel and clicks Read page (`activeTab` + `scripting`), plus the app's
-own origin for the sign-in handshake. No `webRequest`, no `cookies`, no `downloads`.
-
-## Row level security
-
-Every table has RLS on with grants matched to policies. All user data is scoped to
-`auth.uid()`. Only `buddies` is world-readable. Roles live in `user_roles` (never on
-the profile) and are checked through the security-definer `has_role`, whose EXECUTE is
-granted to `authenticated` only.
-
-## Sensitive data
-
-Two layers block secrets from reaching memory or a model:
-
-- Client/server pre-check `containsSensitive()` (`src/lib/security/sensitive.ts`).
-- Database trigger `block_sensitive_memory` — the authoritative one.
-
-The page snapshot **never** includes the value of a password, OTP, card, CVV or
-otherwise sensitive input; those fields are reported as present with their label only,
-value redacted. Snapshot values are truncated and the input `value` is omitted for
-`type=password|hidden` and for any field whose label matches the sensitive pattern.
-
-## Endpoint security
-
-`/api/public/extension/*` bypasses site auth by prefix, so each handler verifies the
-bearer token with `auth.getUser(token)`, validates the body with Zod, enforces the
-user's permission level, applies a daily usage cap, and writes an `audit_log` row.
-CSRF middleware covers server functions; the extension endpoints are token-based and
-same-origin-independent by design.
-
-## Audit and deletion
-
-`audit_log` records ask/act/permission-change events. Users can clear memory and
-delete individual tasks from Settings. Deleting the auth user cascades all rows.
-
-## Known limitations
-
-- HIBP leaked-password checking and "require current password" are Cloud auth
-  settings the workspace owner can enable; not forced by code.
-- Screenshot/OCR capture is off by default and not implemented in this phase, so no
-  pixel data leaves the browser today.
-- Extension code is not obfuscated; treat everything in `extension/` as public.
+## 4. Single-Use Consequential Approval Gates (`src/shared/universal-approval.ts`)
+- Consequential operations (`send_only`, form submission, deletion, purchase) require explicit per-action approval bound via a single-use nonce (`approvalId`) to `{ actionHash, targetSelector, countLimit, pageOrigin }`.
+- Replaying an `approvalId` or mutating the target payload/count rejects execution (`nonce_reused` / `hash_mismatch`).

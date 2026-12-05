@@ -234,6 +234,51 @@ async function enqueueFileOp<T>(filePath: string, fn: () => Promise<T>): Promise
   }
 }
 
+let cachedServiceSupabase: { url: string; client: unknown } | null = null;
+
+async function getOptionalServiceDb(): Promise<{
+  from: (table: string) => {
+    select: (cols: string) => {
+      eq: (
+        col: string,
+        val: string,
+      ) => {
+        eq: (
+          col2: string,
+          val2: string,
+        ) => {
+          maybeSingle: () => Promise<{
+            data: { payload?: unknown; expires_at?: string | null } | null;
+            error: unknown;
+          }>;
+        };
+      };
+    };
+    upsert: (
+      row: Record<string, unknown>,
+      opts?: Record<string, unknown>,
+    ) => Promise<{ error: unknown }>;
+  };
+} | null> {
+  if (process.env["VITEST"] || process.env["NODE_ENV"] === "test") return null;
+  const url = process.env["SUPABASE_URL"]?.trim();
+  const secret = process.env["SUPABASE_SECRET_KEY"]?.trim();
+  if (!url || !secret) return null;
+  try {
+    if (cachedServiceSupabase && cachedServiceSupabase.url === url) {
+      return cachedServiceSupabase.client as never;
+    }
+    const { createClient } = await import("@supabase/supabase-js");
+    const client = createClient(url, secret, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    cachedServiceSupabase = { url, client };
+    return client as never;
+  } catch {
+    return null;
+  }
+}
+
 export async function readScopedCollection<T>(
   scopeId: string,
   collectionName: string,
@@ -248,13 +293,35 @@ export async function readScopedCollection<T>(
     }
     return fallback;
   }
-  const filePath = resolveSafeWorkspacePath(scopeId, "collections", `${collectionName}.json`);
+  const safeScope = sanitizeScopeId(scopeId);
+  const filePath = resolveSafeWorkspacePath(safeScope, "collections", `${collectionName}.json`);
   try {
     const raw = await fsp.readFile(filePath, "utf8");
     return JSON.parse(raw) as T;
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
-    if (code === "ENOENT") return fallback;
+    if (code === "ENOENT") {
+      const remote = await getOptionalServiceDb();
+      if (remote) {
+        try {
+          const { data } = await remote
+            .from("extension_scoped_state")
+            .select("payload, expires_at")
+            .eq("scope_id", safeScope)
+            .eq("collection", collectionName)
+            .maybeSingle();
+          if (data && data.payload !== undefined) {
+            if (data.expires_at && new Date(data.expires_at).getTime() <= Date.now()) {
+              return fallback;
+            }
+            return data.payload as T;
+          }
+        } catch {
+          // Fall back cleanly if remote state is unavailable
+        }
+      }
+      return fallback;
+    }
     // If file is corrupt, preserve fallback rather than crashing runtime
     return fallback;
   }
@@ -265,7 +332,8 @@ export async function writeScopedCollection<T>(
   collectionName: string,
   data: T,
 ): Promise<T> {
-  const filePath = resolveSafeWorkspacePath(scopeId, "collections", `${collectionName}.json`);
+  const safeScope = sanitizeScopeId(scopeId);
+  const filePath = resolveSafeWorkspacePath(safeScope, "collections", `${collectionName}.json`);
   const clean = redactSensitiveFields(data);
   const res = await enqueueFileOp(filePath, async () => {
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
@@ -274,8 +342,27 @@ export async function writeScopedCollection<T>(
     await fsp.rename(tmpPath, filePath);
     return clean;
   });
-  if (isGuestScopeId(scopeId)) {
-    touchGuestScopeMetadata(scopeId);
+  if (isGuestScopeId(safeScope)) {
+    touchGuestScopeMetadata(safeScope);
+  }
+  const remote = await getOptionalServiceDb();
+  if (remote) {
+    try {
+      await remote.from("extension_scoped_state").upsert(
+        {
+          scope_id: safeScope,
+          collection: collectionName,
+          payload: clean,
+          expires_at: isGuestScopeId(safeScope)
+            ? new Date(Date.now() + getEffectiveGuestTtlMs()).toISOString()
+            : null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "scope_id,collection" },
+      );
+    } catch {
+      // Non-fatal mirror to Supabase scoped state
+    }
   }
   return res;
 }
@@ -286,10 +373,11 @@ export async function updateScopedCollection<T>(
   fallback: T,
   updater: (current: T) => T | Promise<T>,
 ): Promise<T> {
-  const filePath = resolveSafeWorkspacePath(scopeId, "collections", `${collectionName}.json`);
+  const safeScope = sanitizeScopeId(scopeId);
+  const filePath = resolveSafeWorkspacePath(safeScope, "collections", `${collectionName}.json`);
   const res = await enqueueFileOp(filePath, async () => {
     let current = fallback;
-    if (!(isGuestScopeId(scopeId) && isGuestScopeExpiredSync(scopeId))) {
+    if (!(isGuestScopeId(safeScope) && isGuestScopeExpiredSync(safeScope))) {
       try {
         const raw = await fsp.readFile(filePath, "utf8");
         current = JSON.parse(raw) as T;
@@ -304,8 +392,27 @@ export async function updateScopedCollection<T>(
     await fsp.rename(tmpPath, filePath);
     return updated;
   });
-  if (isGuestScopeId(scopeId)) {
-    touchGuestScopeMetadata(scopeId);
+  if (isGuestScopeId(safeScope)) {
+    touchGuestScopeMetadata(safeScope);
+  }
+  const remote = await getOptionalServiceDb();
+  if (remote) {
+    try {
+      await remote.from("extension_scoped_state").upsert(
+        {
+          scope_id: safeScope,
+          collection: collectionName,
+          payload: res,
+          expires_at: isGuestScopeId(safeScope)
+            ? new Date(Date.now() + getEffectiveGuestTtlMs()).toISOString()
+            : null,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "scope_id,collection" },
+      );
+    } catch {
+      // Non-fatal mirror to Supabase scoped state
+    }
   }
   return res;
 }

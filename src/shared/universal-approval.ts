@@ -442,3 +442,136 @@ export function evaluateTargetSafetyGate(params: {
     reason: null,
   };
 }
+
+export interface BoundApprovalNonceRecord {
+  approvalId: string;
+  actionHash: string;
+  targetSelector: string | null;
+  countLimit: number;
+  pageOrigin: string;
+  consumed: boolean;
+  consumedAt?: string | undefined;
+  createdAt: string;
+}
+
+const consumedNonceRegistry = new Map<string, BoundApprovalNonceRecord>();
+
+export function computeApprovalActionHash(params: {
+  actionType: string;
+  targetSelector?: string | null;
+  draftText?: string | null;
+  countLimit?: number;
+}): string {
+  const raw = `${String(params.actionType || "").toLowerCase()}|${String(params.targetSelector || "")}|${String(params.draftText || "").slice(0, 120)}|${Number(params.countLimit ?? 1)}`;
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `ah_${(h >>> 0).toString(36)}`;
+}
+
+export function bindApprovalNonce(params: {
+  approvalId: string;
+  actionType: string;
+  targetSelector?: string | null;
+  draftText?: string | null;
+  countLimit?: number;
+  pageUrl?: string | null;
+}): BoundApprovalNonceRecord {
+  const record: BoundApprovalNonceRecord = {
+    approvalId: params.approvalId,
+    actionHash: computeApprovalActionHash(params),
+    targetSelector: params.targetSelector ?? null,
+    countLimit: Math.max(1, Number(params.countLimit ?? 1)),
+    pageOrigin: params.pageUrl ? safeOrigin(params.pageUrl) : "",
+    consumed: false,
+    createdAt: new Date().toISOString(),
+  };
+  consumedNonceRegistry.set(params.approvalId, record);
+  if (consumedNonceRegistry.size > 200) {
+    const oldest = consumedNonceRegistry.keys().next().value;
+    if (oldest) consumedNonceRegistry.delete(oldest);
+  }
+  return record;
+}
+
+export function isApprovalNonceConsumed(approvalId: string): boolean {
+  return Boolean(consumedNonceRegistry.get(approvalId)?.consumed);
+}
+
+export function verifyAndConsumeApprovalNonce(params: {
+  approvalId: string;
+  actionType: string;
+  targetSelector?: string | null;
+  draftText?: string | null;
+  requestedCount?: number;
+  pageUrl?: string | null;
+}): { allowed: boolean; reason?: string; record?: BoundApprovalNonceRecord } {
+  const existing = consumedNonceRegistry.get(params.approvalId);
+  if (!existing) {
+    return { allowed: false, reason: "Unknown or expired approval nonce." };
+  }
+  if (existing.consumed) {
+    return {
+      allowed: false,
+      reason: "Approval nonce already consumed — replay rejected. Fresh user approval is required.",
+      record: existing,
+    };
+  }
+  if (
+    params.pageUrl &&
+    existing.pageOrigin &&
+    safeOrigin(params.pageUrl) &&
+    safeOrigin(params.pageUrl) !== existing.pageOrigin
+  ) {
+    return {
+      allowed: false,
+      reason: "Origin changed since approval was issued — replay rejected.",
+      record: existing,
+    };
+  }
+  const requestedCount = Math.max(1, Number(params.requestedCount ?? 1));
+  if (requestedCount > existing.countLimit) {
+    return {
+      allowed: false,
+      reason: `Requested execution count (${requestedCount}) exceeds approved limit (${existing.countLimit}).`,
+      record: existing,
+    };
+  }
+  if (
+    existing.targetSelector &&
+    params.targetSelector &&
+    existing.targetSelector !== params.targetSelector
+  ) {
+    return {
+      allowed: false,
+      reason: "Target selector mismatch for approval nonce.",
+      record: existing,
+    };
+  }
+  const recomputedHash = computeApprovalActionHash({
+    actionType: params.actionType,
+    targetSelector: params.targetSelector ?? existing.targetSelector,
+    draftText: params.draftText,
+    countLimit: existing.countLimit,
+  });
+  if (params.actionType && recomputedHash !== existing.actionHash) {
+    return {
+      allowed: false,
+      reason: "Action payload hash mismatch — approval cannot be transferred to altered content.",
+      record: existing,
+    };
+  }
+  const updated: BoundApprovalNonceRecord = {
+    ...existing,
+    consumed: true,
+    consumedAt: new Date().toISOString(),
+  };
+  consumedNonceRegistry.set(params.approvalId, updated);
+  return { allowed: true, record: updated };
+}
+
+export function clearApprovalNonceRegistryForTests(): void {
+  consumedNonceRegistry.clear();
+}

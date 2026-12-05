@@ -87,10 +87,12 @@
     const chain = [];
     let curEl = el;
     while (curEl && curEl.nodeType === 1) {
-      const root = curEl.getRootNode?.() || document;
+      const root = curEl.getRootNode?.() || curEl.ownerDocument || document;
       chain.unshift(localCssPath(curEl, root));
       if (root && root !== document && root.host) {
         curEl = root.host;
+      } else if (root && root !== document && root.defaultView?.frameElement) {
+        curEl = root.defaultView.frameElement;
       } else {
         break;
       }
@@ -212,16 +214,34 @@
     };
   };
 
-  // Helper to query all elements including within open shadow roots
-  const queryAll = (selector, root = document) => {
-    const results = [...root.querySelectorAll(selector)];
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
-    let node;
-    while ((node = walker.nextNode())) {
-      if (node.shadowRoot) {
-        results.push(...queryAll(selector, node.shadowRoot));
+  // Helper to query all elements including within open shadow roots and accessible same-origin iframes
+  const queryAll = (selector, root = document, visitedRoots = new Set()) => {
+    if (!root || visitedRoots.has(root)) return [];
+    visitedRoots.add(root);
+    const results = [];
+    try {
+      results.push(...root.querySelectorAll(selector));
+    } catch {}
+    const docForWalker = root.ownerDocument || (root.nodeType === 9 ? root : document);
+    try {
+      const walker = docForWalker.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.shadowRoot) {
+          results.push(...queryAll(selector, node.shadowRoot, visitedRoots));
+        }
+        if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
+          try {
+            const frameDoc = node.contentDocument;
+            if (frameDoc) {
+              results.push(...queryAll(selector, frameDoc, visitedRoots));
+            }
+          } catch {
+            // Cross-origin frame access blocked by Same-Origin Policy; handled via allFrames: true when permitted
+          }
+        }
       }
-    }
+    } catch {}
     return results;
   };
 

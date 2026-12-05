@@ -25,19 +25,19 @@ describe("AI Buddy System Repair Verification", () => {
     for (const f of files) {
       const src = fs.readFileSync(f, "utf-8");
       expect(src).toMatch(
-        /DEFAULT_BASE\s*=\s*"https:\/\/ais-pre-asfavkynho62d5znlmqa5n-711254288483\.asia-southeast1\.run\.app"/,
+        /DEFAULT_BASE\s*=\s*"https:\/\/ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222\.asia-southeast1\.run\.app"/,
       );
       expect(src).not.toContain("ais-dev-");
       expect(src).not.toContain("LEGACY_BROKEN_HOST");
-      expect(src).not.toContain("eeu52wqogcw5tcptsmhvmw");
+      expect(src).not.toContain("asfavkynho62d5znlmqa5n");
       expect(src).toContain("aistudio.google.com");
     }
     const downloadTsx = fs.readFileSync(path.join(root, "src/routes/download.tsx"), "utf-8");
     expect(downloadTsx).toContain(
-      "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
+      "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
     );
     expect(downloadTsx).not.toContain("ais-dev-");
-    expect(downloadTsx).not.toContain("eeu52wqogcw5tcptsmhvmw");
+    expect(downloadTsx).not.toContain("asfavkynho62d5znlmqa5n");
   });
 
   it("eliminates fabricated order IDs and invented user defaults", () => {

@@ -225,6 +225,20 @@ function Settings() {
               {savingProfile ? "Saving…" : "Save profile"}
             </Button>
           </section>
+
+          <section className="panel space-y-3 p-6 lg:col-span-2">
+            <h2 className="font-semibold">AI Providers &amp; Sync Security</h2>
+            <p className="text-sm text-muted-foreground">
+              Per-provider API keys added inside the Chrome Extension (Gemini, Groq, OpenRouter,
+              OpenAI, GitHub Models, Hugging Face, Cloudflare, or Ollama) are stored locally in an
+              AES-GCM encrypted WebCrypto key vault and are never synced to cloud storage or exposed
+              to webpage scripts.
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Cloud Sync uses versioned pull-before-push conflict resolution across Chrome storage
+              and Supabase so newer cloud updates are never overwritten by stale local state.
+            </p>
+          </section>
         </div>
       )}
     </AppShell>

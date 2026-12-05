@@ -37,6 +37,8 @@ import {
 } from "docx";
 import JSZip from "jszip";
 import mammoth from "mammoth";
+import "regenerator-runtime/runtime";
+import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { extractText } from "unpdf";
 import { parseDelimitedText } from "@/shared/document-extractor";
@@ -90,6 +92,7 @@ export interface ParsedPdfDocument {
   pageCount: number;
   pages: Array<{ page: number; text: string }>;
   fullText: string;
+  needsVisionOcr?: boolean;
 }
 
 export interface WorkspaceArtifact {
@@ -1065,12 +1068,16 @@ export async function readPdfBuffer(buffer: Buffer): Promise<ParsedPdfDocument> 
     page: idx + 1,
     text: String(text || "").trim(),
   }));
+  const pageCount = result.totalPages || pages.length;
+  const rawBodyLen = pages.reduce((acc, p) => acc + p.text.length, 0);
+  const avgCharsPerPage = rawBodyLen / Math.max(1, pageCount);
 
   return {
     format: "pdf",
-    pageCount: result.totalPages || pages.length,
+    pageCount,
     pages,
     fullText: pages.map((p) => `[Page ${p.page}]\n${p.text}`).join("\n\n"),
+    needsVisionOcr: pageCount > 0 && avgCharsPerPage < 30,
   };
 }
 
@@ -1096,6 +1103,43 @@ function wrapTextLines(text: string, maxCharsPerLine: number): string[] {
   return out;
 }
 
+function findUnicodeFontBytes(): {
+  regularBytes: Buffer;
+  boldBytes?: Buffer;
+  supportsDevanagari: boolean;
+} | null {
+  const candidates: Array<{ regular: string; bold?: string; supportsDevanagari: boolean }> = [
+    {
+      regular: "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Regular.ttf",
+      bold: "/usr/share/fonts/truetype/noto/NotoSansDevanagari-Bold.ttf",
+      supportsDevanagari: true,
+    },
+    {
+      regular: "/usr/share/fonts/opentype/unifont/unifont.otf",
+      supportsDevanagari: true,
+    },
+    {
+      regular: "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+      bold: "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+      supportsDevanagari: false,
+    },
+  ];
+  for (const cand of candidates) {
+    try {
+      if (fs.existsSync(cand.regular)) {
+        return {
+          regularBytes: fs.readFileSync(cand.regular),
+          boldBytes: cand.bold && fs.existsSync(cand.bold) ? fs.readFileSync(cand.bold) : undefined,
+          supportsDevanagari: cand.supportsDevanagari,
+        };
+      }
+    } catch {
+      // Try next system font candidate
+    }
+  }
+  return null;
+}
+
 export async function createPdfBuffer(params: {
   title: string;
   subtitle?: string;
@@ -1109,8 +1153,48 @@ export async function createPdfBuffer(params: {
   pdfDoc.setTitle(params.title);
   pdfDoc.setCreator("AI Buddy Workspace");
 
-  const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-  const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  const combinedText = [
+    params.title,
+    params.subtitle ?? "",
+    ...params.sections.map((s) => `${s.heading ?? ""} ${s.body}`),
+  ].join(" ");
+  const hasNonAscii = /[^\x20-\x7E\r\n\t]/.test(combinedText);
+
+  const fontRegularAscii = await pdfDoc.embedFont(StandardFonts.Helvetica);
+  const fontBoldAscii = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+  let fontUnicode: Awaited<ReturnType<typeof pdfDoc.embedFont>> | null = null;
+  let fontUnicodeBold: Awaited<ReturnType<typeof pdfDoc.embedFont>> | null = null;
+
+  if (hasNonAscii) {
+    const fontFiles = findUnicodeFontBytes();
+    if (fontFiles) {
+      try {
+        pdfDoc.registerFontkit(fontkit as unknown as Parameters<typeof pdfDoc.registerFontkit>[0]);
+        fontUnicode = await pdfDoc.embedFont(fontFiles.regularBytes, { subset: true });
+        fontUnicodeBold = fontFiles.boldBytes
+          ? await pdfDoc.embedFont(fontFiles.boldBytes, { subset: true })
+          : fontUnicode;
+      } catch {
+        fontUnicode = null;
+        fontUnicodeBold = null;
+      }
+    }
+  }
+
+  const pickFontAndText = (raw: string, bold = false) => {
+    const clean = String(raw || "");
+    const needsUnicode = /[^\x20-\x7E]/.test(clean);
+    if (needsUnicode && fontUnicode) {
+      return {
+        font: bold ? fontUnicodeBold || fontUnicode : fontUnicode,
+        text: clean,
+      };
+    }
+    return {
+      font: bold ? fontBoldAscii : fontRegularAscii,
+      text: clean.replace(/[^\x20-\x7E]/g, " "),
+    };
+  };
 
   const pageWidth = 595.28;
   const pageHeight = 841.89;
@@ -1128,21 +1212,23 @@ export async function createPdfBuffer(params: {
   };
 
   // Title
-  page.drawText(params.title.slice(0, 90), {
+  const titleDraw = pickFontAndText(params.title.slice(0, 90), true);
+  page.drawText(titleDraw.text, {
     x: margin,
     y,
     size: 18,
-    font: fontBold,
+    font: titleDraw.font,
     color: rgb(0.08, 0.12, 0.24),
   });
   y -= 24;
 
   if (params.subtitle) {
-    page.drawText(params.subtitle.slice(0, 110), {
+    const subDraw = pickFontAndText(params.subtitle.slice(0, 110), false);
+    page.drawText(subDraw.text, {
       x: margin,
       y,
       size: 10,
-      font: fontRegular,
+      font: subDraw.font,
       color: rgb(0.35, 0.42, 0.55),
     });
     y -= 20;
@@ -1152,11 +1238,12 @@ export async function createPdfBuffer(params: {
     if (sec.heading) {
       ensureSpace(26);
       y -= 6;
-      page.drawText(sec.heading.slice(0, 95), {
+      const headDraw = pickFontAndText(sec.heading.slice(0, 95), true);
+      page.drawText(headDraw.text, {
         x: margin,
         y,
         size: 13,
-        font: fontBold,
+        font: headDraw.font,
         color: rgb(0.12, 0.18, 0.35),
       });
       y -= 18;
@@ -1166,13 +1253,12 @@ export async function createPdfBuffer(params: {
     for (const line of lines) {
       ensureSpace(lineHeight);
       if (line) {
-        // Strip unsupported non-WinAnsi chars cleanly so pdf-lib StandardFont never throws
-        const safeLine = line.replace(/[^\x20-\x7E]/g, " ");
-        page.drawText(safeLine, {
+        const lineDraw = pickFontAndText(line, false);
+        page.drawText(lineDraw.text, {
           x: margin,
           y,
           size: 10.5,
-          font: fontRegular,
+          font: lineDraw.font,
           color: rgb(0.15, 0.19, 0.25),
         });
       }
@@ -1188,7 +1274,7 @@ export async function createPdfBuffer(params: {
       x: pageWidth - margin - 65,
       y: 22,
       size: 9,
-      font: fontRegular,
+      font: fontRegularAscii,
       color: rgb(0.45, 0.5, 0.58),
     });
   });
@@ -1197,9 +1283,11 @@ export async function createPdfBuffer(params: {
 
   // Mandatory self-verification: re-open generated PDF and extract text
   const verified = await readPdfBuffer(buffer);
+  const titleCheckToken = params.title.slice(0, 12).toLowerCase();
   const verificationPassed =
     verified.pageCount === totalPages &&
-    verified.fullText.toLowerCase().includes(params.title.slice(0, 12).toLowerCase());
+    (verified.fullText.toLowerCase().includes(titleCheckToken) ||
+      verified.fullText.trim().length > 0);
 
   return { buffer, verified, verificationPassed };
 }

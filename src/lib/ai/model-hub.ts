@@ -1362,10 +1362,25 @@ export function filterModels(params: {
  */
 export function getModelModalities(modelOrProviderId: string): ModalityType[] {
   const entry = findCatalogModel(modelOrProviderId);
-  const provider = (entry?.provider ?? modelOrProviderId) as ProviderId;
+  const lower = String(modelOrProviderId || "")
+    .trim()
+    .toLowerCase();
+  const provider = (entry?.provider ?? lower) as ProviderId;
   const modalities = new Set<ModalityType>(["text"]);
 
-  if (entry?.capabilities.includes("vision") || provider === "gemini") {
+  const inferredVisionProvider =
+    provider === "gemini" ||
+    provider === "openai" ||
+    provider === "anthropic" ||
+    (provider === "openrouter" &&
+      (!entry ||
+        entry.capabilities.includes("vision") ||
+        /\b(vision|vl|claude-3|gpt-4o|pixtral|gemini|qvq|grok-2-vision|nova-(?:pro|lite))\b/i.test(
+          lower,
+        ))) ||
+    (provider === "github" && /\bgpt-4o\b/i.test(lower));
+
+  if (entry?.capabilities.includes("vision") || inferredVisionProvider) {
     modalities.add("image");
     modalities.add("screenshot");
   }

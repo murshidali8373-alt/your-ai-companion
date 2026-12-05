@@ -64,8 +64,7 @@ export const Route = createFileRoute("/api/public/extension/buddies")({
           }
         }
 
-        // Standard user custom buddy (either from DB or default template)
-        const customBuddy = customBuddiesList[0] || {
+        const fallbackCustomBuddy = {
           id: "user_custom_buddy_1",
           name: "My Custom Buddy",
           tagline: "Tailored to my workflow, forms and personal preferences",
@@ -75,6 +74,8 @@ export const Route = createFileRoute("/api/public/extension/buddies")({
           language: "hinglish",
           teaching_style: "step-by-step",
         };
+        const sourceCustomBuddies =
+          customBuddiesList.length > 0 ? customBuddiesList : [fallbackCustomBuddy];
 
         const visualMapping: Record<string, string> = {
           friendly: "general",
@@ -108,34 +109,39 @@ export const Route = createFileRoute("/api/public/extension/buddies")({
             accentColor: p.accent_color,
             outfit: visual.outfit,
             cue: visual.cue,
-            image: `/assets/buddy-${vKey}-3d.webp`,
+            image: visual.image || `/assets/buddy-${vKey}-3d.webp`,
             isCustom: false,
           };
         });
 
-        const formattedCustom = {
-          slug: `custom:${customBuddy.id}`,
-          name: customBuddy.name,
-          tagline: customBuddy.tagline || "Your personal customized companion",
-          expertise: customBuddy.expertise || ["Personalized Assistance"],
-          personality: customBuddy.personality || "Attentive and helpful",
-          teachingStyle: customBuddy.teaching_style || "practical",
-          defaultLanguage: customBuddy.language || "hinglish",
-          accentColor: customBuddy.accent_color || "ecommerce",
-          outfit: "teal",
-          cue: "parcel",
-          image: "/assets/buddy-ecommerce-3d.webp",
-          isCustom: true,
-          id: customBuddy.id,
-        };
+        const formattedCustomBuddies = sourceCustomBuddies.map((cb) => {
+          const vKey =
+            (cb.accent_color && cb.accent_color in BUDDY_VISUALS ? cb.accent_color : "ecommerce") as keyof typeof BUDDY_VISUALS;
+          const visual = BUDDY_VISUALS[vKey] || BUDDY_VISUALS.ecommerce;
+          return {
+            slug: `custom:${cb.id}`,
+            name: cb.name,
+            tagline: cb.tagline || "Your personal customized companion",
+            expertise: cb.expertise || ["Personalized Assistance"],
+            personality: cb.personality || "Attentive and helpful",
+            teachingStyle: cb.teaching_style || "practical",
+            defaultLanguage: cb.language || "hinglish",
+            accentColor: cb.accent_color || "ecommerce",
+            outfit: visual.outfit,
+            cue: visual.cue,
+            image: visual.image || `/assets/buddy-${vKey}-3d.webp`,
+            isCustom: true,
+            id: cb.id,
+          };
+        });
 
-        const all16Buddies = [...formattedPresets, formattedCustom];
+        const allBuddies = [...formattedPresets, ...formattedCustomBuddies];
 
         return extensionJsonResponse(request, {
           ok: true,
-          buddies: all16Buddies,
+          buddies: allBuddies,
           selectedBuddy: selectedCustomId ? `custom:${selectedCustomId}` : selectedSlug,
-          count: all16Buddies.length,
+          count: allBuddies.length,
         });
       },
     },

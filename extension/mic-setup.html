@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Buddy — Microphone Permission</title>
+    <style>
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #0b1120;
+        color: #f1f5f9;
+        display: flex;
+        min-height: 100vh;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+      }
+      .card {
+        max-width: 460px;
+        width: 100%;
+        background: #111a2e;
+        border: 1px solid #1e293b;
+        border-radius: 14px;
+        padding: 24px;
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 20px;
+      }
+      p {
+        margin: 0 0 16px;
+        font-size: 14px;
+        line-height: 1.5;
+        color: #cbd5e1;
+      }
+      button {
+        border: 0;
+        border-radius: 10px;
+        padding: 10px 16px;
+        font-size: 14px;
+        font-weight: 600;
+        cursor: pointer;
+        background: #14b8a6;
+        color: #042f2e;
+      }
+      button:disabled {
+        opacity: 0.6;
+        cursor: wait;
+      }
+      .status {
+        margin-top: 16px;
+        padding: 12px;
+        border-radius: 10px;
+        background: #0f172a;
+        border: 1px solid #1e293b;
+        font-size: 13px;
+        color: #94a3b8;
+      }
+      .status.ok {
+        border-color: #10b981;
+        color: #a7f3d0;
+      }
+      .status.err {
+        border-color: #ef4444;
+        color: #fecaca;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Allow Microphone for AI Buddy</h1>
+      <p>
+        Chrome side panels cannot display the permission popup directly. Click below once to allow
+        microphone access for AI Buddy voice &amp; Live Mode, then return to the side panel.
+      </p>
+      <button id="grantMicBtn" type="button">Enable Microphone Access</button>
+      <div id="micStatus" class="status" role="status">
+        Waiting to request microphone permission…
+      </div>
+    </main>
+    <script src="mic-setup.js"></script>
+  </body>
+</html>

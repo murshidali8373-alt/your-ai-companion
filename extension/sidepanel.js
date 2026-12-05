@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const DEFAULT_BASE = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
+const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
 const RESTRICTED =
   /^(chrome|edge|about|chrome-extension|devtools|view-source):|chromewebstore\.google\.com|chrome\.google\.com\/webstore/;
 
@@ -2085,6 +2085,10 @@ function maybeAutoActivateMic({ reason = "incomplete_command", deferUntilSpeechE
   const attemptStart = () => {
     if (isLiveVoiceMode || isRecognizing || busy || pendingAction) return;
     if (!pendingSlot && !activeFormSession?.awaitingField) return;
+    if (window.AiBuddyVoiceGuard?.claimAutoMicTurn) {
+      const turnKey = `${reason}:${pendingSlot?.type || activeFormSession?.awaitingField || "slot"}`;
+      if (!window.AiBuddyVoiceGuard.claimAutoMicTurn(turnKey)) return;
+    }
     startVoiceListening();
   };
 
@@ -2176,6 +2180,9 @@ let liveVoiceState = "idle"; // "idle" | "listening" | "processing" | "respondin
 let liveVoiceRestartTimer = null;
 let activeAskSeq = 0;
 let cancelledAskSeq = 0;
+if (typeof globalThis !== "undefined" && globalThis.__aiBuddyActiveAskRequestId === undefined) {
+  globalThis.__aiBuddyActiveAskRequestId = null;
+}
 let liveTextDebounceTimer = null;
 let isComposingPromptInput = false;
 let lastLiveSubmittedSig = "";
@@ -3169,8 +3176,16 @@ function getLiveTextDebounceDelayMs(rawText) {
 function cancelActiveLiveTurn({ resumeListening = isLiveVoiceMode, reason = "interrupted" } = {}) {
   clearLiveTextDebounceTimer();
   clearLiveRestartTimer();
+  (typeof globalThis !== "undefined" ? globalThis.AiBuddyVoiceGuard : null)?.clearPendingFinalTranscript?.();
   if (activeAskSeq > cancelledAskSeq) {
     cancelledAskSeq = activeAskSeq;
+  }
+  const reqToCancel = (typeof globalThis !== "undefined" && globalThis.__aiBuddyActiveAskRequestId) || "*";
+  if (typeof globalThis !== "undefined") {
+    globalThis.__aiBuddyActiveAskRequestId = null;
+  }
+  if (typeof sendRuntimeMessage === "function") {
+    sendRuntimeMessage({ type: "CANCEL_REQUEST", requestId: reqToCancel, reason }).catch(() => {});
   }
   if (isBuddySpeaking) {
     interruptBuddySpeech({ resumeListening: false });
@@ -3382,20 +3397,31 @@ if (SpeechRecognition) {
     }
     const finalClean = finalText.trim();
     if (finalClean) {
+      const voiceGuard = typeof globalThis !== "undefined" ? globalThis.AiBuddyVoiceGuard : null;
+      if (voiceGuard?.isEchoTranscript?.(finalClean)) {
+        return;
+      }
       if ($("promptInput")) {
         $("promptInput").value = "";
         $("promptInput").style.height = "auto";
       }
       if (isLiveVoiceMode) {
         hideVoiceReviewBar();
-        const translit = transliterateDevanagariLocal(finalClean);
-        const submitText = translit || finalClean;
-        updateVoiceUiState("processing", `Live voice: "${finalClean}"`);
-        submitLiveTurn(submitText, {
-          fromVoice: true,
-          rawTranscript: finalClean,
-          transliteratedTranscript: submitText,
-        });
+        const commitLiveVoice = (committedText) => {
+          const translit = transliterateDevanagariLocal(committedText);
+          const submitText = translit || committedText;
+          updateVoiceUiState("processing", `Live voice: "${committedText}"`);
+          submitLiveTurn(submitText, {
+            fromVoice: true,
+            rawTranscript: committedText,
+            transliteratedTranscript: submitText,
+          });
+        };
+        if (voiceGuard?.scheduleDebouncedFinalTranscript) {
+          voiceGuard.scheduleDebouncedFinalTranscript(finalClean, commitLiveVoice);
+        } else {
+          commitLiveVoice(finalClean);
+        }
       } else {
         updateVoiceUiState("idle", `Maine ye suna: "${finalClean}"`);
         showVoiceReviewBar(finalClean);
@@ -3433,7 +3459,15 @@ if (SpeechRecognition) {
     if (code === "not-allowed" || code === "audio-capture") {
       isLiveVoiceMode = false;
       pendingAutoMicRequest = null;
-      appendHistory("buddy", `🎤 ${msg}`);
+      if (code === "not-allowed") {
+        appendHistory("buddy", `🎤 ${msg} Tap "Allow Mic Tab" if Chrome blocked side-panel permission.`, {
+          actionButtonLabel: "Allow Mic Tab",
+          onActionButtonClick: () =>
+            (typeof globalThis !== "undefined" ? globalThis.AiBuddyVoiceGuard : null)?.openMicPermissionSetup?.(),
+        });
+      } else {
+        appendHistory("buddy", `🎤 ${msg}`);
+      }
     }
     updateVoiceUiState("error", msg);
     if (!busy) setRigEmotion("concerned", "Mic Notice");
@@ -4786,6 +4820,8 @@ function speakResponse(text, finishEmotion = "idle", speechOpts = {}) {
     settled = true;
     clearSpeechTimers();
     isBuddySpeaking = false;
+    const vgEnd = typeof globalThis !== "undefined" ? globalThis.AiBuddyVoiceGuard : null;
+    vgEnd?.noteTtsEnded?.(spokenText);
     stopSpeechMouthCycle();
     buddy3dViewer?.setSpeaking(false);
     if (currentEmotion !== "privacy") {
@@ -4794,11 +4830,12 @@ function speakResponse(text, finishEmotion = "idle", speechOpts = {}) {
     if (isLiveVoiceMode && !busy && !pendingAction) {
       updateVoiceUiState("listening", "Live conversation: listening…");
       clearLiveRestartTimer();
+      const restartDelayMs = Math.max(360, vgEnd?.ECHO_COOLDOWN_MS || 520);
       liveVoiceRestartTimer = setTimeout(() => {
         if (isLiveVoiceMode && !busy && !isBuddySpeaking && !isRecognizing) {
           startVoiceListening();
         }
-      }, 360);
+      }, restartDelayMs);
     } else if ((autoListenReason || pendingAutoListenAfterSpeech) && !busy && !pendingAction) {
       const reason = autoListenReason || "missing_value";
       pendingAutoListenAfterSpeech = false;
@@ -4818,6 +4855,7 @@ function speakResponse(text, finishEmotion = "idle", speechOpts = {}) {
   try {
     window.speechSynthesis.cancel();
     isBuddySpeaking = true;
+    (typeof globalThis !== "undefined" ? globalThis.AiBuddyVoiceGuard : null)?.noteTtsStarted?.(spokenText);
     updateVoiceUiState(
       isLiveVoiceMode ? "responding" : "speaking",
       "Speaking… (tap Interrupt to speak)",
@@ -10676,6 +10714,39 @@ async function sendQuery(question, intent, options = {}) {
     }
   }
 
+  window.AiBuddyVoiceGuard?.resetAutoMicTurn?.();
+
+  // Direct HTML5/Site Media Control routing (pause / resume / play / mute / next / previous / volume / status)
+  const mediaMatch = trimmed.match(
+    /^(?:(?:please|buddy|bhai)\s+)?(?:(pause|stop|mute|unmute|resume|play|next(?:\s+track|\s+song)?|previous(?:\s+track|\s+song)?|media\s+status)\s*(?:the\s+)?(?:music|song|audio|video|playback|media)?|(?:music|song|audio|video|playback|media)\s+(pause|stop|mute|unmute|resume|play|next|previous|status)\s*(?:karo|kar\s*do|kro)?)[.!?\s]*$/i,
+  );
+  if (mediaMatch) {
+    const rawCmd = (mediaMatch[1] || mediaMatch[2] || "").toLowerCase().trim();
+    const normalizedCmd = rawCmd.startsWith("next")
+      ? "next"
+      : rawCmd.startsWith("prev")
+        ? "previous"
+        : rawCmd.includes("status")
+          ? "status"
+          : rawCmd === "stop"
+            ? "pause"
+            : rawCmd;
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    const mRes = await sendRuntimeMessage({
+      type: "CONTROL_MEDIA",
+      command: normalizedCmd,
+    }).catch((err) => ({ ok: false, status: "failed", message: err?.message || "Media error" }));
+    const mediaMsg =
+      mRes?.message ||
+      (mRes?.status === "verified"
+        ? `Media action "${normalizedCmd}" verified.`
+        : `Media action "${normalizedCmd}" ${mRes?.status || "unverified"}.`);
+    appendHistory("buddy", mediaMsg);
+    if ($("statusText")) $("statusText").textContent = mediaMsg;
+    return;
+  }
+
   // 1. Unified Natural Language Browser Action Intent Parser & Dispatcher
   const parsed = parseActionIntent(trimmed, parserCtx);
   if (parsed.type !== "CONFIRM_PENDING" && parsed.type !== "CANCEL_PENDING") {
@@ -10697,6 +10768,10 @@ async function sendQuery(question, intent, options = {}) {
   }
 
   const myAskSeq = ++activeAskSeq;
+  const myReqId = `req_${Date.now().toString(36)}_${myAskSeq}`;
+  if (typeof globalThis !== "undefined") {
+    globalThis.__aiBuddyActiveAskRequestId = myReqId;
+  }
   busy = true;
   if (isLiveVoiceMode) {
     updateVoiceUiState("processing", "Thinking & reasoning…");
@@ -10816,6 +10891,8 @@ async function sendQuery(question, intent, options = {}) {
     };
     const res = await sendRuntimeMessage({
       type: "ASK",
+      correlationId: myReqId,
+      requestId: myReqId,
       question: trimmed,
       intent: finalIntent,
       actionContext: actionContextPayload,
@@ -10830,7 +10907,10 @@ async function sendQuery(question, intent, options = {}) {
       autoRouting: isAutoRouting,
     });
 
-    if (myAskSeq <= cancelledAskSeq || myAskSeq !== activeAskSeq) {
+    if (typeof globalThis !== "undefined" && globalThis.__aiBuddyActiveAskRequestId === myReqId) {
+      globalThis.__aiBuddyActiveAskRequestId = null;
+    }
+    if (myAskSeq <= cancelledAskSeq || myAskSeq !== activeAskSeq || res?.cancelled) {
       hideChatLoadingSpinner();
       return;
     }
@@ -11448,6 +11528,9 @@ async function sendQuery(question, intent, options = {}) {
     });
   } finally {
     if (myAskSeq === activeAskSeq) {
+      if (typeof globalThis !== "undefined") {
+        globalThis.__aiBuddyActiveAskRequestId = null;
+      }
       hideChatLoadingSpinner();
       busy = false;
       $("sendBtn").disabled = false;
@@ -14178,6 +14261,9 @@ async function performSignOut() {
       BuddyChatScroll.reset();
     }
     if ($("taskPlanCard")) $("taskPlanCard").hidden = true;
+    await (typeof globalThis !== "undefined" ? globalThis.AiBuddySyncEngine : null)
+      ?.clearSensitiveStateOnSignOut?.()
+      .catch(() => null);
     await sendRuntimeMessage({ type: "SIGN_OUT" }).catch(() => null);
     await render();
     await loadSettingsTab();
@@ -14663,9 +14749,20 @@ async function loadMemories() {
     await persistGuestSessionFromResponse(res, data);
     if (data?.ok && Array.isArray(data.memories)) {
       const localList = await getLocalMemoriesStore();
-      const merged = [...data.memories];
-      for (const lm of localList) {
-        if (!merged.some((m) => m.key === lm.key)) merged.push(lm);
+      let merged = null;
+      if (window.AiBuddySyncEngine?.mergeVersionedCollection) {
+        const resMerge = window.AiBuddySyncEngine.mergeVersionedCollection(
+          localList,
+          data.memories,
+          "key",
+        );
+        merged = resMerge.mergedActive;
+        window.AiBuddySyncEngine.updateSyncStatus?.({ lastSyncAt: new Date().toISOString(), status: "synced" });
+      } else {
+        merged = [...data.memories];
+        for (const lm of localList) {
+          if (!merged.some((m) => m.key === lm.key)) merged.push(lm);
+        }
       }
       await setLocalMemoriesStore(merged);
       setMemoriesStatus("");
@@ -14804,11 +14901,28 @@ if ($("saveMemoryBtn")) {
       }
 
       const existing = await getLocalMemoriesStore();
+      const nowIso = new Date().toISOString();
+      const prevRec = existing.find((m) => m.key === key);
       const updated = [
-        { key, value, kind, created_at: new Date().toISOString() },
+        {
+          key,
+          value,
+          kind,
+          version: Number(prevRec?.version || 0) + 1,
+          updated_at: nowIso,
+          created_at: prevRec?.created_at || nowIso,
+        },
         ...existing.filter((m) => m.key !== key),
       ];
       await setLocalMemoriesStore(updated);
+      if (savedOfflineOnly && window.AiBuddySyncEngine?.enqueueOutboxMutation) {
+        await window.AiBuddySyncEngine.enqueueOutboxMutation({
+          scope: window.AiBuddySyncEngine.getScopeKey(session),
+          kind: "memory",
+          op: "upsert",
+          payload: { key, value, kind, scope: "long_term" },
+        });
+      }
 
       $("addMemoryForm").hidden = true;
       if ($("memKeyInput")) $("memKeyInput").value = "";
@@ -16211,6 +16325,46 @@ function populateModelSelectorWithDiscovery(catalogModels, currentVal) {
   validateSelectedModelAgainstDiscovery(resolvedVal, selectedProvider);
 }
 
+async function resolveVaultProviderHints() {
+  if (typeof globalThis.AiBuddyKeyVault?.listConfiguredProviderHints === "function") {
+    try {
+      return (await globalThis.AiBuddyKeyVault.listConfiguredProviderHints()) || {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+async function resolveVaultProviderKey(providerId, legacyFallback = null) {
+  const target = providerId && providerId !== "auto" ? providerId : "gemini";
+  if (typeof globalThis.AiBuddyKeyVault?.getProviderKey === "function") {
+    try {
+      const k = await globalThis.AiBuddyKeyVault.getProviderKey(target);
+      if (k) return k;
+    } catch {}
+  }
+  if (typeof legacyFallback === "string" && legacyFallback.trim()) {
+    return legacyFallback.trim();
+  }
+  return null;
+}
+
+async function refreshKeyUiForActiveProvider(providerId) {
+  const target = providerId && providerId !== "auto" ? providerId : "gemini";
+  const hints = await resolveVaultProviderHints();
+  const { userApiKey } = await chrome.storage.local.get(["userApiKey"]).catch(() => ({}));
+  const inferredLegacy = inferProviderFromApiKeyLocal(userApiKey);
+  const targetHint = hints[target]?.keyHint || null;
+  const legacyMatchesTarget = Boolean(
+    typeof userApiKey === "string" &&
+      userApiKey.trim() &&
+      (!inferredLegacy || inferredLegacy === target),
+  );
+  const hasKeyForTarget = Boolean(targetHint || legacyMatchesTarget);
+  syncSettingsApiKeyUi(hasKeyForTarget, !hasKeyForTarget, targetHint);
+}
+
 async function selectProvider(providerId) {
   if (!providerId) return;
   if (providerId === "auto" && !autoRoutingEnabled) {
@@ -16250,6 +16404,7 @@ async function selectProvider(providerId) {
     row.classList.toggle("active", isSel);
     row.setAttribute("aria-pressed", isSel ? "true" : "false");
   });
+  refreshKeyUiForActiveProvider(providerId).catch(() => {});
 }
 
 function renderProviderRowsSafe(list, providers, detailResolver) {
@@ -16284,17 +16439,22 @@ function renderProviderRowsSafe(list, providers, detailResolver) {
   });
 }
 
-function hasAnyConfiguredProvider(userApiKey) {
+function hasAnyConfiguredProvider(userApiKey, vaultHints = null) {
   const anyServer = Object.values(cachedProviderStatuses || {}).some(
     (p) => Boolean(p?.configured || p?.status === "connected"),
   );
-  return anyServer || Boolean(userApiKey && String(userApiKey).trim());
+  const anyVault = Boolean(
+    vaultHints &&
+      typeof vaultHints === "object" &&
+      Object.values(vaultHints).some((h) => Boolean(h?.configured)),
+  );
+  return anyServer || anyVault || Boolean(userApiKey && String(userApiKey).trim());
 }
 
-function syncFirstRunProviderBanner(forceShow = false, userApiKey = null) {
+function syncFirstRunProviderBanner(forceShow = false, userApiKey = null, vaultHints = null) {
   const banner = $("firstRunProviderBanner");
   const textEl = $("firstRunProviderBannerText");
-  const configured = hasAnyConfiguredProvider(userApiKey);
+  const configured = hasAnyConfiguredProvider(userApiKey, vaultHints);
   const shouldShow = forceShow || !configured;
   if (banner) {
     banner.hidden = !shouldShow;
@@ -16336,7 +16496,7 @@ async function loadModelHubStatus() {
       preferredModel,
       selectedProvider: storedProvider,
       autoRoutingEnabled: storedAuto,
-      userApiKey,
+      userApiKey: legacyStoredKey,
       customBaseUrl,
     } = await chrome.storage.local.get([
       "preferredModel",
@@ -16345,17 +16505,32 @@ async function loadModelHubStatus() {
       "userApiKey",
       "customBaseUrl",
     ]);
-    const hasSavedKey = Boolean(typeof userApiKey === "string" && userApiKey.trim());
-    syncSettingsApiKeyUi(hasSavedKey, !hasSavedKey);
-    const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
+    const vaultHints = await resolveVaultProviderHints();
     autoRoutingEnabled = Boolean(storedAuto);
-    selectedProvider =
+    const initialProv =
       storedProvider && (storedProvider !== "auto" || autoRoutingEnabled)
         ? storedProvider
-        : inferredKeyProv || "gemini";
+        : Object.keys(vaultHints)[0] || inferProviderFromApiKeyLocal(legacyStoredKey) || "gemini";
+    selectedProvider = initialProv;
     if ($("autoRoutingToggle")) $("autoRoutingToggle").checked = autoRoutingEnabled;
 
+    const targetVaultProv = initialProv === "auto" ? "gemini" : initialProv;
+    const resolvedVaultKey = await resolveVaultProviderKey(targetVaultProv, legacyStoredKey);
+    const userApiKey = resolvedVaultKey || (typeof legacyStoredKey === "string" ? legacyStoredKey : null);
+    const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
+    const activeHint =
+      vaultHints[targetVaultProv]?.keyHint ||
+      (userApiKey ? AiBuddyKeyVault?.buildMaskedHint?.(userApiKey) : null);
+    const hasSavedKeyForActive = Boolean(
+      vaultHints[targetVaultProv]?.configured ||
+        (typeof userApiKey === "string" &&
+          userApiKey.trim() &&
+          (!inferredKeyProv || inferredKeyProv === targetVaultProv || initialProv === "auto")),
+    );
+    syncSettingsApiKeyUi(hasSavedKeyForActive, !hasSavedKeyForActive, activeHint);
+
     const modelHeaders = await buildSidepanelAuthHeaders({ "Content-Type": "application/json" });
+    const configuredProvidersHint = Object.keys(vaultHints).filter((k) => vaultHints[k]?.configured);
     const res = await fetchExtensionApiWithProxy(
       "/api/public/extension/models",
       {
@@ -16368,6 +16543,7 @@ async function loadModelHubStatus() {
           customBaseUrl: customBaseUrl || undefined,
           selectedModel: preferredModel || undefined,
           selectedProvider,
+          configuredProvidersHint,
         }),
       },
       8000,
@@ -16378,8 +16554,10 @@ async function loadModelHubStatus() {
       cachedModelDiscovery = data.discovery && typeof data.discovery === "object" ? data.discovery : {};
       if (data.providers && data.providers.length > 0) {
         data.providers.forEach((p) => {
+          const matchesVault = Boolean(vaultHints[p.id]?.configured);
           const matchesLocalKey =
-            Boolean(userApiKey) && (inferredKeyProv ? p.id === inferredKeyProv : p.id === "gemini");
+            matchesVault ||
+            (Boolean(userApiKey) && (inferredKeyProv ? p.id === inferredKeyProv : p.id === "gemini"));
           const effectiveConfigured = p.configured || matchesLocalKey;
           const statusLabel = effectiveConfigured
             ? "Connected"
@@ -16389,6 +16567,7 @@ async function loadModelHubStatus() {
           cachedProviderStatuses[p.id] = {
             ...p,
             configured: effectiveConfigured,
+            keyHint: vaultHints[p.id]?.keyHint || null,
             status: effectiveConfigured
               ? "connected"
               : p.supportsLocal
@@ -16423,15 +16602,16 @@ async function loadModelHubStatus() {
           const discCount = cachedModelDiscovery[p.id]?.ok
             ? ` · ${cachedModelDiscovery[p.id].models.length} live models`
             : "";
+          const vaultBadge = info.keyHint ? ` · Key ${info.keyHint}` : "";
           return info.configured
-            ? `${p.rateLimitNote || "Ready for inference"}${discCount}`
+            ? `${p.rateLimitNote || "Ready for inference"}${vaultBadge}${discCount}`
             : `Missing ${p.missingKeyName || `${p.id.toUpperCase()}_API_KEY`}`;
         });
 
         updateProviderNoticeUI(selectedProvider);
-        syncFirstRunProviderBanner(false, userApiKey);
+        syncFirstRunProviderBanner(false, userApiKey, vaultHints);
       } else {
-        syncFirstRunProviderBanner(true, userApiKey);
+        syncFirstRunProviderBanner(true, userApiKey, vaultHints);
       }
 
       populateModelSelectorWithDiscovery(data.models, preferredModel || "gemini-3.8-flash");
@@ -16447,17 +16627,27 @@ async function loadModelHubStatus() {
       }
     }
   } catch (err) {
-    const { userApiKey, preferredModel, customBaseUrl } = await chrome.storage.local
+    const { userApiKey: legacyStoredKey, preferredModel, customBaseUrl } = await chrome.storage.local
       .get(["userApiKey", "preferredModel", "customBaseUrl"])
       .catch(() => ({}));
-    const hasSavedKey = isRealKeyLocal(userApiKey);
-    syncSettingsApiKeyUi(hasSavedKey, !hasSavedKey);
-    const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
+    const vaultHints = await resolveVaultProviderHints();
+    const targetVaultProv = selectedProvider && selectedProvider !== "auto" ? selectedProvider : "gemini";
+    const resolvedVaultKey = await resolveVaultProviderKey(targetVaultProv, legacyStoredKey);
+    const userApiKey = resolvedVaultKey || (typeof legacyStoredKey === "string" ? legacyStoredKey : null);
+    const hasSavedKey =
+      Boolean(vaultHints[targetVaultProv]?.configured) || isRealKeyLocal(userApiKey);
+    syncSettingsApiKeyUi(
+      hasSavedKey,
+      !hasSavedKey,
+      vaultHints[targetVaultProv]?.keyHint || null,
+    );
+    const geminiKeyForDiscovery = await resolveVaultProviderKey("gemini", legacyStoredKey);
+    const inferredKeyProv = inferProviderFromApiKeyLocal(geminiKeyForDiscovery);
     cachedModelDiscovery = {};
-    if (hasSavedKey && (!inferredKeyProv || inferredKeyProv === "gemini")) {
+    if (isRealKeyLocal(geminiKeyForDiscovery) && (!inferredKeyProv || inferredKeyProv === "gemini")) {
       try {
         const gmRes = await fetchWithTimeout(
-          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(userApiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(geminiKeyForDiscovery)}`,
           {},
           5000,
         );
@@ -16500,17 +16690,20 @@ async function loadModelHubStatus() {
     const fallbackProviders = Object.values(DEFAULT_PROVIDER_META)
       .filter((p) => p.id !== "auto")
       .map((p) => {
+        const matchesVault = Boolean(vaultHints[p.id]?.configured);
         const configured =
-          (hasSavedKey && (inferredKeyProv ? p.id === inferredKeyProv : p.id === "gemini")) ||
+          matchesVault ||
+          (isRealKeyLocal(userApiKey) && (inferredKeyProv ? p.id === inferredKeyProv : p.id === "gemini")) ||
           (p.id === "ollama" && Boolean(typeof customBaseUrl === "string" && customBaseUrl.trim()));
         return {
           ...p,
           configured,
+          keyHint: vaultHints[p.id]?.keyHint || null,
           status: configured ? "connected" : "offline",
           statusLabel: configured
             ? p.id === "ollama"
               ? "Configured (Custom URL)"
-              : "Connected (Local Key)"
+              : "Connected (Vault Key)"
             : "Backend Offline",
         };
       });
@@ -16518,13 +16711,13 @@ async function loadModelHubStatus() {
       cachedProviderStatuses[p.id] = p;
     });
     updateProviderNoticeUI(selectedProvider);
-    syncFirstRunProviderBanner(false, userApiKey);
+    syncFirstRunProviderBanner(false, userApiKey, vaultHints);
     populateModelSelectorWithDiscovery(null, preferredModel || "gemini-3.8-flash");
     renderProviderRowsSafe(list, fallbackProviders, (_p, info) =>
       info.configured
         ? info.id === "ollama"
           ? "Custom Ollama endpoint saved locally"
-          : "Direct API key saved locally"
+          : `Encrypted vault key saved (${info.keyHint || "••••••••"})`
         : `Backend unreachable${errDetail} — cannot verify ${info.missingKeyName}`,
     );
   }
@@ -16606,9 +16799,12 @@ if ($("testActiveProviderBtn")) {
       pingBox.style.color = "var(--accent-cyan)";
       pingBox.textContent = `Checking ${info?.name || targetProv} connection…`;
     }
-    const { userApiKey, customBaseUrl } = await chrome.storage.local
+    const { userApiKey: legacyKey, customBaseUrl } = await chrome.storage.local
       .get(["userApiKey", "customBaseUrl"])
       .catch(() => ({}));
+    const lookupProv = targetProv === "auto" ? "gemini" : targetProv;
+    const vaultKey = await resolveVaultProviderKey(lookupProv, legacyKey);
+    const userApiKey = vaultKey || legacyKey;
     const inferredKeyProv = inferProviderFromApiKeyLocal(userApiKey);
     const keyMatchesTarget =
       Boolean(userApiKey) &&
@@ -16732,7 +16928,7 @@ function showSettingsApiKeyFeedback(message, isError = false) {
   }, 3200);
 }
 
-function syncSettingsApiKeyUi(hasSavedKey, showInput = !hasSavedKey) {
+function syncSettingsApiKeyUi(hasSavedKey, showInput = !hasSavedKey, maskedHint = null) {
   settingsHasSavedApiKey = Boolean(hasSavedKey);
   if ($("settingsApiKeyInput")) {
     $("settingsApiKeyInput").value = "";
@@ -16761,11 +16957,12 @@ function syncSettingsApiKeyUi(hasSavedKey, showInput = !hasSavedKey) {
   if ($("modelHubCancelUpdateApiKeyBtn")) {
     $("modelHubCancelUpdateApiKeyBtn").hidden = !(settingsHasSavedApiKey && showInput);
   }
+  const maskedText = `Saved encrypted (${maskedHint || "••••••••••••"})`;
   if ($("settingsApiKeyMaskedLabel") && settingsHasSavedApiKey) {
-    $("settingsApiKeyMaskedLabel").textContent = "Saved locally (••••••••••••)";
+    $("settingsApiKeyMaskedLabel").textContent = maskedText;
   }
   if ($("modelHubApiKeyMaskedLabel") && settingsHasSavedApiKey) {
-    $("modelHubApiKeyMaskedLabel").textContent = "Saved locally (••••••••••••)";
+    $("modelHubApiKeyMaskedLabel").textContent = maskedText;
   }
 }
 
@@ -16786,22 +16983,34 @@ async function saveSharedApiKey(rawVal, source) {
     return;
   }
   const inferredProv = inferProviderFromApiKeyLocal(val);
-  const updates = { userApiKey: val };
-  if (inferredProv && selectedProvider !== "auto") {
-    selectedProvider = inferredProv;
-    updates.selectedProvider = inferredProv;
+  const targetProv =
+    inferredProv ||
+    (source === "hub" && selectedProvider && selectedProvider !== "auto" ? selectedProvider : "gemini");
+  const updates = {};
+  if (targetProv && selectedProvider !== "auto") {
+    selectedProvider = targetProv;
+    updates.selectedProvider = targetProv;
   }
-  await chrome.storage.local.set(updates);
+  if (typeof globalThis.AiBuddyKeyVault?.saveProviderKey === "function") {
+    await globalThis.AiBuddyKeyVault.saveProviderKey(targetProv, val);
+    if (Object.keys(updates).length > 0) {
+      await chrome.storage.local.set(updates);
+    }
+  } else {
+    updates.userApiKey = val;
+    await chrome.storage.local.set(updates);
+  }
+  const hints = await resolveVaultProviderHints();
   warnedMissingProviders.clear();
-  syncSettingsApiKeyUi(true, false);
-  syncFirstRunProviderBanner(false, val);
+  syncSettingsApiKeyUi(true, false, hints[targetProv]?.keyHint || null);
+  syncFirstRunProviderBanner(false, val, hints);
   loadModelHubStatus();
-  const provName = inferredProv ? DEFAULT_PROVIDER_META[inferredProv]?.name || inferredProv : "AI";
-  feedbackFn(`✓ ${provName} API Key saved! Buddy is ready.`);
+  const provName = targetProv ? DEFAULT_PROVIDER_META[targetProv]?.name || targetProv : "AI";
+  feedbackFn(`✓ ${provName} API Key encrypted & saved! Other providers preserved.`);
 }
 
 async function loadSettingsTab() {
-  const { session, lastBase, permissionLevel, requireConsent, userApiKey } =
+  const { session, lastBase, permissionLevel, requireConsent, userApiKey: legacyKey } =
     await chrome.storage.local.get([
       "session",
       "lastBase",
@@ -16822,8 +17031,10 @@ async function loadSettingsTab() {
   if ($("settingsApiBaseInput")) {
     $("settingsApiBaseInput").value = normalizeBackendOrigin(session?.apiBase || lastBase);
   }
-  const hasSavedKey = Boolean(typeof userApiKey === "string" && userApiKey.trim());
-  syncSettingsApiKeyUi(hasSavedKey, !hasSavedKey);
+  const hints = await resolveVaultProviderHints();
+  const geminiVaultKey = await resolveVaultProviderKey("gemini", legacyKey);
+  const hasSavedKey = Boolean(hints.gemini?.configured || (typeof geminiVaultKey === "string" && geminiVaultKey.trim()));
+  syncSettingsApiKeyUi(hasSavedKey, !hasSavedKey, hints.gemini?.keyHint || null);
 
   if ($("settingsPermissionLevel")) {
     $("settingsPermissionLevel").value = permissionLevel || "assist";
@@ -16855,11 +17066,15 @@ if ($("modelHubCancelUpdateApiKeyBtn")) {
 
 if ($("modelHubClearApiKeyBtn")) {
   $("modelHubClearApiKeyBtn").onclick = async () => {
+    const targetProv = selectedProvider && selectedProvider !== "auto" ? selectedProvider : "gemini";
+    if (typeof globalThis.AiBuddyKeyVault?.removeProviderKey === "function") {
+      await globalThis.AiBuddyKeyVault.removeProviderKey(targetProv);
+    }
     await chrome.storage.local.remove("userApiKey");
     warnedMissingProviders.clear();
     syncSettingsApiKeyUi(false, true);
     loadModelHubStatus();
-    showModelHubApiKeyFeedback("✓ Key cleared. Buddy using configured backend or fallback.");
+    showModelHubApiKeyFeedback(`✓ ${targetProv} key cleared.`);
   };
 }
 
@@ -16900,11 +17115,14 @@ if ($("settingsCancelClearApiKeyBtn")) {
 
 if ($("settingsConfirmClearApiKeyBtn")) {
   $("settingsConfirmClearApiKeyBtn").onclick = async () => {
+    if (typeof globalThis.AiBuddyKeyVault?.removeProviderKey === "function") {
+      await globalThis.AiBuddyKeyVault.removeProviderKey("gemini");
+    }
     await chrome.storage.local.remove("userApiKey");
     warnedMissingProviders.clear();
     syncSettingsApiKeyUi(false, true);
     loadModelHubStatus();
-    showSettingsApiKeyFeedback("✓ Key cleared. Buddy using configured backend or fallback.");
+    showSettingsApiKeyFeedback("✓ Gemini key cleared. Other provider keys preserved.");
   };
 }
 
