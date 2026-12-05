@@ -94,6 +94,7 @@ export interface SanitizableReplyLike {
   targetField?: string | null;
   targetValue?: string | null;
   fields?: Record<string, string> | null;
+  draftContent?: { text?: string | null } | null;
 }
 
 /**
@@ -105,6 +106,7 @@ export function sanitizeSensitiveModelReply<T extends SanitizableReplyLike>(repl
     reply.answer || "",
     reply.clarificationQuestion || "",
     reply.calloutDescription || "",
+    reply.draftContent?.text || "",
   ];
   const asksSensitiveText = textsToCheck.some((t) => containsSensitiveOutputRequest(t));
   const targetsSensitiveField =
@@ -128,5 +130,6 @@ export function sanitizeSensitiveModelReply<T extends SanitizableReplyLike>(repl
     targetField: null,
     targetValue: null,
     fields: null,
+    ...(reply.draftContent !== undefined ? { draftContent: null } : {}),
   };
 }

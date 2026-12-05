@@ -2,7 +2,7 @@
 const RESTRICTED =
   /^(chrome|edge|about|chrome-extension|devtools|view-source):|chromewebstore\.google\.com|chrome\.google\.com\/webstore/;
 
-const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
+const DEFAULT_BASE = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
 
 if (typeof importScripts === "function") {
   try {
@@ -9752,13 +9752,26 @@ async function navigateTab(url, tabId) {
   if (!url || RESTRICTED.test(url)) {
     return { ok: false, message: "Cannot navigate to restricted browser URL." };
   }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(String(url).trim());
+  } catch {
+    return { ok: false, message: "Invalid navigation URL." };
+  }
+  if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+    return {
+      ok: false,
+      message: `Blocked unsupported URL scheme "${parsedUrl.protocol}". Only http and https are allowed.`,
+    };
+  }
+  const safeUrl = parsedUrl.toString();
   let targetTabId = tabId;
   if (!targetTabId) {
     const tab = await activeTab();
     targetTabId = tab?.id;
   }
   if (!targetTabId) {
-    const newTab = await chrome.tabs.create({ url });
+    const newTab = await chrome.tabs.create({ url: safeUrl });
     return { ok: true, tabId: newTab.id, url: newTab.url, navigated: true };
   }
 
@@ -9779,11 +9792,11 @@ async function navigateTab(url, tabId) {
     }, 10000);
   });
 
-  await chrome.tabs.update(targetTabId, { url });
+  await chrome.tabs.update(targetTabId, { url: safeUrl });
   const completed = await waitForLoad;
 
   const updatedTab = await chrome.tabs.get(targetTabId).catch(() => null);
-  const finalUrl = updatedTab?.url || url;
+  const finalUrl = updatedTab?.url || safeUrl;
   const isErrorPage = /^(?:chrome-error|about:neterror):/i.test(finalUrl);
   const isComplete = Boolean(completed || updatedTab?.status === "complete");
   const ok = !isErrorPage && isComplete;

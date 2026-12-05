@@ -67,6 +67,7 @@ import {
 } from "@/shared/listing-review";
 import { answerDeterministicCountQuery, buildGroundedHowTo } from "@/shared/silent-page-model";
 import { isShippingLabelCandidate } from "@/shared/label-crop";
+import { sanitizeSensitiveModelReply } from "@/shared/sensitive";
 
 import {
   runUnifiedOrchestrator,
@@ -113,6 +114,7 @@ export interface AskInput {
   activeTabId?: number | null;
   pageContextOverride?: PageContextType | null;
   hasPendingApproval?: boolean;
+  signal?: AbortSignal | null;
 }
 
 function sanitizeTextForPrompt(raw: string): string {
@@ -125,6 +127,14 @@ function sanitizeTextForPrompt(raw: string): string {
     );
 }
 
+const VISION_FAILOVER_PROVIDERS: ProviderId[] = [
+  "gemini",
+  "openai",
+  "openrouter",
+  "anthropic",
+  "github",
+];
+
 async function callVisionWithScreenshot(params: {
   provider: ProviderId;
   system: string;
@@ -134,20 +144,79 @@ async function callVisionWithScreenshot(params: {
   customBaseUrl?: string | null;
   preferredModel?: string | null;
   strictModel?: boolean;
-}): Promise<{ text: string; model: string; provider: ProviderId }> {
+  allowProviderFallback?: boolean;
+  signal?: AbortSignal | null;
+}): Promise<{
+  text: string;
+  model: string;
+  provider: ProviderId;
+  latencyMs: number;
+  fellBack: boolean;
+}> {
   const { callProviderWithMedia } = await import("./ai/provider-adapters.server");
+  const { isFallbackWorthy } = await import("./ai/errors");
   const visualPrompt = `${params.userText}\n\n[VISUAL INTELLIGENCE INSPECTION]\nInspect the visible screenshot carefully for:\n1) Primary visible buttons/controls and labels.\n2) Any blocking modals, cookie/promo overlays, or confirmation dialogs.\n3) Loading spinners, skeleton placeholders, or disabled submit controls.\n4) Inline validation warnings or unexpected visual UI changes.\nGround your reply strictly in what is visibly shown; never invent elements not seen.`;
-  return callProviderWithMedia({
-    provider: params.provider,
-    modelId: params.preferredModel ?? undefined,
-    systemPrompt: params.system,
-    userPrompt: visualPrompt,
-    mediaBase64: params.screenshotBase64,
-    mimeType: "image/jpeg",
-    userApiKey: params.userApiKey ?? undefined,
-    customBaseUrl: params.customBaseUrl ?? undefined,
-    allowModelFailover: !params.strictModel,
-  });
+  const started = Date.now();
+
+  const trimmedKey = params.userApiKey?.trim() || undefined;
+  const inferredKeyProv = trimmedKey ? inferProviderFromApiKey(trimmedKey) : undefined;
+  const attemptProviders: ProviderId[] = [params.provider];
+  if (params.allowProviderFallback) {
+    for (const candidateProv of VISION_FAILOVER_PROVIDERS) {
+      if (candidateProv === params.provider) continue;
+      if (
+        isProviderConfigured(
+          candidateProv,
+          trimmedKey ? (inferredKeyProv ?? candidateProv) : undefined,
+          params.customBaseUrl ?? undefined,
+        )
+      ) {
+        attemptProviders.push(candidateProv);
+      }
+    }
+  }
+
+  let lastErr: unknown;
+  for (let idx = 0; idx < attemptProviders.length; idx++) {
+    const prov = attemptProviders[idx]!;
+    if (params.signal?.aborted) {
+      throw new AiError("timeout", "Request was canceled by user.", { provider: prov });
+    }
+    const isPrimary = idx === 0;
+    const keyForProv =
+      trimmedKey && (!inferredKeyProv || inferredKeyProv === prov) ? trimmedKey : undefined;
+    try {
+      const res = await callProviderWithMedia({
+        provider: prov,
+        modelId: isPrimary ? (params.preferredModel ?? undefined) : undefined,
+        systemPrompt: params.system,
+        userPrompt: visualPrompt,
+        mediaBase64: params.screenshotBase64,
+        mimeType: "image/jpeg",
+        userApiKey: keyForProv,
+        customBaseUrl: isPrimary ? (params.customBaseUrl ?? undefined) : undefined,
+        allowModelFailover: !params.strictModel || !isPrimary,
+        signal: params.signal ?? undefined,
+      });
+      return {
+        ...res,
+        latencyMs: Date.now() - started,
+        fellBack: !isPrimary,
+      };
+    } catch (err) {
+      lastErr = err;
+      const aiErr = err instanceof AiError ? err : undefined;
+      if (
+        !params.allowProviderFallback ||
+        params.signal?.aborted ||
+        (aiErr && !isFallbackWorthy(aiErr)) ||
+        idx === attemptProviders.length - 1
+      ) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
 }
 
 export interface ProviderWarningInfo {
@@ -1781,6 +1850,8 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
             customBaseUrl: input.customBaseUrl ?? undefined,
             preferredModel: input.preferredModel,
             strictModel: hasExplicitModel || strictSelection,
+            allowProviderFallback: !strictSelection,
+            signal: input.signal ?? undefined,
           })
         : null;
 
@@ -1789,9 +1860,9 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
           text: visionResult.text,
           model: visionResult.model,
           provider: visionResult.provider,
-          latencyMs: 0,
-          attempts: 1,
-          fellBack: false,
+          latencyMs: visionResult.latencyMs,
+          attempts: visionResult.fellBack ? 2 : 1,
+          fellBack: visionResult.fellBack,
         }
       : await generate({
           system,
@@ -1802,9 +1873,10 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
           customBaseUrl: input.customBaseUrl ?? undefined,
           userProvider: routingDecision.effectiveProvider,
           allowProviderFallback: !strictSelection,
-          allowModelFailover: !hasExplicitModel,
+          allowModelFailover: !strictSelection,
+          signal: input.signal ?? undefined,
         });
-    const reply = parseBuddyReply(result.text);
+    let reply = parseBuddyReply(result.text);
     if (
       !isGeneralChat &&
       safeSnapshot &&
@@ -1818,6 +1890,7 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     if (untrustedContentWarning && !reply.answer.includes("Security Notice")) {
       reply.answer = `⚠️ ${untrustedContentWarning}\n\n${reply.answer}`;
     }
+    reply = sanitizeSensitiveModelReply(reply);
 
     const {
       element,
@@ -2391,6 +2464,8 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
             customBaseUrl: input.customBaseUrl ?? undefined,
             preferredModel: input.preferredModel,
             strictModel: hasExplicitModel || strictSelection,
+            allowProviderFallback: !strictSelection,
+            signal: input.signal ?? undefined,
           })
         : null;
 
@@ -2399,9 +2474,9 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
           text: visionResult.text,
           model: visionResult.model,
           provider: visionResult.provider,
-          latencyMs: 0,
-          attempts: 1,
-          fellBack: false,
+          latencyMs: visionResult.latencyMs,
+          attempts: visionResult.fellBack ? 2 : 1,
+          fellBack: visionResult.fellBack,
         }
       : await generate({
           system,
@@ -2412,10 +2487,11 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
           customBaseUrl: input.customBaseUrl ?? undefined,
           userProvider: routingDecision.effectiveProvider,
           allowProviderFallback: !strictSelection,
-          allowModelFailover: !hasExplicitModel,
+          allowModelFailover: !strictSelection,
+          signal: input.signal ?? undefined,
         });
 
-    const reply = parseBuddyReply(result.text);
+    let reply = parseBuddyReply(result.text);
     if (
       !isGeneralChat &&
       safeSnapshot &&
@@ -2429,6 +2505,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
     if (untrustedContentWarning && !reply.answer.includes("Security Notice")) {
       reply.answer = `⚠️ ${untrustedContentWarning}\n\n${reply.answer}`;
     }
+    reply = sanitizeSensitiveModelReply(reply);
     const {
       element: resolved,
       highlightSelector,

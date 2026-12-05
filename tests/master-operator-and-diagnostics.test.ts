@@ -704,7 +704,7 @@ describe("AI Buddy 2.0 — Diagnostics, Correlation Tracing, Music Assistant & C
     expect(parseIntent("Is form ko review karo, submit mat karna.").type).toBe("ASK");
 
     // Verify authoritative Shared App URL across docs & extension & download page
-    const PROD_URL = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
+    const PROD_URL = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
     for (const rel of [
       "extension/background.js",
       "extension/sidepanel.js",
@@ -714,7 +714,7 @@ describe("AI Buddy 2.0 — Diagnostics, Correlation Tracing, Music Assistant & C
     ]) {
       const txt = fs.readFileSync(path.join(ROOT, rel), "utf8");
       expect(txt).toContain(PROD_URL);
-      expect(txt).not.toContain("asfavkynho62d5znlmqa5n");
+      expect(txt).not.toContain("eeu52wqogcw5tcptsmhvmw");
     }
 
     // Verify fetchExtensionApiWithProxy forwards safe x-user-* headers to PROXY_EXTENSION_API

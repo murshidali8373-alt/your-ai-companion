@@ -237,7 +237,8 @@ var AiBuddyShared = (() => {
     const textsToCheck = [
       reply.answer || "",
       reply.clarificationQuestion || "",
-      reply.calloutDescription || ""
+      reply.calloutDescription || "",
+      reply.draftContent?.text || ""
     ];
     const asksSensitiveText = textsToCheck.some((t) => containsSensitiveOutputRequest(t));
     const targetsSensitiveField = typeof reply.targetField === "string" && SENSITIVE_KEY_PATTERN.test(reply.targetField) || Boolean(reply.fields && Object.keys(reply.fields).some((k) => SENSITIVE_KEY_PATTERN.test(k)));
@@ -256,7 +257,8 @@ var AiBuddyShared = (() => {
       actionType: null,
       targetField: null,
       targetValue: null,
-      fields: null
+      fields: null,
+      ...reply.draftContent !== void 0 ? { draftContent: null } : {}
     };
   }
 
@@ -1659,10 +1661,23 @@ var AiBuddyShared = (() => {
     };
   }
   function approveBulkActionBatch(plan, approvedLimit) {
-    const limit = typeof approvedLimit === "number" && Number.isFinite(approvedLimit) && approvedLimit > 0 ? Math.min(Math.floor(approvedLimit), plan.totalCount) : plan.totalCount;
+    if (typeof approvedLimit === "number") {
+      if (!Number.isFinite(approvedLimit) || approvedLimit <= 0) {
+        return {
+          ...plan,
+          approvedCount: 0,
+          status: "awaiting_approval"
+        };
+      }
+      return {
+        ...plan,
+        approvedCount: Math.min(Math.floor(approvedLimit), plan.totalCount),
+        status: "approved"
+      };
+    }
     return {
       ...plan,
-      approvedCount: limit,
+      approvedCount: plan.totalCount,
       status: "approved"
     };
   }

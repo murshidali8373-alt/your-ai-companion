@@ -12,7 +12,7 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
-import { verifyBearer } from "@/lib/supabase-bearer.server";
+import { getGuestHeaders, resolveExtensionScope } from "@/lib/guest-session.server";
 import {
   acquireIdempotencyLock,
   checkApiRateLimit,
@@ -135,8 +135,10 @@ export const Route = createFileRoute("/api/public/extension/ask")({
           request.headers.get("x-correlation-id")?.trim() ||
           undefined;
         const earlyCorrelationId = headerReqId || crypto.randomUUID();
-        const auth = await verifyBearer(request.headers.get("authorization"));
-        const callerKey = extractCallerKey(request, auth?.userId ?? null);
+        const scope = await resolveExtensionScope(request);
+        const auth = scope.auth;
+        const guestHeaders = getGuestHeaders(scope);
+        const callerKey = extractCallerKey(request, scope.scopeId);
         const rate = checkApiRateLimit("extension_ask", callerKey, {
           maxRequests: 60,
           windowMs: 60_000,
@@ -146,7 +148,7 @@ export const Route = createFileRoute("/api/public/extension/ask")({
             type: "security.block",
             outcome: "blocked",
             correlationId: earlyCorrelationId,
-            userId: auth?.userId ?? "guest",
+            userId: scope.scopeId,
             detail: `Rate limit exceeded on /api/public/extension/ask (${callerKey})`,
           });
           return extensionJsonResponse(
@@ -165,6 +167,7 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               }),
             },
             429,
+            guestHeaders,
           );
         }
 
@@ -186,18 +189,19 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               }),
             },
             400,
+            guestHeaders,
           );
         }
 
         const span = startTelemetrySpan({
           correlationId: parsed.correlationId || headerReqId || earlyCorrelationId,
           type: "task.start",
-          userId: auth?.userId ?? "guest",
+          userId: scope.scopeId,
           detail: `Ask (${parsed.intent}): ${parsed.question.slice(0, 120)}`,
         });
 
         const idemScopeKey = parsed.idempotencyKey
-          ? `${auth?.userId ?? "guest"}:${parsed.idempotencyKey}`
+          ? `${scope.scopeId}:${parsed.idempotencyKey}`
           : null;
         const idem = acquireIdempotencyLock("extension_ask", idemScopeKey);
         if (idem.state === "in_flight") {
@@ -210,6 +214,7 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               correlationId: span.correlationId,
             },
             409,
+            guestHeaders,
           );
         }
         if (idem.state === "replay") {
@@ -267,6 +272,7 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               activeTabId: parsed.activeTabId ?? null,
               pageContextOverride: parsed.pageContextOverride ?? null,
               hasPendingApproval: parsed.hasPendingApproval ?? false,
+              signal: request.signal,
             });
             const payload = { ...result, correlationId: span.correlationId };
             if (request.signal?.aborted) {
@@ -298,11 +304,24 @@ export const Route = createFileRoute("/api/public/extension/ask")({
               activeTabId: parsed.activeTabId ?? null,
               pageContextOverride: parsed.pageContextOverride ?? null,
               hasPendingApproval: parsed.hasPendingApproval ?? false,
+              signal: request.signal,
             });
-            const payload = { ...result, guest: true, correlationId: span.correlationId };
-            completeIdempotencyLock(idem.lockKey, payload);
+            const guestPayload = scope.guestSessionId
+              ? { guestSessionId: scope.guestSessionId }
+              : {};
+            const payload = {
+              ...result,
+              guest: true,
+              ...guestPayload,
+              correlationId: span.correlationId,
+            };
+            if (request.signal?.aborted) {
+              releaseIdempotencyLock(idem.lockKey);
+            } else {
+              completeIdempotencyLock(idem.lockKey, payload);
+            }
             span.finish("ok", `Completed guest ask (${result.activeProvider ?? "unknown"})`);
-            return extensionJsonResponse(request, payload);
+            return extensionJsonResponse(request, payload, 200, guestHeaders);
           }
         } catch (error) {
           releaseIdempotencyLock(idem.lockKey);

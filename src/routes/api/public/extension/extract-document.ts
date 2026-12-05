@@ -11,6 +11,7 @@ import { z } from "zod";
 
 import { AiError } from "@/lib/ai/errors";
 import { checkProviderModalitySupport, type ProviderId } from "@/lib/ai/model-hub";
+import { findModel } from "@/lib/ai/registry";
 import { callProviderWithMedia } from "@/lib/ai/provider-adapters.server";
 import {
   getGeminiKey,
@@ -144,15 +145,16 @@ export const Route = createFileRoute("/api/public/extension/extract-document")({
         }
 
         const autoRoutingEnabled = parsed.autoRouting === true || parsed.preferredProvider === "auto";
-        const selectedProvider = (
-          parsed.preferredProvider && parsed.preferredProvider !== "auto"
-            ? parsed.preferredProvider.trim().toLowerCase()
-            : "gemini"
-        ) as ProviderId;
         const explicitModel =
           parsed.preferredModel && parsed.preferredModel !== "auto"
             ? parsed.preferredModel.trim()
             : undefined;
+        const inferredModelProvider = explicitModel ? findModel(explicitModel)?.provider : undefined;
+        const selectedProvider = (
+          parsed.preferredProvider && parsed.preferredProvider !== "auto"
+            ? parsed.preferredProvider.trim().toLowerCase()
+            : inferredModelProvider || "gemini"
+        ) as ProviderId;
 
         const isBinaryDoc =
           Boolean(parsed.base64Data) &&
@@ -308,6 +310,7 @@ export const Route = createFileRoute("/api/public/extension/extract-document")({
               mimeType: parsed.mimeType,
               userApiKey: activeUserKey,
               allowModelFailover: autoRoutingEnabled && !explicitModel,
+              signal: request.signal,
               responseMimeType: "application/json",
               ...(activeProvider === "gemini" ? { responseSchema: GEMINI_DOC_RESPONSE_SCHEMA } : {}),
             });

@@ -6,6 +6,7 @@
 
 import { createFileRoute } from "@tanstack/react-router";
 import { getModelModalities, MODEL_CATALOG, PROVIDERS, type ProviderId } from "@/lib/ai/model-hub";
+import { findModel } from "@/lib/ai/registry";
 import {
   discoverAllConfiguredProviderModels,
   type DiscoveredModelInfo,
@@ -16,8 +17,28 @@ import {
   extensionJsonResponse,
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
+import { checkApiRateLimit, extractCallerKey } from "@/lib/security/guardrails.server";
 
 async function buildModelsResponse(request?: Request) {
+  if (request) {
+    const callerKey = extractCallerKey(request, null);
+    const rate = checkApiRateLimit("extension_models", callerKey, {
+      maxRequests: 90,
+      windowMs: 60_000,
+    });
+    if (!rate.allowed) {
+      return extensionJsonResponse(
+        request,
+        {
+          ok: false,
+          error: "rate_limited",
+          message: `Too many model discovery requests. Retry after ${rate.retryAfterSeconds}s.`,
+          retryAfterSeconds: rate.retryAfterSeconds,
+        },
+        429,
+      );
+    }
+  }
   let bodyData: {
     userApiKey?: string;
     userProvider?: string;
@@ -181,13 +202,18 @@ async function buildModelsResponse(request?: Request) {
     | { valid: boolean; modelId: string; provider: string; error?: string }
     | undefined;
   if (selectedModel && selectedModel !== "auto") {
+    const matchedEntry = findModel(selectedModel);
     const checkProvider =
       (selectedProvider && selectedProvider !== "auto" ? selectedProvider : undefined) ||
+      matchedEntry?.provider ||
       userKeyProvider ||
       "gemini";
     const provDisc = discovery[checkProvider];
     if (provDisc?.ok && provDisc.models.length > 0) {
-      const found = provDisc.models.some((dm) => dm.id === selectedModel);
+      const targetProviderId = matchedEntry?.providerModelId || selectedModel;
+      const found = provDisc.models.some(
+        (dm) => dm.id === selectedModel || dm.id === targetProviderId,
+      );
       selectedModelValidation = found
         ? { valid: true, modelId: selectedModel, provider: checkProvider }
         : {

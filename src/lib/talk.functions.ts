@@ -36,6 +36,21 @@ export async function runQuickTalk(data: QuickTalkInput) {
   const { PROVIDERS } = await import("./ai/model-hub");
   const { resolveProviderRouting } = await import("./buddy-service.server");
 
+  const { sanitizeSensitiveModelReply } = await import("@/shared/sensitive");
+  const { checkApiRateLimit } = await import("./security/guardrails.server");
+  const rate = checkApiRateLimit("quick_talk", "global_talk", {
+    maxRequests: 120,
+    windowMs: 60_000,
+  });
+  if (!rate.allowed) {
+    return {
+      ok: false as const,
+      error: "rate_limited" as const,
+      reply: `Too many voice/talk requests. Please retry after ${rate.retryAfterSeconds}s.`,
+      buddyName: getBuddyPreset(data.buddySlug).name,
+    };
+  }
+
   const persona = getBuddyPreset(data.buddySlug);
   const explicitProvider =
     data.preferredProvider && data.preferredProvider.trim().toLowerCase() !== "auto"
@@ -48,8 +63,7 @@ export async function runQuickTalk(data: QuickTalkInput) {
   const autoRouting =
     data.autoRouting !== undefined
       ? Boolean(data.autoRouting)
-      : data.preferredProvider?.trim().toLowerCase() === "auto" ||
-        (!explicitProvider && !explicitModel);
+      : data.preferredProvider?.trim().toLowerCase() === "auto";
 
   if (explicitProvider && !(explicitProvider in PROVIDERS)) {
     return {
@@ -128,13 +142,14 @@ export async function runQuickTalk(data: QuickTalkInput) {
       routing: routingReq,
       candidates: routingDecision.candidates,
       allowProviderFallback: !routingDecision.strictSelection,
-      allowModelFailover: !routingDecision.strictSelection && !matchedModel,
+      allowModelFailover: !routingDecision.strictSelection,
       userProvider: routingDecision.strictSelection ? routingDecision.effectiveProvider : undefined,
     });
 
+    const filteredReply = sanitizeSensitiveModelReply({ answer: result.text.trim() }).answer;
     return {
       ok: true as const,
-      reply: result.text.trim(),
+      reply: filteredReply,
       model: result.model,
       provider: result.provider,
       buddyName: persona.name,

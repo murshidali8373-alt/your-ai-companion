@@ -264,8 +264,14 @@
     .slice(0, MAX_ELEMENTS)
     .map((el) => {
       const type = (el.type || "").toLowerCase();
+      const auto = String(el.autocomplete || "").toLowerCase();
+      const descriptor = `${el.name || ""} ${el.id || ""} ${auto} ${el.placeholder || ""} ${el.getAttribute?.("aria-label") || ""} ${el.title || ""} ${el.getAttribute?.("data-testid") || ""} ${labelOf(el) || ""}`;
       const sensitive =
-        type === "password" || SENSITIVE.test(`${el.name} ${el.id} ${el.autocomplete}`);
+        type === "password" ||
+        auto.includes("password") ||
+        auto.includes("cc-") ||
+        auto.includes("one-time-code") ||
+        SENSITIVE.test(descriptor);
       const role =
         el.tagName === "SELECT"
           ? "select"

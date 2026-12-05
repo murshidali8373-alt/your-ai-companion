@@ -800,6 +800,40 @@ export const runWebMultiAgentObjective = createServerFn({ method: "POST" })
       outputFormats: data.outputFormats,
     });
 
+    await updateScopedCollection<
+      Record<
+        string,
+        {
+          objective: string;
+          fileName?: string;
+          comparisonFileName?: string;
+          rows?: Array<Record<string, unknown>>;
+          comparisonRows?: Array<Record<string, unknown>>;
+          outputFormats?: Array<"xlsx" | "docx" | "pdf" | "csv" | "json">;
+          savedAt: string;
+        }
+      >
+    >(context.userId, "dag_run_inputs", {}, (map) => {
+      const next = {
+        ...map,
+        [runId]: {
+          objective: data.objective,
+          fileName: data.fileName,
+          comparisonFileName: data.comparisonFileName,
+          rows: data.rows,
+          comparisonRows: data.comparisonRows,
+          outputFormats: data.outputFormats,
+          savedAt: new Date().toISOString(),
+        },
+      };
+      const entries = Object.entries(next);
+      if (entries.length > 30) {
+        entries.sort((a, b) => (a[1].savedAt > b[1].savedAt ? -1 : 1));
+        return Object.fromEntries(entries.slice(0, 30));
+      }
+      return next;
+    });
+
     const persistState = async (state: import("./agents/types").AgentDagRunState) => {
       await updateScopedCollection<(typeof state)[]>(context.userId, "dag_runs", [], (runs) => {
         const idx = runs.findIndex((r) => r.runId === state.runId);
@@ -974,9 +1008,29 @@ export const controlWebDagRun = createServerFn({ method: "POST" })
       return existing as unknown as SerializableDagRun;
     }
 
+    const savedInputsMap = await readScopedCollection<
+      Record<
+        string,
+        {
+          objective?: string;
+          fileName?: string;
+          comparisonFileName?: string;
+          rows?: Array<Record<string, unknown>>;
+          comparisonRows?: Array<Record<string, unknown>>;
+          outputFormats?: Array<"xlsx" | "docx" | "pdf" | "csv" | "json">;
+        }
+      >
+    >(context.userId, "dag_run_inputs", {});
+    const savedInputs = savedInputsMap[existing.runId];
+
     const runner = createSpecializedSubtaskRunner({
       userId: context.userId,
-      objective: existing.objective,
+      objective: savedInputs?.objective || existing.objective,
+      fileName: savedInputs?.fileName,
+      comparisonFileName: savedInputs?.comparisonFileName,
+      rows: savedInputs?.rows,
+      comparisonRows: savedInputs?.comparisonRows,
+      outputFormats: savedInputs?.outputFormats,
     });
     const res = await executeAgentDag({
       runId: existing.runId,

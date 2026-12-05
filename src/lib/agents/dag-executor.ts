@@ -539,29 +539,43 @@ export async function executeAgentDag(params: {
       },
       selectReadyBatch: (waveLocks, waveMax) => {
         blockedForApproval = false;
+        const upstreamFailedIds = new Set(
+          runState.subtasks
+            .filter(
+              (s) =>
+                s.status === "failed" ||
+                s.status === "cancelled" ||
+                (s.status === "skipped" && /upstream dependency/i.test(s.error || "")),
+            )
+            .map((s) => s.id),
+        );
+
+        // Transitively isolate downstream nodes whose required dependency failed/cancelled
+        let propagated = true;
+        while (propagated) {
+          propagated = false;
+          for (const st of runState.subtasks) {
+            if (st.status === "pending" || st.status === "ready") {
+              if (st.dependencies.some((d) => upstreamFailedIds.has(d))) {
+                st.status = "skipped";
+                st.error = "Skipped because an upstream dependency did not succeed.";
+                upstreamFailedIds.add(st.id);
+                propagated = true;
+              }
+            }
+          }
+        }
+
         const doneIds = new Set(
           runState.subtasks
             .filter(
               (s) =>
-                s.status === "completed" || s.status === "unverified" || s.status === "skipped",
+                s.status === "completed" ||
+                s.status === "unverified" ||
+                (s.status === "skipped" && !upstreamFailedIds.has(s.id)),
             )
             .map((s) => s.id),
         );
-        const failedIds = new Set(
-          runState.subtasks
-            .filter((s) => s.status === "failed" || s.status === "cancelled")
-            .map((s) => s.id),
-        );
-
-        // Isolate downstream nodes whose required dependency permanently failed/cancelled
-        for (const st of runState.subtasks) {
-          if (st.status === "pending" || st.status === "ready") {
-            if (st.dependencies.some((d) => failedIds.has(d))) {
-              st.status = "skipped";
-              st.error = "Skipped because an upstream dependency did not succeed.";
-            }
-          }
-        }
 
         const readyBatch: AgentSubtaskSpec[] = [];
         const candidates = runState.subtasks
@@ -838,6 +852,37 @@ export async function executeTaskDag(
       checkpoint.status = "paused";
     },
     selectReadyBatch: (waveLocks, waveMax) => {
+      const upstreamFailedSet = new Set(
+        taskNode.subtasks
+          .filter(
+            (s) =>
+              s.status === "failed" ||
+              s.status === "cancelled" ||
+              (s.status === "skipped" && s.error?.code === "upstream_failed"),
+          )
+          .map((s) => s.taskId),
+      );
+      let taskPropagated = true;
+      while (taskPropagated) {
+        taskPropagated = false;
+        for (const st of taskNode.subtasks) {
+          if (
+            (st.status === "pending" || st.status === "ready") &&
+            st.dependencies.some((d) => upstreamFailedSet.has(d))
+          ) {
+            st.status = "skipped";
+            st.error = {
+              code: "upstream_failed",
+              message: "Skipped because an upstream dependency failed.",
+              recoverable: false,
+              timestamp: new Date().toISOString(),
+            };
+            upstreamFailedSet.add(st.taskId);
+            taskPropagated = true;
+          }
+        }
+      }
+
       // Check if any ready subtasks require approval before execution
       for (const st of taskNode.subtasks) {
         if (
@@ -846,6 +891,7 @@ export async function executeTaskDag(
           !st.permissions.approved
         ) {
           const depsDone = st.dependencies.every((d) => {
+            if (upstreamFailedSet.has(d)) return false;
             const dep = taskNode.subtasks.find((x) => x.taskId === d);
             return (
               dep &&
@@ -862,9 +908,9 @@ export async function executeTaskDag(
         }
       }
 
-      const readyAll = getExecutableParallelSubtasks(sessionCtx).sort(
-        (a, b) => (b.priority ?? 5) - (a.priority ?? 5),
-      );
+      const readyAll = getExecutableParallelSubtasks(sessionCtx)
+        .filter((st) => !st.dependencies.some((d) => upstreamFailedSet.has(d)))
+        .sort((a, b) => (b.priority ?? 5) - (a.priority ?? 5));
 
       const batch: Subtask[] = [];
       for (const candidate of readyAll) {
@@ -1045,19 +1091,35 @@ export async function executeTaskDag(
 
   syncSessionLocks();
 
-  // Isolate downstream dependents of failed subtasks without clobbering unrelated branches
+  // Isolate downstream dependents of failed subtasks transitively without clobbering unrelated branches
   const failedSet = new Set(
-    taskNode.subtasks.filter((s) => s.status === "failed").map((s) => s.taskId),
+    taskNode.subtasks
+      .filter(
+        (s) =>
+          s.status === "failed" ||
+          s.status === "cancelled" ||
+          (s.status === "skipped" && s.error?.code === "upstream_failed"),
+      )
+      .map((s) => s.taskId),
   );
-  for (const st of taskNode.subtasks) {
-    if (st.status === "pending" && st.dependencies.some((d) => failedSet.has(d))) {
-      st.status = "skipped";
-      st.error = {
-        code: "upstream_failed",
-        message: "Skipped because an upstream dependency failed.",
-        recoverable: false,
-        timestamp: new Date().toISOString(),
-      };
+  let postPropagated = true;
+  while (postPropagated) {
+    postPropagated = false;
+    for (const st of taskNode.subtasks) {
+      if (
+        (st.status === "pending" || st.status === "ready") &&
+        st.dependencies.some((d) => failedSet.has(d))
+      ) {
+        st.status = "skipped";
+        st.error = {
+          code: "upstream_failed",
+          message: "Skipped because an upstream dependency failed.",
+          recoverable: false,
+          timestamp: new Date().toISOString(),
+        };
+        failedSet.add(st.taskId);
+        postPropagated = true;
+      }
     }
   }
 

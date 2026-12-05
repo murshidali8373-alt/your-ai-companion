@@ -1036,8 +1036,16 @@ export async function updateDocxBufferNonDestructively(params: {
     if (!rep.find) continue;
     const escapedFind = escapeXml(rep.find);
     const escapedReplace = escapeXml(rep.replace);
-    if (xml.includes(escapedFind)) {
-      xml = xml.split(escapedFind).join(escapedReplace);
+    let matchedInRun = false;
+    xml = xml.replace(
+      /(<w:t(?:\s[^>]*)?>)([\s\S]*?)(<\/w:t>)/g,
+      (full, openTag: string, textBody: string, closeTag: string) => {
+        if (!textBody.includes(escapedFind)) return full;
+        matchedInRun = true;
+        return `${openTag}${textBody.split(escapedFind).join(escapedReplace)}${closeTag}`;
+      },
+    );
+    if (matchedInRun) {
       replacementsApplied += 1;
     }
   }

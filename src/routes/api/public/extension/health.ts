@@ -12,6 +12,7 @@ import {
   handleExtensionOptions,
 } from "@/lib/extension-cors.server";
 import { evaluateReleaseReadiness } from "@/lib/release/release-readiness.server";
+import { checkApiRateLimit, extractCallerKey } from "@/lib/security/guardrails.server";
 import { verifyBearer } from "@/lib/supabase-bearer.server";
 
 export const Route = createFileRoute("/api/public/extension/health")({
@@ -20,6 +21,25 @@ export const Route = createFileRoute("/api/public/extension/health")({
       OPTIONS: async (ctx?: { request?: Request }) => handleExtensionOptions(ctx?.request),
       GET: async (ctx?: { request?: Request }) => {
         const request = ctx?.request;
+        if (request) {
+          const callerKey = extractCallerKey(request, null);
+          const rate = checkApiRateLimit("extension_health", callerKey, {
+            maxRequests: 120,
+            windowMs: 60_000,
+          });
+          if (!rate.allowed) {
+            return extensionJsonResponse(
+              request,
+              {
+                ok: false,
+                error: "rate_limited",
+                message: `Too many health checks. Retry after ${rate.retryAfterSeconds}s.`,
+                retryAfterSeconds: rate.retryAfterSeconds,
+              },
+              429,
+            );
+          }
+        }
         const correlationId =
           request?.headers?.get("x-request-id")?.trim() ||
           request?.headers?.get("x-correlation-id")?.trim() ||

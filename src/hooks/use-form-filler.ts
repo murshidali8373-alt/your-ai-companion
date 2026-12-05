@@ -430,10 +430,25 @@ async function applyValueWithTimedEvents(
     el.classList?.contains?.("mce-content-body")
   ) {
     // Rich-text editors (ProseMirror, Quill, TinyMCE, generic contenteditable):
-    // Preserve paragraph formatting structure if markup exists, otherwise update text cleanly.
-    const isRichFormatting = /<\/?(p|b|strong|i|em|ul|ol|li|br)>/i.test(strVal);
+    // Preserve only whitelisted bare formatting tags (zero attributes, zero scripts/handlers).
+    const isRichFormatting = /<\/?(p|b|strong|i|em|ul|ol|li|br)\b/i.test(strVal);
     if (isRichFormatting && "innerHTML" in el) {
-      el.innerHTML = strVal;
+      const sanitized = strVal
+        .replace(
+          /<\s*(script|style|iframe|object|embed|svg|link|meta)[^>]*>[\s\S]*?<\/\s*\1\s*>/gi,
+          "",
+        )
+        .replace(/<\s*(script|style|iframe|object|embed|svg|img|link|meta)\b[^>]*\/?>/gi, "")
+        .replace(/<\/?(?!p\b|b\b|strong\b|i\b|em\b|ul\b|ol\b|li\b|br\b)[a-z0-9:-]+[^>]*>/gi, "")
+        .replace(
+          /<(\/?)(p|b|strong|i|em|ul|ol|li|br)\b[^>]*>/gi,
+          (_m, slash: string, tag: string) => {
+            const lowerTag = tag.toLowerCase();
+            if (!slash && lowerTag === "br") return "<br>";
+            return `<${slash}${lowerTag}>`;
+          },
+        );
+      el.innerHTML = sanitized;
     } else if (
       (el.classList?.contains?.("ProseMirror") || el.classList?.contains?.("ql-editor")) &&
       "innerHTML" in el &&

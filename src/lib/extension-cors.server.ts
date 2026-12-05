@@ -1,8 +1,63 @@
-const ALLOWED_ORIGIN_RE =
-  /^(chrome-extension:\/\/[a-z0-9_-]+|moz-extension:\/\/[a-z0-9-]+|safari-web-extension:\/\/[a-z0-9-]+|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?|https:\/\/[a-z0-9.-]+)$/i;
+const EXTENSION_OR_LOCAL_ORIGIN_RE =
+  /^(chrome-extension:\/\/[a-z0-9_-]+|moz-extension:\/\/[a-z0-9-]+|safari-web-extension:\/\/[a-z0-9-]+|https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/i;
+
+const KNOWN_APP_ORIGINS = new Set<string>([
+  "https://ais-dev-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
+  "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app",
+  "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app",
+]);
+
+function getConfiguredAppOrigins(): Set<string> {
+  const allowed = new Set<string>(KNOWN_APP_ORIGINS);
+  const candidates = [
+    process.env["APP_ORIGIN"],
+    process.env["PUBLIC_APP_URL"],
+    process.env["VITE_APP_URL"],
+    ...(process.env["ALLOWED_CORS_ORIGINS"] || "").split(","),
+  ];
+  for (const raw of candidates) {
+    const trimmed = raw?.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        allowed.add(parsed.origin.toLowerCase());
+      }
+    } catch {
+      // ignore malformed env URL
+    }
+  }
+  return allowed;
+}
+
+export function isAllowedExtensionOrigin(
+  rawOrigin?: string | null,
+  requestUrl?: string | null,
+): boolean {
+  const origin = rawOrigin?.trim() || "";
+  if (!origin) return false;
+  if (EXTENSION_OR_LOCAL_ORIGIN_RE.test(origin)) return true;
+
+  const lower = origin.toLowerCase();
+  if (getConfiguredAppOrigins().has(lower)) return true;
+
+  if (requestUrl) {
+    try {
+      const reqParsed = new URL(requestUrl);
+      if (reqParsed.origin.toLowerCase() === lower) {
+        return true;
+      }
+    } catch {
+      // ignore invalid requestUrl
+    }
+  }
+
+  return false;
+}
 
 export function buildExtensionCorsHeadersForOrigin(
   rawOrigin?: string | null,
+  requestUrl?: string | null,
 ): Record<string, string> {
   const origin = rawOrigin?.trim() || "";
   const headers: Record<string, string> = {
@@ -14,18 +69,16 @@ export function buildExtensionCorsHeadersForOrigin(
     vary: "Origin, Access-Control-Request-Headers",
   };
 
-  if (origin && ALLOWED_ORIGIN_RE.test(origin)) {
+  if (isAllowedExtensionOrigin(origin, requestUrl)) {
     headers["access-control-allow-origin"] = origin;
     headers["access-control-allow-credentials"] = "true";
-  } else {
-    headers["access-control-allow-origin"] = "*";
   }
 
   return headers;
 }
 
 export function buildExtensionCorsHeaders(request?: Request | null): Record<string, string> {
-  return buildExtensionCorsHeadersForOrigin(request?.headers?.get("origin"));
+  return buildExtensionCorsHeadersForOrigin(request?.headers?.get("origin"), request?.url);
 }
 
 export function handleExtensionOptions(request?: Request | null): Response {

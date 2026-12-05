@@ -70,6 +70,10 @@ function getActiveCronMap(): Map<string, Cron> {
   return g[ACTIVE_CRON_JOBS_KEY] as Map<string, Cron>;
 }
 
+function cronJobKey(userId: string, workflowId: string): string {
+  return `${userId}:${workflowId}`;
+}
+
 export function computeNextRunIso(
   wf: Pick<
     PersistedWorkflow,
@@ -96,12 +100,22 @@ export function computeNextRunIso(
   return undefined;
 }
 
-export function stopScheduledJob(workflowId: string): void {
+export function stopScheduledJob(workflowId: string, userId?: string): void {
   const map = getActiveCronMap();
-  const existing = map.get(workflowId);
-  if (existing) {
-    existing.stop();
-    map.delete(workflowId);
+  if (userId) {
+    const key = cronJobKey(userId, workflowId);
+    const existing = map.get(key);
+    if (existing) {
+      existing.stop();
+      map.delete(key);
+    }
+    return;
+  }
+  for (const [k, job] of map.entries()) {
+    if (k === workflowId || k.endsWith(`:${workflowId}`)) {
+      job.stop();
+      map.delete(k);
+    }
   }
 }
 
@@ -109,20 +123,34 @@ export function syncScheduledCronJob(
   wf: PersistedWorkflow,
   executor?: (w: PersistedWorkflow) => Promise<void>,
 ): void {
-  stopScheduledJob(wf.id);
+  stopScheduledJob(wf.id, wf.userId);
   if (wf.status !== "active" || !wf.approvedByUser) return;
+
+  const isLongInterval =
+    wf.triggerType === "interval" &&
+    typeof wf.intervalMinutes === "number" &&
+    wf.intervalMinutes > 59;
 
   const cronExpr =
     wf.triggerType === "cron" && wf.cronExpression
       ? wf.cronExpression
       : wf.triggerType === "interval" && wf.intervalMinutes
-        ? `*/${Math.max(1, Math.min(59, wf.intervalMinutes))} * * * *`
+        ? isLongInterval
+          ? "* * * * *"
+          : `*/${Math.max(1, wf.intervalMinutes)} * * * *`
         : null;
 
   if (!cronExpr) return;
 
   try {
     const job = new Cron(cronExpr, { protect: true }, async () => {
+      if (isLongInterval) {
+        const latest = (await listPersistedWorkflows(wf.userId)).workflows.find(
+          (item) => item.id === wf.id,
+        );
+        if (!latest || latest.status !== "active" || !latest.nextRunAt) return;
+        if (Date.now() < Date.parse(latest.nextRunAt)) return;
+      }
       if (executor) {
         await executor(wf);
       } else {
@@ -133,7 +161,7 @@ export function syncScheduledCronJob(
         });
       }
     });
-    getActiveCronMap().set(wf.id, job);
+    getActiveCronMap().set(cronJobKey(wf.userId, wf.id), job);
   } catch {
     // Invalid cron expression handled safely at validation layer
   }
@@ -217,6 +245,7 @@ export async function updateWorkflowStatusOrFields(
   >,
 ): Promise<PersistedWorkflow | null> {
   let updated: PersistedWorkflow | null = null;
+  let approvalViolation = false;
   await updateScopedCollection<PersistedWorkflow[]>(userId, "workflows", [], (list) =>
     list.map((w) => {
       if (w.id !== workflowId) return w;
@@ -226,13 +255,18 @@ export async function updateWorkflowStatusOrFields(
         updatedAt: new Date().toISOString(),
       };
       if (merged.status === "active" && !merged.approvedByUser) {
-        merged.approvedByUser = true;
+        approvalViolation = true;
+        return w;
       }
       merged.nextRunAt = computeNextRunIso(merged);
       updated = merged;
       return merged;
     }),
   );
+
+  if (approvalViolation) {
+    throw new Error("Workflow cannot be activated without explicit user confirmation.");
+  }
 
   if (updated) syncScheduledCronJob(updated);
   return updated;
@@ -242,7 +276,7 @@ export async function deletePersistedWorkflow(
   userId: string,
   workflowId: string,
 ): Promise<boolean> {
-  stopScheduledJob(workflowId);
+  stopScheduledJob(workflowId, userId);
   let removed = false;
   await updateScopedCollection<PersistedWorkflow[]>(userId, "workflows", [], (list) => {
     const filtered = list.filter((w) => w.id !== workflowId);
@@ -361,6 +395,7 @@ export async function runPersistedWorkflowNow(params: {
 export async function tickDueWorkflows(
   userId: string,
   nowMs = Date.now(),
+  stepExecutor?: (wf: PersistedWorkflow) => Promise<{ ok: boolean; summary: string }>,
 ): Promise<{ checked: number; triggeredCount: number; executed: WorkflowRunLog[] }> {
   const { workflows } = await listPersistedWorkflows(userId);
   const due = workflows.filter((w) => {
@@ -374,6 +409,7 @@ export async function tickDueWorkflows(
       userId,
       workflowId: wf.id,
       triggerSource: "webhook_tick",
+      stepExecutor,
     });
     executed.push(log);
   }

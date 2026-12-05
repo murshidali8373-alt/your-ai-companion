@@ -19,6 +19,60 @@ import { type ModelEntry, type ProviderId, PROVIDERS } from "./model-hub";
 const INFERENCE_TIMEOUT_MS = 30_000;
 const VERIFY_TIMEOUT_MS = 10_000;
 
+function combineSignals(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeoutSig = AbortSignal.timeout(timeoutMs);
+  if (!signal) return timeoutSig;
+  const anyFn = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any;
+  if (typeof anyFn === "function") return anyFn([signal, timeoutSig]);
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal.aborted || timeoutSig.aborted) {
+    controller.abort();
+    return controller.signal;
+  }
+  signal.addEventListener("abort", abort, { once: true });
+  timeoutSig.addEventListener("abort", abort, { once: true });
+  return controller.signal;
+}
+
+async function withAbortAndTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal: AbortSignal | undefined,
+  provider: ProviderId,
+): Promise<T> {
+  if (signal?.aborted) {
+    throw new AiError("timeout", "Request was canceled by user.", { provider });
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(
+            new AiError(
+              "timeout",
+              `${PROVIDERS[provider]?.name || provider} request timed out after ${Math.round(timeoutMs / 1000)}s.`,
+              { provider, retryable: true },
+            ),
+          );
+        }, timeoutMs);
+        if (signal) {
+          onAbort = () => {
+            reject(new AiError("timeout", "Request was canceled by user.", { provider }));
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+  }
+}
+
 const PRIVATE_IPV4_RE = /^(?:10\.|127\.|0\.|169\.254\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/;
 
 function isPrivateOrLocalHostname(rawHost: string): boolean {
@@ -185,13 +239,18 @@ export async function callGemini(model: ModelEntry, opts: ProviderCallOptions): 
         throw new AiError("timeout", "Request was canceled by user.", { provider: "gemini" });
       }
 
-      const response = await ai.models.generateContent({
-        model: currentModel,
-        contents: opts.userPrompt,
-        config: {
-          systemInstruction: opts.systemPrompt,
-        },
-      });
+      const response = await withAbortAndTimeout(
+        ai.models.generateContent({
+          model: currentModel,
+          contents: opts.userPrompt,
+          config: {
+            systemInstruction: opts.systemPrompt,
+          },
+        }),
+        INFERENCE_TIMEOUT_MS,
+        opts.signal,
+        "gemini",
+      );
 
       const text = response.text ?? "";
       if (text.trim()) {
@@ -1586,16 +1645,21 @@ export async function callProviderWithMedia(
         if (opts.responseMimeType) config["responseMimeType"] = opts.responseMimeType;
         if (opts.responseSchema) config["responseSchema"] = opts.responseSchema;
 
-        const res = await ai.models.generateContent({
-          model,
-          contents: {
-            parts: [
-              { inlineData: { mimeType: cleanMime, data: cleanBase64 } },
-              { text: opts.userPrompt },
-            ],
-          },
-          config,
-        });
+        const res = await withAbortAndTimeout(
+          ai.models.generateContent({
+            model,
+            contents: {
+              parts: [
+                { inlineData: { mimeType: cleanMime, data: cleanBase64 } },
+                { text: opts.userPrompt },
+              ],
+            },
+            config,
+          }),
+          INFERENCE_TIMEOUT_MS,
+          opts.signal,
+          "gemini",
+        );
         const text = (res.text ?? "").trim();
         if (text) return { text, model, provider: "gemini" };
       } catch (err) {
@@ -1679,7 +1743,7 @@ export async function callProviderWithMedia(
       method: "POST",
       headers,
       body: JSON.stringify(bodyObj),
-      signal: opts.signal ?? AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+      signal: combineSignals(opts.signal, INFERENCE_TIMEOUT_MS),
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => "");
@@ -1742,7 +1806,7 @@ export async function callProviderWithMedia(
           },
         ],
       }),
-      signal: opts.signal ?? AbortSignal.timeout(INFERENCE_TIMEOUT_MS),
+      signal: combineSignals(opts.signal, INFERENCE_TIMEOUT_MS),
     });
     if (!res.ok) {
       const errText = await res.text().catch(() => "");

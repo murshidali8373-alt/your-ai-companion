@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const DEFAULT_BASE = "https://ais-pre-eeu52wqogcw5tcptsmhvmw-968370072222.asia-southeast1.run.app";
+const DEFAULT_BASE = "https://ais-pre-asfavkynho62d5znlmqa5n-711254288483.asia-southeast1.run.app";
 const RESTRICTED =
   /^(chrome|edge|about|chrome-extension|devtools|view-source):|chromewebstore\.google\.com|chrome\.google\.com\/webstore/;
 
@@ -12625,7 +12625,7 @@ async function startMultiActionPlan(instruction, isExplicitPlan = false) {
             question: instruction,
             intent: "plan",
             buddySlug: selectedBuddySlug,
-            customBuddyId: activeCustomBuddyId,
+            customBuddyId: selectedCustomBuddyId,
             preferredProvider: activeProv,
             preferredModel: activeMod,
             autoRouting: Boolean(autoRoutingEnabled),
@@ -12924,7 +12924,7 @@ async function runPlanLoop() {
                   question: `Step "${currentStep.title}" (action=${currentStep.action}, target=${currentStep.textTarget || ""}) failed with "${res?.error || res?.message || "not found"}". Pick the best matching control or selector on the current page.`,
                   intent: "interpret_command",
                   buddySlug: selectedBuddySlug,
-                  customBuddyId: activeCustomBuddyId,
+                  customBuddyId: selectedCustomBuddyId,
                   preferredProvider:
                     selectedProvider && (selectedProvider !== "auto" || autoRoutingEnabled)
                       ? selectedProvider

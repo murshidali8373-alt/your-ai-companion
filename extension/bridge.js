@@ -74,6 +74,7 @@ if (!window.__AI_BUDDY_BRIDGE_BOUND__) {
     }
 
     if (d.type === "AI_BUDDY_OPEN_PANEL") {
+      if (window.top !== window) return;
       sendToRuntimeSafe({ type: "OPEN_SIDE_PANEL" }, "open_panel");
       return;
     }

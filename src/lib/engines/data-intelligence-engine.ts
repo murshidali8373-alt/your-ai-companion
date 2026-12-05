@@ -84,7 +84,10 @@ export function normalizeRecordStatus(rawStatus?: string): string {
   if (!rawStatus) return "unknown";
   const s = rawStatus.trim().toLowerCase();
 
-  if (s.includes("complete") || s.includes("delivered") || s.includes("approved")) {
+  if (/\b(?:incomplete|unfinished|not\s+complete(?:d)?)\b/.test(s)) {
+    return "incomplete";
+  }
+  if (/\b(?:complete|completed|delivered|approved)\b/.test(s)) {
     return "completed";
   }
   if (s.includes("pending qc") || s.includes("qc pending") || s.includes("under review")) {
@@ -352,10 +355,15 @@ export function generateStructuredReport(
   const keys = Object.keys(sample.raw || sample).filter((k) => k !== "raw");
 
   if (format === "csv") {
-    const header = keys.map((k) => `"${k}"`).join(",");
+    const sanitizeCsvCell = (raw: unknown): string => {
+      const str = String(raw ?? "");
+      const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const header = keys.map((k) => sanitizeCsvCell(k)).join(",");
     const rows = records.map((r) => {
       const rowObj = (r.raw || r) as Record<string, unknown>;
-      return keys.map((k) => `"${String(rowObj[k] ?? "").replace(/"/g, '""')}"`).join(",");
+      return keys.map((k) => sanitizeCsvCell(rowObj[k])).join(",");
     });
     return [header, ...rows].join("\n");
   }

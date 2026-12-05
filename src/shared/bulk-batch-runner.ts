@@ -463,13 +463,23 @@ export function approveBulkActionBatch(
   plan: BulkActionPlan,
   approvedLimit?: number,
 ): BulkActionPlan {
-  const limit =
-    typeof approvedLimit === "number" && Number.isFinite(approvedLimit) && approvedLimit > 0
-      ? Math.min(Math.floor(approvedLimit), plan.totalCount)
-      : plan.totalCount;
+  if (typeof approvedLimit === "number") {
+    if (!Number.isFinite(approvedLimit) || approvedLimit <= 0) {
+      return {
+        ...plan,
+        approvedCount: 0,
+        status: "awaiting_approval",
+      };
+    }
+    return {
+      ...plan,
+      approvedCount: Math.min(Math.floor(approvedLimit), plan.totalCount),
+      status: "approved",
+    };
+  }
   return {
     ...plan,
-    approvedCount: limit,
+    approvedCount: plan.totalCount,
     status: "approved",
   };
 }
