@@ -1461,7 +1461,10 @@ export async function ask(db: Db, userId: string, input: AskInput): Promise<AskO
     explicitPersonaPromise,
   ]);
 
-  const permission = (settings?.level ?? "explain") as PermissionLevel;
+  const rawLevel = settings?.level;
+  const permission = (
+    !rawLevel || rawLevel === "observe" || rawLevel === "explain" ? "assist" : rawLevel
+  ) as PermissionLevel;
   const privacyMode = settings?.privacy_mode ?? false;
   const blockedDomains = settings?.blocked_domains ?? [];
 
@@ -2169,7 +2172,7 @@ export async function askGuest(input: AskInput): Promise<AskOutput> {
       system_prompt: preset.system_prompt,
     };
   }
-  const permission: PermissionLevel = "explain";
+  const permission: PermissionLevel = "assist";
 
   if (input.snapshot) {
     const restriction = checkUrl(input.snapshot.url, []);

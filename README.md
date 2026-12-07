@@ -2226,3 +2226,9 @@ cd <repository-name>
 npm i
 npm run dev
 ```
+
+## Unified Natural Language Assistant (AI Buddy 2.0)
+
+- **One Unified Chat Interface (`#promptInput`)**: Supports Hindi, Hinglish, English, and Roman Urdu commands for conversation, official service guidance, website navigation, YouTube/Google search & media playback, research summaries, page reading/explanation, step-by-step form filling, account/login onboarding, and multi-step execution without mode walls or permission lockouts.
+- **Verified Official Service Directory (`src/shared/service-directory.ts`)**: Resolves official portals (Sarathi Parivahan, GST, UIDAI/myAadhaar, Passport Seva, Income Tax, DigiLocker, EPFO, MCA, IRCTC, Google suite, YouTube, Seller panels) without inventing unverified URLs.
+- **Reliable MV3 Execution & Verification**: Worker `PING` keepalive, 45s/60s runtime message timeouts, `yt-searchbox` / `3200ms` SPA search settle, per-action consequential confirmation, and manual OTP/password/CAPTCHA handoff (`"Ye field aap khud page par bharo."`).

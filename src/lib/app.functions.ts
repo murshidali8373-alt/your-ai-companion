@@ -15,8 +15,7 @@ import { containsSensitive } from "@/shared/sensitive";
 function publicClient() {
   const url = process.env["SUPABASE_URL"]?.trim();
   const key =
-    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
-    process.env["SUPABASE_ANON_KEY"]?.trim();
+    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() || process.env["SUPABASE_ANON_KEY"]?.trim();
   if (!url || !key) throw new Error("Backend is not configured");
   return createClient<Database>(url, key, {
     auth: { storage: undefined, persistSession: false, autoRefreshToken: false },
@@ -38,8 +37,7 @@ export const listBuddies = createServerFn({ method: "GET" }).handler(async () =>
   try {
     const url = process.env["SUPABASE_URL"]?.trim();
     const key =
-      process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
-      process.env["SUPABASE_ANON_KEY"]?.trim();
+      process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() || process.env["SUPABASE_ANON_KEY"]?.trim();
     if (url && key) {
       const { data, error } = await publicClient()
         .from("buddies")

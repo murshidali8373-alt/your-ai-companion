@@ -24,8 +24,7 @@ export async function verifyBearer(authHeader: string | null): Promise<BearerCon
 
   const url = process.env["SUPABASE_URL"]?.trim();
   const key =
-    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
-    process.env["SUPABASE_ANON_KEY"]?.trim();
+    process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() || process.env["SUPABASE_ANON_KEY"]?.trim();
   if (!url || !key) return null;
 
   const db = createClient<Database>(url, key, {

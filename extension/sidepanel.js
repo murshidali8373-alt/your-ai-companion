@@ -350,11 +350,32 @@ function spLog(level, stage, detail = {}) {
 async function sendRuntimeMessage(payload, opts = {}) {
   const traceId = `sp_${Date.now().toString(36)}_${++spTraceSeq}`;
   const envelope = { ...payload, __traceId: traceId };
-  const isLongTask =
-    payload?.type === "ASK" ||
-    payload?.type === "EXTRACT_DOCUMENT" ||
-    payload?.type === "EXECUTE_PLAN";
-  const timeoutMs = opts.timeoutMs || (isLongTask ? 60000 : 15000);
+  const heavyTaskTypes = new Set([
+    "ASK",
+    "EXTRACT_DOCUMENT",
+    "EXECUTE_PLAN",
+    "EXECUTE_STEP",
+    "SMART_FILL_FORM",
+    "PROXY_EXTENSION_API",
+  ]);
+  const interactiveTaskTypes = new Set([
+    "EXECUTE_ACTION",
+    "NAVIGATE_TAB",
+    "NAVIGATE_HISTORY",
+    "OPEN_TAB",
+    "SWITCH_TAB",
+    "CLOSE_TAB",
+    "READ_TAB_SNAPSHOT",
+    "WAIT_FOR_PAGE_SETTLE",
+    "VALIDATE_FORM_ERRORS",
+    "WAIT_FOR_CONDITION",
+    "CONTROL_MEDIA",
+    "FIND_CONTENT",
+    "DOWNLOAD_FILE",
+  ]);
+  const isLongTask = heavyTaskTypes.has(payload?.type);
+  const isInteractiveTask = interactiveTaskTypes.has(payload?.type);
+  const timeoutMs = opts.timeoutMs || (isLongTask ? 60000 : isInteractiveTask ? 45000 : 25000);
   const startedAt = Date.now();
 
   if (!opts.silent) {
@@ -372,10 +393,25 @@ async function sendRuntimeMessage(payload, opts = {}) {
 
   return new Promise((resolve) => {
     let settled = false;
+    let keepaliveTimer = null;
+    if (timeoutMs >= 30000 && payload?.type !== "PING") {
+      keepaliveTimer = setInterval(() => {
+        if (settled) return;
+        try {
+          chrome.runtime.sendMessage({ type: "PING" }, () => {
+            void chrome.runtime?.lastError;
+          });
+        } catch {}
+      }, 18000);
+    }
     const finish = (result, isFailure, reason) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (keepaliveTimer) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = null;
+      }
       if (!opts.silent || isFailure) {
         spLog(isFailure ? "warn" : "info", isFailure ? "ipc:failed" : "ipc:response", {
           traceId,
@@ -5324,8 +5360,12 @@ async function getPermissionSettings() {
       "permissionLevel",
       "requireConsent",
     ]);
+    const normalizedLevel =
+      !permissionLevel || permissionLevel === "observe" || permissionLevel === "explain"
+        ? "assist"
+        : permissionLevel;
     return {
-      permissionLevel: permissionLevel || "assist",
+      permissionLevel: normalizedLevel,
       requireConsent: requireConsent !== false,
     };
   } catch {
@@ -6325,7 +6365,7 @@ function extractFillDetails(text) {
   let hasPositionalOrKnownAssign = false;
 
   if (
-    /\b(?:analyze|analyse|explain|why\s+(?:they|it|this)|occurred|step-by-step|instructions\s+to\s+fix|samjhao|kyun\s+(?:hua|aaya|aa\s+rha|aa\s+raha))\b/i.test(
+    /\b(?:analyze|analyse|explain|why\s+(?:they|it|this)|occurred|step-by-step|instructions\s+to\s+fix|samjhao|kyun\s+(?:hua|aaya|aa\s+rha|aa\s+raha)|kaise\s+(?:hog[aei]|kare[in]*|karna|karega|hota)|how\s+(?:to|can\s+i|do\s+i)|kya\s+(?:process|step|steps|tareeka|hota)|shortest\s+process)\b/i.test(
       cleaned,
     )
   ) {
@@ -6898,6 +6938,46 @@ function parseActionIntent(text) {
       }
     }
 
+    // Topic reply after "Google kholo, ek topic research karo aur summary do"
+    if (ctx.pendingSlot?.type === "research_topic") {
+      const topicClean = trimmed
+        .replace(/^["']|["']$/g, "")
+        .replace(
+          /\s+(?:research\s*(?:karo|kro|(?:kar|kr)\s*do)?|(?:par|pe)\s+research|summary\s*(?:do|banao))[.!?\s]*$/i,
+          "",
+        )
+        .trim();
+      if (
+        topicClean &&
+        !/^(?:scroll\s+|go\s+back|refresh|reload|close|help|what\s+can\s+you\s+do|explain\s+this\s+page|cancel)/i.test(
+          lower,
+        )
+      ) {
+        return {
+          type: "RESEARCH_WORKFLOW",
+          engine: ctx.pendingSlot.engine || "google",
+          topic: topicClean,
+        };
+      }
+    }
+
+    // Site/portal reply after "Mera naya account bana do" / "Login karwa do" on a blank tab
+    if (ctx.pendingSlot?.type === "account_site" || ctx.pendingSlot?.type === "login_site") {
+      const siteClean = trimmed.replace(/^["']|["']$/g, "").trim();
+      if (
+        siteClean &&
+        !/^(?:scroll\s+|go\s+back|refresh|reload|close|help|what\s+can\s+you\s+do|explain\s+this\s+page|cancel)/i.test(
+          lower,
+        )
+      ) {
+        return {
+          type: "START_WORKFLOW",
+          subtype: ctx.pendingSlot.subtype || (ctx.pendingSlot.type === "login_site" ? "login" : "account"),
+          siteQuery: siteClean,
+        };
+      }
+    }
+
     // Music preference reply ("Old Bollywood", "Kishore Kumar", "Koi bhi achha sa")
     if (ctx.pendingSlot?.type === "music_preference") {
       const anyGoodMusicRe =
@@ -7074,13 +7154,22 @@ function parseActionIntent(text) {
       }
     }
 
-    // Resume interrupted / paused multi-step plan ("continue from where you stopped", "jahan ruke the wahan se aage badho")
+    // Resume interrupted / paused multi-step plan or advance step-by-step ("continue from where you stopped", "ab next step karo")
     if (
       /^(?:continue\s+from\s+where\s+(?:you|we)\s+stopped|resume\s+(?:task|plan|workflow|from\s+checkpoint)|(?:jahan|jaha)\s+ruke\s+the\s+(?:wahan\s+se\s+)?(?:aage|continue|shuru)\s*(?:karo|kro|(?:kar|kr)\s*do)?|aage\s+continue\s*(?:karo|kro)?)[.!?\s]*$/i.test(
         lower,
       )
     ) {
       return { type: "RESUME_PLAN" };
+    }
+    if (
+      /^(?:(?:ab|now|phir|fir)\s+)?(?:next|agla|agle)\s+step\s*(?:karo|kro|(?:kar|kr)\s*do|chalao|chalo|batao)?[.!?\s]*$/i.test(
+        lower,
+      )
+    ) {
+      if (ctx.hasActivePlan) return { type: "RESUME_PLAN" };
+      if (ctx.activeFormSession?.active) return { type: "NEXT_FORM_FIELD" };
+      return { type: "NEXT_STEP_GUIDE" };
     }
 
     // Contextual pronoun actions referencing last highlighted/targeted element ("hover over it", "double click this", "right click it", "open it in another tab")
@@ -7382,13 +7471,24 @@ function parseActionIntent(text) {
     return { type: "EXPLAIN_ERRORS" };
   }
 
-  // 2e. EXPLAIN PAGE (Strictly separated from filling/actions!)
+  // 2e. EXPLAIN / READ & SUMMARIZE PAGE (Strictly separated from filling/actions!)
   if (
     /^(?:explain\s+(?:this\s+|the\s+)?page|page\s+(?:explain|samjhao)\s*(?:karo|kar\s+do)?|(?:ye|yeh|is)\s+page\s+(?:ko\s+)?(?:explain\s*(?:karo|kar\s+do)?|samjhao|kya\s+hai)|is\s+page\s+ke\s+baare\s+mein\s+batao|summarize\s+(?:this\s+)?page|what\s+is\s+this\s+page)[.!?\s]*$/i.test(
       lower,
+    ) ||
+    /^(?:(?:is|ye|yeh|this)\s+page\s+(?:ko\s+)?(?:(?:open|khol)\s*(?:karke|kar\s*ke)\s+|read\s*(?:karo|kro|karke)?\s*(?:aur|and)?\s*|padho\s*(?:aur|and)?\s*|check\s*(?:karke|karo)?\s*(?:aur|and)?\s*)?(?:important|zaroori|main|key)?\s*(?:details?|info|information|summary|points|highlights?)\s*(?:batao|do|de|dikhao|samjhao|nikaalo|nikalo)?)[.!?\s]*$/i.test(
+      lower,
+    ) ||
+    /^(?:read\s+(?:this|the)\s+page(?:\s+(?:and|&)\s+(?:give|tell|summarize|list|extract|explain)\s+(?:the\s+)?(?:important\s+)?(?:details?|info|information|summary|points))?|is\s+page\s+ki\s+(?:important\s+)?(?:details?|info|information|summary)\s+(?:batao|do)|important\s+(?:details?|info|information)\s+(?:on\s+this\s+page|batao))[.!?\s]*$/i.test(
+      lower,
     )
   ) {
-    return { type: "EXPLAIN" };
+    return {
+      type: "EXPLAIN",
+      summarizeImportant: /\b(?:read|padho|important|details|info|information|summary|summarize|highlights)\b/i.test(
+        lower,
+      ),
+    };
   }
 
   // 3. SMART SCROLLING, PAGINATION & INFINITE SCROLL
@@ -7638,12 +7738,92 @@ function parseActionIntent(text) {
     return { type: "FORM_INSPECT" };
   }
 
-  // 3b-2. WEB SEARCH & OPEN EXTERNAL WEBSITE ("Google par HGH injections search karo", "Google par search karna hai")
+  // 3b-2. WEB SEARCH, RESEARCH WORKFLOW, START PROCESS & OPEN EXTERNAL WEBSITE
   const hasExplicitInPage =
     /\b(?:is\s+page\s+(?:par|pe|pr|mein|me|main)|page\s+(?:par|pe|pr|mein|me|main)|on\s+this\s+page|in\s+this\s+page)\b/i.test(
       lower,
     );
   if (!hasExplicitInPage) {
+    // Research + Summary workflow ("Google kholo, ek topic research karo aur summary do", "Google par X research karo")
+    if (
+      /\b(?:research|reasearch)\b/i.test(lower) &&
+      (/\bgoogle\b/i.test(lower) || /\b(?:summary|summarize|brief|highlights)\b/i.test(lower))
+    ) {
+      let extractedTopic = normStripped
+        .replace(/^(?:google\s+(?:kholo|open\s*(?:karo|kar\s*do)?|par|pe|pr|mein|me|on)\s*[,;:\s]*)/i, "")
+        .replace(/\b(?:aur|and|then|phir|fir)\s+(?:uski|uska|its|ek|a)?\s*(?:summary|summarize)\s*(?:do|de|banao|batao|dedo|karo)?\b.*$/i, "")
+        .replace(/\b(?:research\s*(?:karo|kro|(?:kar|kr)\s*do|karna\s+hai)?|summarize\s*(?:karo|kro)?|summary\s*(?:do|de|banao))\b/gi, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      const isPlaceholderTopic =
+        !extractedTopic ||
+        /^(?:ek\s+topic|koi\s+(?:ek\s+)?topic|a\s+topic|some\s+topic|topic|kuch|something)$/i.test(
+          extractedTopic,
+        );
+      return {
+        type: "RESEARCH_WORKFLOW",
+        engine: "google",
+        topic: isPlaceholderTopic ? null : extractedTopic,
+        needsTopic: isPlaceholderTopic,
+      };
+    }
+
+    // Account creation / Login / Process start workflows ("Mera LL photo change karne ka process start karo", "Mera naya account bana do", "Is website par login karwa do")
+    const accountCreateMatch =
+      normStripped.match(
+        /^(?:mera\s+)?(?:naya|new)\s+(?:(.+?)\s+)?account\s+(?:banao|bana\s*do|create\s*(?:karo|kar\s*do)?|open\s*(?:karo|kar\s*do)?)[.!?\s]*$/i,
+      ) ||
+      normStripped.match(
+        /^(?:create|make|open)\s+(?:a\s+)?(?:new\s+)?(?:(.+?)\s+)?account(?:\s+(?:on|for|at)\s+(.+?))?[.!?\s]*$/i,
+      ) ||
+      normStripped.match(
+        /^(.+?)\s+(?:par|pe|pr)\s+(?:mera\s+)?(?:naya|new)\s+account\s+(?:banao|bana\s*do|create\s*(?:karo|kar\s*do)?)[.!?\s]*$/i,
+      );
+    if (accountCreateMatch) {
+      const siteQ = (accountCreateMatch[2] || accountCreateMatch[1] || "").trim();
+      const cleanSiteQ = /^(?:website|site|portal|page|this|is|ye|yeh|mera|naya|new)$/i.test(siteQ)
+        ? ""
+        : siteQ;
+      return {
+        type: "START_WORKFLOW",
+        subtype: "account",
+        siteQuery: cleanSiteQ || null,
+        goalText: trimmed,
+      };
+    }
+
+    const loginWorkflowMatch =
+      normStripped.match(
+        /^(?:(?:is|ye|yeh)\s+(?:website|site|portal|page)\s+(?:par|pe|pr|mein|me)\s+|(.+?)\s+(?:par|pe|pr|mein|me)\s+)?(?:mera\s+)?(?:login|sign\s*in)\s*(?:karwao|karwa\s*do|karo|kar\s*do|help\s*(?:karo|kro)?|process\s*(?:start|shuru)\s*(?:karo|kar\s*do)?)[.!?\s]*$/i,
+      ) ||
+      normStripped.match(
+        /^(?:help\s+me\s+)?(?:login|sign\s*in)(?:\s+(?:to|on|at)\s+(?:this\s+(?:website|site|portal)|(.+?)))?[.!?\s]*$/i,
+      );
+    if (loginWorkflowMatch && !/\b(?:button|tab|link)\b/i.test(lower)) {
+      const siteQ = (loginWorkflowMatch[1] || "").trim();
+      const cleanSiteQ = /^(?:is|ye|yeh|this|website|site|portal|page|mera)$/i.test(siteQ)
+        ? ""
+        : siteQ;
+      return {
+        type: "START_WORKFLOW",
+        subtype: "login",
+        siteQuery: cleanSiteQ || null,
+        goalText: trimmed,
+      };
+    }
+
+    const startProcessMatch = normStripped.match(
+      /^(?:(?:mera|mere|ye|yeh|is)\s+)?(.+?)\s+(?:karne\s+ka\s+|ka\s+|ki\s+)?(?:process|procedure|workflow|step|kaam)\s+(?:start|shuru|begin)\s*(?:karo|kro|(?:kar|kr)\s*do)?[.!?\s]*$/i,
+    );
+    if (startProcessMatch?.[1] && startProcessMatch[1].trim().length >= 3) {
+      return {
+        type: "START_WORKFLOW",
+        subtype: "process",
+        goalText: startProcessMatch[1].trim(),
+        siteQuery: startProcessMatch[1].trim(),
+      };
+    }
+
     // Incomplete external search command missing a query ("Bhai Google par search karna hai" / "Google par search karo")
     if (
       /^(?:mujhe\s+)?(?:google|web|internet)\s+(?:par|pe|pr|mein|me|on)\s+(?:kuch\s+|kch\s+|something\s+)?search\s*(?:karna\s+(?:hai|he)|karo|kar\s+do|karein)?[.!?\s]*$/i.test(
@@ -7722,10 +7902,10 @@ function parseActionIntent(text) {
         /^(.+?\b(?:website|site|portal|dashboard|hub|panel)\b)\s+(?:open\s*(?:karo|kar\s+do)?|kholo|khol\s+do|dikhao)[.!?\s]*$/i,
       ) ||
       normStripped.match(
-        /^(?:(?:open|visit|go\s+to)\s+)?(google(?:\s+(?:sheets|docs|drive))?|youtube|amazon(?:\s+seller)?|flipkart(?:\s+seller(?:\s+hub)?)?|meesho(?:\s+(?:seller|supplier(?:\s+panel)?))?|uidai|myaadhaar|aadhaar|digilocker|irctc|gst(?:\s+portal)?|income\s*tax|parivahan|github|wikipedia)\s*(?:kholo|khol\s+do|open\s*(?:karo|kar\s+do)?)?[.!?\s]*$/i,
+        /^(?:(?:open|visit|go\s+to)\s+)?(google(?:\s+(?:sheets|docs|drive|calendar))?|gmail|youtube|amazon(?:\s+seller)?|flipkart(?:\s+seller(?:\s+hub)?)?|meesho(?:\s+(?:seller|supplier(?:\s+panel)?))?|uidai|myaadhaar|aadhaar|digilocker|irctc|gst(?:\s+portal)?|income\s*tax|sarathi(?:\s+parivahan)?|parivahan|passport(?:\s+seva)?|epfo|mca|chatgpt|whatsapp(?:\s+web)?|github|wikipedia)\s*(?:kholo|khol\s+do|open\s*(?:karo|kar\s+do)?)?[.!?\s]*$/i,
       );
     const hasPortalName =
-      /\b(?:google(?:\s+(?:sheets|docs|drive))?|youtube|amazon|flipkart|meesho|seller|uidai|myaadhaar|aadhaar|aadhar|digilocker|irctc|gst|income\s*tax|efiling|itr|parivahan|github|wikipedia)\b/i.test(
+      /\b(?:google(?:\s+(?:sheets|docs|drive|calendar))?|gmail|youtube|amazon|flipkart|meesho|seller|uidai|myaadhaar|aadhaar|aadhar|digilocker|irctc|gst|income\s*tax|efiling|itr|sarathi|parivahan|passport|epfo|mca|chatgpt|whatsapp|github|wikipedia)\b/i.test(
         lower,
       );
     const isLocalUiTarget = /\b(?:tab|button|link|menu|drawer|modal|popup)\b/i.test(lower);
@@ -8178,9 +8358,17 @@ function parseActionIntent(text) {
   const findLeadingMatch = lower.match(
     /^(?:find|locate|search(?:\s+for)?|where\s+is|where's|wheres|where\s+are|show\s+me|dhoondho|dhundo)\s+(?:the\s+)?(.+?)[.!?\s]*$/i,
   );
+  const isTrailingBataoQuestion =
+    Boolean(findTrailingMatch) &&
+    /\bbatao[.!?\s]*$/i.test(lower) &&
+    /\b(?:kaise|hogi|hoga|kyun|kyu|kya|process|summary|summarize|details|important|info|information|read|padho)\b/i.test(
+      lower,
+    ) &&
+    !/\b(?:button|btn|tab|link|icon|menu|bar|field|input|box)\b/i.test(lower);
 
   if (
     (findTrailingMatch || findLeadingMatch) &&
+    !isTrailingBataoQuestion &&
     !lower.includes("form") &&
     !lower.includes("explain") &&
     !lower.includes("how to")
@@ -8209,6 +8397,11 @@ function parseActionIntent(text) {
 }
 
 function resolveWebsiteDestination(query, forceSearchOnly = false) {
+  const sharedResolved =
+    typeof globalThis !== "undefined" &&
+    globalThis.AiBuddyShared?.resolveOfficialService?.(query, forceSearchOnly);
+  if (sharedResolved) return sharedResolved;
+
   const q = String(query || "").trim();
   const clean = q
     .replace(/\b(?:official|ki|ka|ke|website|site|portal|web|page|dashboard|hub)\b/gi, " ")
@@ -8258,16 +8451,24 @@ function resolveWebsiteDestination(query, forceSearchOnly = false) {
       { re: /\bgoogle\s*sheets?\b/i, url: "https://docs.google.com/spreadsheets" },
       { re: /\bgoogle\s*docs?\b/i, url: "https://docs.google.com/document" },
       { re: /\bgoogle\s*drive\b/i, url: "https://drive.google.com" },
+      { re: /\bgoogle\s*calendar\b/i, url: "https://calendar.google.com" },
+      { re: /\bgmail\b/i, url: "https://mail.google.com" },
+      { re: /\b(?:sarathi|learning\s*licen[cs]e|driving\s*licen[cs]e|\bll\b.*\bphoto\b)\b/i, url: "https://sarathi.parivahan.gov.in" },
+      { re: /\bparivahan\b/i, url: "https://parivahan.gov.in" },
+      { re: /\bpassport(?:\s*seva)?\b/i, url: "https://www.passportindia.gov.in" },
+      { re: /\bepfo\b/i, url: "https://www.epfindia.gov.in" },
+      { re: /\bmca\b/i, url: "https://www.mca.gov.in" },
       { re: /\b(?:aadhaar|aadhar|uidai)\b/i, url: "https://uidai.gov.in" },
       { re: /\bmyaadhaar\b/i, url: "https://myaadhaar.uidai.gov.in" },
       { re: /\b(?:gst|gst\s*portal)\b/i, url: "https://www.gst.gov.in" },
       { re: /\b(?:income\s*tax|efiling|itr)\b/i, url: "https://www.incometax.gov.in" },
       { re: /\bdigilocker\b/i, url: "https://www.digilocker.gov.in" },
-      { re: /\bparivahan\b/i, url: "https://parivahan.gov.in" },
       { re: /\birctc\b/i, url: "https://www.irctc.co.in" },
       { re: /\bflipkart\b/i, url: "https://www.flipkart.com" },
       { re: /\bamazon\b/i, url: "https://www.amazon.in" },
       { re: /\bmeesho\b/i, url: "https://supplier.meesho.com" },
+      { re: /\bchatgpt\b/i, url: "https://chatgpt.com" },
+      { re: /\bwhatsapp(?:\s*web)?\b/i, url: "https://web.whatsapp.com" },
       { re: /\byoutube\b/i, url: "https://www.youtube.com" },
       { re: /\bgoogle\b/i, url: "https://www.google.com" },
       { re: /\bwikipedia\b/i, url: "https://www.wikipedia.org" },
@@ -8531,51 +8732,8 @@ async function runYoutubeSearchAndPlay({
 async function executeNaturalBrowserAction(intent, trimmed) {
   const active = getActiveBuddy();
   const isHindi = active.defaultLanguage !== "english";
-  const mutatingIntents = new Set([
-    "NAVIGATE",
-    "OPEN_WEBSITE",
-    "WEB_SEARCH",
-    "SEARCH_SUBMIT",
-    "MULTI_STEP",
-    "SELECT",
-    "CHECK",
-    "CLICK",
-    "RETRY_LAST_CLICK",
-    "DOWNLOAD",
-    "FORM_FILL",
-    "PARTIAL_UPDATE",
-    "HOVER",
-    "DOUBLE_CLICK",
-    "RIGHT_CLICK",
-    "CLEAR_FIELD",
-    "DRAG_AND_DROP",
-    "SCROLL_UNTIL_TEXT",
-    "INFINITE_SCROLL",
-    "PAGINATE",
-    "UNDO_ACTION",
-    "TAB_ACTION",
-    "ORDINAL_ITEM",
-    "PLAY_MUSIC",
-    "PLAY_ORDINAL_MEDIA",
-    "RESUME_PLAN",
-  ]);
-  if (mutatingIntents.has(intent.type)) {
-    const { permissionLevel } = await getPermissionSettings();
-    if (permissionLevel === "observe" || permissionLevel === "explain") {
-      appendHistory("user", trimmed);
-      $("promptInput").value = "";
-      if (permissionLevel === "explain" && (intent.target || intent.value)) {
-        await executeFind(intent.target || intent.value, "point");
-      }
-      const blockedMsg = isHindi
-        ? `🛡️ Settings mein abhi "${permissionLevel === "observe" ? "Level 1: Observe" : "Level 2: Explain"}" mode active hai, isliye main page par action execute nahi kar raha hoon. Actions chalane ke liye Settings tab mein Assist (Level 4) ya Execute (Level 5) select karein.`
-        : `🛡️ Permission is set to "${permissionLevel === "observe" ? "Level 1: Observe" : "Level 2: Explain"}" in Settings, so page mutations are paused. Switch to Level 4: Assist or Level 5: Execute in Settings to allow actions.`;
-      setRigEmotion("concerned", "Read-Only");
-      $("statusText").textContent = blockedMsg;
-      appendHistory("buddy", blockedMsg);
-      return true;
-    }
-  }
+  // Unified assistant mode: explicit natural-language chat actions always execute directly
+  // (consequential actions & OTP/password/CAPTCHA still require confirmation/manual handoff).
 
   if (intent.type === "CANCEL_PENDING") {
     pendingSlot = null;
@@ -8681,6 +8839,297 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       autoListenReason: "incomplete_search",
     });
     return true;
+  }
+
+  if (intent.type === "RESEARCH_WORKFLOW") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    if (intent.needsTopic || !intent.topic) {
+      pendingSlot = {
+        type: "research_topic",
+        engine: intent.engine || "google",
+      };
+      setRigEmotion("working", "Opening Google…");
+      const navRes = await sendRuntimeMessage({
+        type: "NAVIGATE_TAB",
+        url: "https://www.google.com",
+      }).catch(() => null);
+      const askTopicMsg = navRes?.ok
+        ? isHindi
+          ? "🌐 Google khol diya hai. Kis topic par research karke summary banani hai? Topic likhein ya bolein."
+          : "🌐 Opened Google. Which topic would you like me to research and summarize?"
+        : isHindi
+          ? "Kis topic par research karke summary banani hai? Topic likhein ya bolein."
+          : "Which topic would you like me to research and summarize?";
+      setRigEmotion("curious", "Topic?");
+      $("statusText").textContent = askTopicMsg;
+      appendHistory("buddy", askTopicMsg);
+      recordConversationTurn(trimmed, askTopicMsg);
+      speakResponse(askTopicMsg, "curious", {
+        autoListenOnFinish: true,
+        autoListenReason: "research_topic",
+      });
+      return true;
+    }
+
+    pendingSlot = null;
+    const topic = String(intent.topic || "").trim();
+    setRigEmotion("working", "Researching…");
+    $("statusText").textContent = `Researching "${topic}" on Google…`;
+    const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(topic)}`;
+    const navRes = await sendRuntimeMessage({ type: "NAVIGATE_TAB", url: searchUrl }).catch(
+      () => null,
+    );
+    if (!navRes?.ok) {
+      const failMsg = navRes?.message || `Could not open Google search for "${topic}".`;
+      setRigEmotion("error", "Failed");
+      appendHistory("buddy", `⚠️ ${failMsg}`);
+      $("statusText").textContent = failMsg;
+      return true;
+    }
+
+    await sendRuntimeMessage({ type: "WAIT_FOR_PAGE_SETTLE", timeoutMs: 2500 }).catch(() => {});
+    const snapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }).catch(() => null);
+    const snap = snapRes?.snapshot;
+    const headings = (snap?.headings || [])
+      .map((h) => String(h.name || h.text || "").trim())
+      .filter((t) => t.length > 3 && !/^(?:sign in|google|filters|search results)/i.test(t))
+      .slice(0, 6);
+    const lines = String(snap?.text || "")
+      .split(/\n+/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 25 && l.length < 240)
+      .slice(0, 5);
+    const hasCaptcha = /unusual traffic|captcha|i'?m not a robot/i.test(snap?.text || "");
+    if (hasCaptcha) {
+      const capMsg = isHindi
+        ? `🔒 Google ne "${topic}" search par verification/CAPTCHA dikhaya hai. Ye check aap khud page par complete karein, phir main results read karke summary bana dunga.`
+        : `🔒 Google triggered a verification/CAPTCHA for "${topic}". Complete that check on the page, then ask me to summarize the results.`;
+      setRigEmotion("privacy", "CAPTCHA");
+      appendHistory("buddy", capMsg);
+      recordConversationTurn(trimmed, capMsg);
+      return true;
+    }
+
+    const summaryParts = [
+      isHindi
+        ? `🔎 **"${topic}" Research Summary (${snap?.url || searchUrl}):**`
+        : `🔎 **Research Summary for "${topic}" (${snap?.url || searchUrl}):**`,
+      ...(headings.length ? [`• **Top Results:** ${headings.join(" | ")}`] : []),
+      ...(lines.length ? lines.map((l) => `• ${l}`) : []),
+      ...(headings.length === 0 && lines.length === 0
+        ? [
+            isHindi
+              ? "• Google search page khul gaya hai, lekin live result snippets abhi DOM mein extract nahi ho sake (unverified)."
+              : "• Opened Google search results, though live result snippets could not be verified from the DOM.",
+          ]
+        : []),
+    ];
+    const summaryMsg = summaryParts.join("\n");
+    setRigEmotion("happy", "Researched");
+    recordSessionAction(`Researched "${topic}" on Google`, headings.length ? "confirmed" : "unconfirmed");
+    $("statusText").textContent = `Research ready for "${topic}".`;
+    appendHistory("buddy", summaryMsg);
+    recordConversationTurn(trimmed, summaryMsg);
+    speakResponse(summaryMsg, "happy");
+    return true;
+  }
+
+  if (intent.type === "START_WORKFLOW") {
+    appendHistory("user", trimmed);
+    $("promptInput").value = "";
+    pendingSlot = null;
+    const activeTab = await queryActiveWebTab().catch(() => null);
+    const activeUrl = activeTab?.url || "";
+    const isRestrictedOrBlank =
+      !activeUrl ||
+      /^chrome:\/\/|^about:blank/i.test(activeUrl) ||
+      (typeof RESTRICTED !== "undefined" && RESTRICTED.test(activeUrl));
+    const dest = intent.siteQuery ? resolveWebsiteDestination(intent.siteQuery, false) : null;
+
+    if (dest && !dest.isSearch && !dest.ambiguous) {
+      let alreadyOnPortal = false;
+      try {
+        if (activeUrl) {
+          const curHost = new URL(activeUrl).hostname.replace(/^www\./, "");
+          const destHost = new URL(dest.url).hostname.replace(/^www\./, "");
+          alreadyOnPortal = curHost === destHost || curHost.endsWith(`.${destHost}`);
+        }
+      } catch {}
+      if (!alreadyOnPortal) {
+        setRigEmotion("working", "Opening portal…");
+        const navRes = await sendRuntimeMessage({ type: "NAVIGATE_TAB", url: dest.url }).catch(
+          () => null,
+        );
+        if (!navRes?.ok) {
+          const failMsg = navRes?.message || `Could not open ${dest.url}.`;
+          setRigEmotion("error", "Failed");
+          appendHistory("buddy", `⚠️ ${failMsg}`);
+          return true;
+        }
+        await sendRuntimeMessage({ type: "WAIT_FOR_PAGE_SETTLE", timeoutMs: 2500 }).catch(() => {});
+      }
+    } else if (isRestrictedOrBlank && intent.subtype !== "process") {
+      pendingSlot = {
+        type: intent.subtype === "login" ? "login_site" : "account_site",
+        subtype: intent.subtype,
+      };
+      const askSiteMsg =
+        intent.subtype === "login"
+          ? isHindi
+            ? "Kis website ya portal par login karna hai? Naam ya URL batayein."
+            : "Which website or portal would you like to log into?"
+          : isHindi
+            ? "Kis website ya service par naya account banana hai? Naam ya URL batayein."
+            : "Which website or service would you like to create a new account on?";
+      setRigEmotion("curious", "Which Site?");
+      appendHistory("buddy", askSiteMsg);
+      speakResponse(askSiteMsg, "curious", {
+        autoListenOnFinish: true,
+        autoListenReason: "account_site",
+      });
+      return true;
+    }
+
+    const snapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }).catch(() => null);
+    const snap = snapRes?.snapshot;
+    if (!snap) {
+      const noPageMsg = isHindi
+        ? "Kripya pehle wo website tab open karein jahan aap ye workflow chalana chahte hain."
+        : "Please open the target website tab first so I can inspect the fields and guide the steps.";
+      appendHistory("buddy", noPageMsg);
+      return true;
+    }
+
+    const forms = snap.forms || [];
+    const controls = snap.controls || [];
+    const isSensitiveSnap = (f) => {
+      if (!f) return false;
+      if (f.sensitive === true) return true;
+      const t = String(f.type || f.inputType || "").toLowerCase();
+      if (t === "password" || t === "hidden") return true;
+      const desc = [f.name, f.label, f.placeholder, f.id, f.autocomplete].filter(Boolean).join(" ");
+      return /(?:password|passwd|pwd|otp|one[\s_-]?time|(?<!postal[\s_-])(?<![a-z0-9])pin(?![a-z0-9]|[\s_-]*code\b)|cvv|cvc|captcha)/i.test(
+        desc,
+      );
+    };
+    const emptyNonSensitive = forms.filter(
+      (f) => f.visible !== false && !f.disabled && !String(f.value || "").trim() && !isSensitiveSnap(f),
+    );
+    const emptySensitive = forms.filter(
+      (f) => f.visible !== false && !f.disabled && !String(f.value || "").trim() && isSensitiveSnap(f),
+    );
+
+    if (emptyNonSensitive.length > 0) {
+      const f = emptyNonSensitive[0];
+      const lbl = f.name || f.label || f.placeholder || f.id || "First field";
+      activeFormSession = {
+        active: true,
+        filledFields: [],
+        lastFilled: null,
+        remainingFields: emptyNonSensitive.map((ef, i) => ({
+          index: i + 1,
+          label: ef.name || ef.label || ef.placeholder || ef.id || `Field ${i + 1}`,
+          selector: ef.selector,
+          name: ef.name || ef.id || "",
+          type: ef.type || ef.tag || "text",
+        })),
+        awaitingField: { label: lbl, selector: f.selector },
+      };
+      pendingSlot = {
+        type: "fill_value",
+        targetField: lbl,
+        targetSelector: f.selector || undefined,
+        fromFormSession: true,
+      };
+      if (f.selector) {
+        lastHighlightSelector = f.selector;
+        lastCallout = { title: `Step 1: ${lbl}`, description: "Waiting for your input" };
+        pointArmAtElement().catch(() => {});
+      }
+      const sensNote =
+        emptySensitive.length > 0
+          ? "\n🔒 Password / OTP / CAPTCHA fields ke liye: Ye field aap khud page par bharo."
+          : "";
+      const startMsg = isHindi
+        ? `✅ **${snap.title || snap.url}** par workflow ready hai. Sabse pehle **${lbl}** mein kya bharna hai?${sensNote}`
+        : `✅ Ready on **${snap.title || snap.url}**. First, what value should I enter in **${lbl}**?${sensNote}`;
+      setRigEmotion("curious", "Step 1");
+      appendHistory("buddy", startMsg);
+      recordConversationTurn(trimmed, startMsg);
+      speakResponse(startMsg, "curious", {
+        autoListenOnFinish: true,
+        autoListenReason: "workflow_step",
+      });
+      return true;
+    }
+
+    if (emptySensitive.length > 0) {
+      const handoffMsg =
+        "🔒 Is screen par password / OTP / CAPTCHA verification required hai. Ye field aap khud page par bharo — complete hone ke baad 'ab next step karo' bolein.";
+      setRigEmotion("privacy", "Manual Step");
+      appendHistory("buddy", handoffMsg);
+      speakResponse(handoffMsg, "concerned");
+      return true;
+    }
+
+    const goalRe =
+      intent.subtype === "login"
+        ? /\b(?:login|log\s*in|sign\s*in|continue)\b/i
+        : intent.subtype === "account"
+          ? /\b(?:sign\s*up|register|create\s*account|new\s*user|get\s*started|join)\b/i
+          : /\b(?:photo|signature|upload|update|change|apply|learner|licence|license|sarathi|state)\b/i;
+    const matchedCtrl = controls.find((c) => goalRe.test(`${c.name || ""} ${c.text || ""}`));
+    if (matchedCtrl) {
+      const ctrlName = matchedCtrl.name || matchedCtrl.text;
+      if (matchedCtrl.selector) {
+        lastHighlightSelector = matchedCtrl.selector;
+        lastCallout = { title: ctrlName, description: "Next step button/link" };
+        await sendRuntimeMessage({
+          type: "HIGHLIGHT_ELEMENT",
+          selector: matchedCtrl.selector,
+          title: ctrlName,
+          description: "Click to proceed",
+        }).catch(() => {});
+        pointArmAtElement().catch(() => {});
+      }
+      recordTaskContext({
+        lastActionProposal: {
+          type: "CLICK",
+          target: ctrlName,
+          selector: matchedCtrl.selector,
+          isConsequential: false,
+        },
+      });
+      const stepMsg = isHindi
+        ? `👉 Page par "${ctrlName}" option highlight kar diya hai (${snap.url}). Kya main is par click karke aage badhoon? ("Haan kar do" bolein)`
+        : `👉 Highlighted "${ctrlName}" on ${snap.url}. Should I click it to proceed?`;
+      setRigEmotion("pointing", "Next Option");
+      appendHistory("buddy", stepMsg);
+      recordConversationTurn(trimmed, stepMsg);
+      speakResponse(stepMsg, "pointing");
+      return true;
+    }
+
+    // Fall through to AI if page is an unknown portal screen that needs reading + step explanation
+    return false;
+  }
+
+  if (intent.type === "NEXT_STEP_GUIDE") {
+    if (sessionTaskContext.lastActionProposal) {
+      const prop = sessionTaskContext.lastActionProposal;
+      sessionTaskContext.lastActionProposal = null;
+      return executeNaturalBrowserAction(prop, trimmed);
+    }
+    const snapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }).catch(() => null);
+    const hasEmptySafe = (snapRes?.snapshot?.forms || []).some(
+      (f) => f.visible !== false && !f.disabled && !String(f.value || "").trim(),
+    );
+    if (hasEmptySafe) {
+      return executeNaturalBrowserAction({ type: "NEXT_FORM_FIELD" }, trimmed);
+    }
+    // Let AI inspect the current page and explain/execute the next visible step
+    return false;
   }
 
   if (intent.type === "MUSIC_NEED_PREFERENCE") {
@@ -11090,6 +11539,9 @@ async function sendQuery(question, intent, options = {}) {
     pendingSlot,
     pendingDisambiguation,
     hasPendingAction: Boolean(pendingAction),
+    hasActivePlan: Boolean(
+      activePlan && activePlan.currentStepIndex < (activePlan.steps?.length || 0),
+    ),
     session: sessionTaskContext,
     activeFormSession,
   };
@@ -11183,10 +11635,14 @@ async function sendQuery(question, intent, options = {}) {
 
   window.AiBuddyVoiceGuard?.resetAutoMicTurn?.();
 
-  // Direct HTML5/Site Media Control routing (pause / resume / play / mute / next / previous / volume / status)
-  const mediaMatch = trimmed.match(
-    /^(?:(?:please|buddy|bhai)\s+)?(?:(pause|stop|mute|unmute|resume|play|next(?:\s+track|\s+song)?|previous(?:\s+track|\s+song)?|media\s+status)\s*(?:the\s+)?(?:music|song|audio|video|playback|media)?|(?:music|song|audio|video|playback|media)\s+(pause|stop|mute|unmute|resume|play|next|previous|status)\s*(?:karo|kar\s*do|kro)?)[.!?\s]*$/i,
-  );
+  // Direct HTML5/Site Media Control routing (pause / resume / play / mute / next / previous / status / Hinglish "Ab play karo")
+  const normMediaText = normalizeHinglishCommand(stripBuddyPrefix(trimmed)).trim();
+  const mediaMatch = normMediaText.match(
+    /^(?:(?:ab|now|phir|fir|please|buddy|bhai|yaar)\s+)*(?:(?:isko|ye|yeh|is|this|the)\s+)?(pause|stop|mute|unmute|resume|play|chala|chalao|bajao|next(?:\s+track|\s+song)?|previous(?:\s+track|\s+song)?|media\s+status)\s*(?:the\s+)?(?:music|song|audio|video|track|playback|media)?\s*(?:karo|kar\s*do|kro|do|de)?[.!?\s]*$/i,
+  ) ||
+    normMediaText.match(
+      /^(?:(?:ab|now)\s+)?(?:music|song|audio|video|playback|media)\s+(pause|stop|mute|unmute|resume|play|next|previous|status)\s*(?:karo|kar\s*do|kro)?[.!?\s]*$/i,
+    );
   if (mediaMatch) {
     const rawCmd = (mediaMatch[1] || mediaMatch[2] || "").toLowerCase().trim();
     const normalizedCmd = rawCmd.startsWith("next")
@@ -11197,13 +11653,43 @@ async function sendQuery(question, intent, options = {}) {
           ? "status"
           : rawCmd === "stop"
             ? "pause"
-            : rawCmd;
+            : rawCmd === "chala" || rawCmd === "chalao" || rawCmd === "bajao"
+              ? "play"
+              : rawCmd;
+    const activeForMedia = getActiveBuddy();
+    const isHindiMedia = activeForMedia.defaultLanguage !== "english";
+    const lastYtItems =
+      sessionTaskContext.lastPlatform === "youtube" && Array.isArray(sessionTaskContext.lastItems)
+        ? sessionTaskContext.lastItems
+        : [];
+    const onYtWatch = /youtube\.com\/watch/i.test(sessionTaskContext.lastUrl || "");
+    if (normalizedCmd === "play" && lastYtItems.length > 0 && !onYtWatch) {
+      appendHistory("user", trimmed);
+      $("promptInput").value = "";
+      await runYoutubeSearchAndPlay({
+        selectedItem: lastYtItems[0],
+        query: sessionTaskContext.lastSearchQuery || lastYtItems[0].title || "",
+        trimmed,
+        isHindi: isHindiMedia,
+      });
+      return;
+    }
+
     appendHistory("user", trimmed);
     $("promptInput").value = "";
     const mRes = await sendRuntimeMessage({
       type: "CONTROL_MEDIA",
       command: normalizedCmd,
     }).catch((err) => ({ ok: false, status: "failed", message: err?.message || "Media error" }));
+    if (normalizedCmd === "play" && !mRes?.ok && lastYtItems.length > 0) {
+      await runYoutubeSearchAndPlay({
+        selectedItem: lastYtItems[0],
+        query: sessionTaskContext.lastSearchQuery || lastYtItems[0].title || "",
+        trimmed,
+        isHindi: isHindiMedia,
+      });
+      return;
+    }
     const mediaMsg =
       mRes?.message ||
       (mRes?.status === "verified"
@@ -11335,16 +11821,20 @@ async function sendQuery(question, intent, options = {}) {
         !hasWorkSurfaceGoal &&
         (isCreativeGeneralWriting || !isActionCmd));
 
+    const isExplainIntent = parsed?.type === "EXPLAIN" || intent === "explain_page";
     const shouldInterpretWithGemini =
       !detachPage &&
       !isGeneralChatQuery &&
+      !isExplainIntent &&
       !options?.fromGeminiInterpret &&
       (isActionCmd || hasActiveTaskState || Boolean(sessionTaskContext.lastTargetField));
-    const finalIntent = isGeneralChatQuery
-      ? "general"
-      : shouldInterpretWithGemini && (!intent || intent === "answer")
-        ? "interpret_command"
-        : intent || "answer";
+    const finalIntent = isExplainIntent
+      ? "explain_page"
+      : isGeneralChatQuery
+        ? "general"
+        : shouldInterpretWithGemini && (!intent || intent === "answer")
+          ? "interpret_command"
+          : intent || "answer";
     const isShippingLabelDoc =
       activeUploadedDocument?.documentType === "shipping_label" &&
       activeUploadedDocument?.llmApproved !== true;
@@ -11393,6 +11883,48 @@ async function sendQuery(question, intent, options = {}) {
     hideChatLoadingSpinner();
 
     if (!res || res.error || res.activeProvider === "error") {
+      if (isExplainIntent && !detachPage) {
+        const snapRes = await sendRuntimeMessage({ type: "GET_PAGE_SNAPSHOT" }).catch(() => null);
+        const snap = snapRes?.snapshot;
+        if (snap) {
+          const headings = (snap.headings || [])
+            .slice(0, 6)
+            .map((h) => String(h.name || h.text || "").trim())
+            .filter(Boolean);
+          const ctrls = (snap.controls || [])
+            .slice(0, 10)
+            .map((c) => String(c.name || c.text || "").trim())
+            .filter(Boolean);
+          const snippetLines = String(snap.text || "")
+            .split(/\n+/)
+            .map((l) => l.trim())
+            .filter((l) => l.length > 20)
+            .slice(0, 5);
+          const summaryMsg = [
+            isHindi
+              ? `📄 **Page Summary — ${snap.title || "Current Page"}** (${snap.url || ""})`
+              : `📄 **Page Summary — ${snap.title || "Current Page"}** (${snap.url || ""})`,
+            headings.length ? `• **Headings:** ${headings.join(" | ")}` : null,
+            (snap.forms || []).length
+              ? `• **Form Fields (${snap.forms.length}):** ${snap.forms
+                  .slice(0, 8)
+                  .map((f) => f.name || f.placeholder || f.tag)
+                  .join(", ")}`
+              : null,
+            ctrls.length ? `• **Key Actions:** ${ctrls.join(", ")}` : null,
+            snippetLines.length ? `• **Visible Details:**\n  ${snippetLines.join("\n  ")}` : null,
+            `ℹ️ (AI summary unavailable right now — yeh factual page scan se nikali gayi details hain.)`,
+          ]
+            .filter(Boolean)
+            .join("\n");
+          setRigEmotion("happy", "Summary Ready");
+          $("statusText").textContent = "Read active page details.";
+          appendHistory("buddy", summaryMsg);
+          recordConversationTurn(trimmed, summaryMsg);
+          speakResponse(summaryMsg, "happy");
+          return;
+        }
+      }
       BuddyStateManager.setProcessingStage("error", { label: "Unavailable" });
       const friendly = res?.friendlyError || mapFriendlyErrorLocal(res);
       if (
@@ -11556,30 +12088,10 @@ async function sendQuery(question, intent, options = {}) {
       /\bsubmit\b|file\s*return|pay|checkout|purchase|\bbuy\b|place\s*order|delete|remove\s*account|confirm\s*order|confirm\s*payment|\bsend\b|\bpublish\b|transfer\s*money|bhej\s*do|bhejo/i;
     const { permissionLevel, requireConsent } = await getPermissionSettings();
     const consentRequired = requireConsent !== false;
-    const readOnlyMode = permissionLevel === "observe" || permissionLevel === "explain";
     let suppressPostActionStatus = false;
     let suppressPostActionSpeech = false;
 
-    if (
-      readOnlyMode &&
-      (res.steps?.length ||
-        (res.actionType &&
-          res.actionType !== "point" &&
-          res.actionType !== "inspect" &&
-          res.actionType !== "explain_page"))
-    ) {
-      if (res.highlightSelector || res.targetSelector) {
-        lastHighlightSelector = res.highlightSelector || res.targetSelector;
-      }
-      appendHistory(
-        "buddy",
-        isHindi
-          ? `🛡️ Permission level "${permissionLevel}" active hai, isliye page action auto-run nahi kiya gaya.`
-          : `🛡️ Permission level "${permissionLevel}" is active, so automated page changes were skipped.`,
-      );
-      $("statusText").textContent = `Read-only (${permissionLevel}) — action skipped.`;
-      suppressPostActionStatus = true;
-    } else if (Array.isArray(res.steps) && res.steps.length > 0) {
+    if (Array.isArray(res.steps) && res.steps.length > 0) {
       const planId = `plan_ai_${Date.now()}`;
       activePlan = {
         id: planId,
@@ -12041,23 +12553,6 @@ async function startSmartFormFill(sampleData = null, extraOpts = {}) {
   const active = getActiveBuddy();
   const isHindi = active.defaultLanguage !== "english";
   if ($("formFillCard")) $("formFillCard").hidden = false;
-
-  try {
-    const { permissionLevel } = await getPermissionSettings();
-    if (permissionLevel === "observe" || permissionLevel === "explain") {
-      const blockedMsg = isHindi
-        ? `🛡️ Settings mein abhi "${permissionLevel === "observe" ? "Level 1: Observe" : "Level 2: Explain"}" mode active hai, isliye main form inputs change nahi kar raha hoon.`
-        : `🛡️ Permission is set to "${permissionLevel === "observe" ? "Level 1: Observe" : "Level 2: Explain"}" in Settings, so form filling is paused.`;
-      if ($("formFillReport")) {
-        $("formFillReport").hidden = false;
-        $("formFillReport").textContent = blockedMsg;
-      }
-      setRigEmotion("concerned", "Read-Only");
-      $("statusText").textContent = blockedMsg;
-      appendHistory("buddy", blockedMsg);
-      return;
-    }
-  } catch {}
 
   $("statusText").textContent = "Inspecting & filling form fields on active page…";
 
@@ -12690,13 +13185,34 @@ function buildMultiActionPlan(instruction) {
           const m = seg.match(/https?:\/\/[^\s]+/i);
           val = m ? m[0] : undefined;
         } else {
-          act = "click";
-          textTarget = seg
+          const openCandidate = seg
             .replace(/^(?:open|go to|navigate to)\s+/i, "")
             .replace(/\s+(?:kholo|khol\s*do|open\s*karo|open\s*kar\s*do)$/i, "")
             .replace(/\s+(?:tab|button|link)$/i, "")
             .trim();
+          const portalDest =
+            typeof resolveWebsiteDestination === "function"
+              ? resolveWebsiteDestination(openCandidate, false)
+              : null;
+          if (portalDest && !portalDest.isSearch && !portalDest.ambiguous && portalDest.url) {
+            act = "navigate";
+            val = portalDest.url;
+          } else {
+            act = "click";
+            textTarget = openCandidate;
+          }
         }
+      } else if (
+        /\b(?:search|research|dhoondho|dhundo)\b/i.test(segLower) &&
+        !segLower.includes("copy") &&
+        !segLower.includes("extract")
+      ) {
+        act = "search_submit";
+        textTarget = "search";
+        val = seg
+          .replace(/\b(?:search|research|dhoondho|dhundo|karo|kro|kar\s*do)\b/gi, " ")
+          .replace(/\s+/g, " ")
+          .trim();
       } else if (
         segLower.includes("copy") ||
         segLower.includes("extract") ||
@@ -14206,6 +14722,7 @@ $("sendBtn").onclick = () => {
   clearLiveTextDebounceTimer();
   const val = $("promptInput").value;
   if (!val.trim()) return;
+  if (typeof isDuplicateLiveSubmission === "function" && isDuplicateLiveSubmission(val)) return;
 
   if (handleInFlightControlCommand(val)) {
     $("promptInput").value = "";
@@ -14215,8 +14732,11 @@ $("sendBtn").onclick = () => {
 
   $("promptInput").value = "";
   if (promptInputEl) promptInputEl.style.height = "auto";
+  if (busy || isBuddySpeaking) {
+    cancelActiveLiveTurn({ resumeListening: false, reason: "superseded" });
+  }
   recordLiveSubmission(val);
-  sendQuery(val);
+  sendQuery(val, undefined, { interruptExisting: true });
 };
 
 $("promptInput").addEventListener("keydown", (e) => {
@@ -14225,6 +14745,7 @@ $("promptInput").addEventListener("keydown", (e) => {
     clearLiveTextDebounceTimer();
     const val = $("promptInput").value;
     if (!val.trim()) return;
+    if (typeof isDuplicateLiveSubmission === "function" && isDuplicateLiveSubmission(val)) return;
 
     if (handleInFlightControlCommand(val)) {
       $("promptInput").value = "";
@@ -14234,8 +14755,11 @@ $("promptInput").addEventListener("keydown", (e) => {
 
     $("promptInput").value = "";
     if (promptInputEl) promptInputEl.style.height = "auto";
+    if (busy || isBuddySpeaking) {
+      cancelActiveLiveTurn({ resumeListening: false, reason: "superseded" });
+    }
     recordLiveSubmission(val);
-    sendQuery(val);
+    sendQuery(val, undefined, { interruptExisting: true });
   }
 });
 

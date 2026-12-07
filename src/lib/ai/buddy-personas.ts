@@ -323,7 +323,9 @@ export function buildBuddySystemPrompt(
       "Respond in natural, everyday conversational Hinglish (or English if addressed in English).",
     );
   } else if (lang === "urdu") {
-    parts.push("Respond in polite, natural conversational Urdu (or Roman Urdu when addressed in Roman script).");
+    parts.push(
+      "Respond in polite, natural conversational Urdu (or Roman Urdu when addressed in Roman script).",
+    );
   } else {
     parts.push("Respond in clear, natural English.");
   }

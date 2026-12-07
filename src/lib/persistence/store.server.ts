@@ -263,8 +263,7 @@ async function getOptionalServiceDb(): Promise<{
   if (process.env["VITEST"] || process.env["NODE_ENV"] === "test") return null;
   const url = process.env["SUPABASE_URL"]?.trim();
   const secret =
-    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() ||
-    process.env["SUPABASE_SECRET_KEY"]?.trim();
+    process.env["SUPABASE_SERVICE_ROLE_KEY"]?.trim() || process.env["SUPABASE_SECRET_KEY"]?.trim();
   if (!url || !secret) return null;
   try {
     if (cachedServiceSupabase && cachedServiceSupabase.url === url) {

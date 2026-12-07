@@ -13,6 +13,7 @@ export * from "./page-snapshot";
 export * from "./permissions";
 export * from "./restricted-url";
 export * from "./sensitive";
+export * from "./service-directory";
 export * from "./target-matching";
 export * from "./task-checkpoint";
 export * from "./task-lifecycle";

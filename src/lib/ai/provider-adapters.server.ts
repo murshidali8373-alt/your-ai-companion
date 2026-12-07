@@ -1137,8 +1137,7 @@ export async function verifyProviderConnection(
             ok: false,
             status: "needs_key",
             latencyMs: 0,
-            message:
-              "CLOUDFLARE_ACCOUNT_ID is missing for Cloudflare Workers AI inference.",
+            message: "CLOUDFLARE_ACCOUNT_ID is missing for Cloudflare Workers AI inference.",
           };
         }
         const res = await fetch("https://api.cloudflare.com/client/v4/user/tokens/verify", {
