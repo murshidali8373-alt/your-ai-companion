@@ -10292,45 +10292,88 @@ async function navigateTab(url, tabId) {
     return { ok: true, tabId: newTab.id, url: newTab.url, navigated: true };
   }
 
-  // Register completion listener before tabs.update so fast/cached loads are never missed
+  // Register completion and navigation-error listeners before tabs.update so fast/cached/failed loads are never missed
+  let navError = null;
   const waitForLoad = new Promise((resolve) => {
     let settled = false;
-    const listener = (id, changeInfo) => {
-      if (id === targetTabId && changeInfo.status === "complete") {
+    let timer = null;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      chrome.tabs.onUpdated?.removeListener?.(listener);
+      chrome.webNavigation?.onErrorOccurred?.removeListener?.(errorListener);
+    };
+    const errorListener = (details) => {
+      if (
+        !settled &&
+        details &&
+        details.tabId === targetTabId &&
+        details.frameId === 0 &&
+        details.error &&
+        details.error !== "net::ERR_ABORTED"
+      ) {
+        navError = details.error;
         settled = true;
-        chrome.tabs.onUpdated?.removeListener?.(listener);
+        cleanup();
+        resolve(false);
+      }
+    };
+    const listener = (id, changeInfo) => {
+      if (!settled && id === targetTabId && changeInfo.status === "complete") {
+        settled = true;
+        cleanup();
         resolve(true);
       }
     };
+    chrome.webNavigation?.onErrorOccurred?.addListener?.(errorListener);
     chrome.tabs.onUpdated?.addListener?.(listener);
-    setTimeout(() => {
-      chrome.tabs.onUpdated?.removeListener?.(listener);
-      resolve(settled);
+    timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        cleanup();
+        resolve(false);
+      }
     }, 10000);
   });
 
-  await chrome.tabs.update(targetTabId, { url: safeUrl });
+  try {
+    await chrome.tabs.update(targetTabId, { url: safeUrl });
+  } catch (err) {
+    return {
+      ok: false,
+      errorPage: true,
+      tabId: targetTabId,
+      url: safeUrl,
+      navigated: false,
+      message: `Failed to start navigation to ${safeUrl}: ${err?.message || err}`,
+    };
+  }
   const completed = await waitForLoad;
 
   const updatedTab = await chrome.tabs.get(targetTabId).catch(() => null);
   const finalUrl = updatedTab?.url || safeUrl;
-  const isErrorPage = /^(?:chrome-error|about:neterror):/i.test(finalUrl);
-  const isComplete = Boolean(completed || updatedTab?.status === "complete");
+  const isErrorPage = Boolean(navError) || /^(?:chrome-error|about:neterror):/i.test(finalUrl);
+  const isComplete = Boolean(completed || (!navError && updatedTab?.status === "complete"));
   const ok = !isErrorPage && isComplete;
 
   return {
     ok,
-    timedOut: !isComplete,
+    timedOut: !isComplete && !navError,
     errorPage: isErrorPage,
+    errorCode: navError || undefined,
     tabId: targetTabId,
     url: finalUrl,
     title: updatedTab?.title,
     navigated: ok,
-    message: isErrorPage
-      ? `Page failed to load (${finalUrl}).`
-      : !isComplete
-        ? `Timed out waiting for ${finalUrl} to finish loading.`
-        : `Navigated to ${finalUrl}.`,
+    message: navError
+      ? `Page failed to load (${navError}): ${finalUrl}.`
+      : isErrorPage
+        ? `Page failed to load (${finalUrl}).`
+        : !isComplete
+          ? `Timed out waiting for ${finalUrl} to finish loading.`
+          : `Navigated to ${finalUrl}.`,
   };
 }
 

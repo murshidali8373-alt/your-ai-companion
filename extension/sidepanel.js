@@ -438,6 +438,22 @@ async function sendRuntimeMessage(payload, opts = {}) {
         const lastErr = chrome.runtime?.lastError;
         if (lastErr) {
           const errMsg = lastErr.message || String(lastErr);
+          if (
+            !opts._swWakeRetried &&
+            /receiving end does not exist|could not establish connection/i.test(errMsg)
+          ) {
+            settled = true;
+            clearTimeout(timer);
+            if (keepaliveTimer) {
+              clearInterval(keepaliveTimer);
+              keepaliveTimer = null;
+            }
+            spLog("warn", "ipc:sw_wake_retry", { traceId, type: payload?.type, errMsg });
+            setTimeout(() => {
+              sendRuntimeMessage(payload, { ...opts, _swWakeRetried: true }).then(resolve);
+            }, 160);
+            return;
+          }
           finish(
             { ok: false, error: errMsg, message: errMsg, ipcError: true },
             true,
@@ -6262,7 +6278,11 @@ function resolvePositionalFieldTarget(raw) {
       /\b(?:field|input|box|textbox|textarea|area|dropdown|select|jagah|wal[aei]|wle|number|no\.?)\b/gi,
       " ",
     )
-    .replace(/\b(?:mein|me|main|par|pe|pr|ko|ka|ki|ke|the|is|this)\b/gi, " ")
+    .replace(
+      /\b(?:sabse|sbse|pehle|pahle)(?=\s+(?:first|1st|1|second|2nd|2|pehl[aei]|pahl[aei]|doosr[aei]|dusr[aei]|last|aakhri)\b)/gi,
+      " ",
+    )
+    .replace(/\b(?:mein|me|main|par|pe|pr|ko|ka|ki|ke|the|is|this|sabse|sbse)\b/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (!s) return null;
@@ -6467,7 +6487,7 @@ function extractFillDetails(text) {
     .map((c) =>
       c
         .replace(
-          /^(?:pehle\s+(?!field\b|box\b|input\b|textbox\b|dropdown\b|wal[aei]\b)|first\s+(?!field\b|box\b|input\b|textbox\b|dropdown\b|wal[aei]\b|name\b)|(?:aur|and|also|next)\s+)/i,
+          /^(?:(?:sabse|sbse)\s+(?:pehle|pahle)\s+(?!field\b|box\b|input\b|textbox\b|dropdown\b|wal[aei]\b)|(?:sabse|sbse)\s+(?=(?:pehl[aei]|pahl[aei]|first|last|aakhri)\b)|pehle\s+(?!field\b|box\b|input\b|textbox\b|dropdown\b|wal[aei]\b)|first\s+(?!field\b|box\b|input\b|textbox\b|dropdown\b|wal[aei]\b|name\b)|(?:aur|and|also|next)\s+)/i,
           "",
         )
         .trim(),
@@ -6972,7 +6992,9 @@ function parseActionIntent(text) {
       ) {
         return {
           type: "START_WORKFLOW",
-          subtype: ctx.pendingSlot.subtype || (ctx.pendingSlot.type === "login_site" ? "login" : "account"),
+          subtype:
+            ctx.pendingSlot.subtype ||
+            (ctx.pendingSlot.type === "login_site" ? "login" : "account"),
           siteQuery: siteClean,
         };
       }
@@ -7485,9 +7507,10 @@ function parseActionIntent(text) {
   ) {
     return {
       type: "EXPLAIN",
-      summarizeImportant: /\b(?:read|padho|important|details|info|information|summary|summarize|highlights)\b/i.test(
-        lower,
-      ),
+      summarizeImportant:
+        /\b(?:read|padho|important|details|info|information|summary|summarize|highlights)\b/i.test(
+          lower,
+        ),
     };
   }
 
@@ -7750,9 +7773,18 @@ function parseActionIntent(text) {
       (/\bgoogle\b/i.test(lower) || /\b(?:summary|summarize|brief|highlights)\b/i.test(lower))
     ) {
       let extractedTopic = normStripped
-        .replace(/^(?:google\s+(?:kholo|open\s*(?:karo|kar\s*do)?|par|pe|pr|mein|me|on)\s*[,;:\s]*)/i, "")
-        .replace(/\b(?:aur|and|then|phir|fir)\s+(?:uski|uska|its|ek|a)?\s*(?:summary|summarize)\s*(?:do|de|banao|batao|dedo|karo)?\b.*$/i, "")
-        .replace(/\b(?:research\s*(?:karo|kro|(?:kar|kr)\s*do|karna\s+hai)?|summarize\s*(?:karo|kro)?|summary\s*(?:do|de|banao))\b/gi, " ")
+        .replace(
+          /^(?:google\s+(?:kholo|open\s*(?:karo|kar\s*do)?|par|pe|pr|mein|me|on)\s*[,;:\s]*)/i,
+          "",
+        )
+        .replace(
+          /\b(?:aur|and|then|phir|fir)\s+(?:uski|uska|its|ek|a)?\s*(?:summary|summarize)\s*(?:do|de|banao|batao|dedo|karo)?\b.*$/i,
+          "",
+        )
+        .replace(
+          /\b(?:research\s*(?:karo|kro|(?:kar|kr)\s*do|karna\s+hai)?|summarize\s*(?:karo|kro)?|summary\s*(?:do|de|banao))\b/gi,
+          " ",
+        )
         .replace(/\s+/g, " ")
         .trim();
       const isPlaceholderTopic =
@@ -8453,7 +8485,10 @@ function resolveWebsiteDestination(query, forceSearchOnly = false) {
       { re: /\bgoogle\s*drive\b/i, url: "https://drive.google.com" },
       { re: /\bgoogle\s*calendar\b/i, url: "https://calendar.google.com" },
       { re: /\bgmail\b/i, url: "https://mail.google.com" },
-      { re: /\b(?:sarathi|learning\s*licen[cs]e|driving\s*licen[cs]e|\bll\b.*\bphoto\b)\b/i, url: "https://sarathi.parivahan.gov.in" },
+      {
+        re: /\b(?:sarathi|learning\s*licen[cs]e|driving\s*licen[cs]e|\bll\b.*\bphoto\b)\b/i,
+        url: "https://sarathi.parivahan.gov.in",
+      },
       { re: /\bparivahan\b/i, url: "https://parivahan.gov.in" },
       { re: /\bpassport(?:\s*seva)?\b/i, url: "https://www.passportindia.gov.in" },
       { re: /\bepfo\b/i, url: "https://www.epfindia.gov.in" },
@@ -8927,7 +8962,10 @@ async function executeNaturalBrowserAction(intent, trimmed) {
     ];
     const summaryMsg = summaryParts.join("\n");
     setRigEmotion("happy", "Researched");
-    recordSessionAction(`Researched "${topic}" on Google`, headings.length ? "confirmed" : "unconfirmed");
+    recordSessionAction(
+      `Researched "${topic}" on Google`,
+      headings.length ? "confirmed" : "unconfirmed",
+    );
     $("statusText").textContent = `Research ready for "${topic}".`;
     appendHistory("buddy", summaryMsg);
     recordConversationTurn(trimmed, summaryMsg);
@@ -9014,10 +9052,12 @@ async function executeNaturalBrowserAction(intent, trimmed) {
       );
     };
     const emptyNonSensitive = forms.filter(
-      (f) => f.visible !== false && !f.disabled && !String(f.value || "").trim() && !isSensitiveSnap(f),
+      (f) =>
+        f.visible !== false && !f.disabled && !String(f.value || "").trim() && !isSensitiveSnap(f),
     );
     const emptySensitive = forms.filter(
-      (f) => f.visible !== false && !f.disabled && !String(f.value || "").trim() && isSensitiveSnap(f),
+      (f) =>
+        f.visible !== false && !f.disabled && !String(f.value || "").trim() && isSensitiveSnap(f),
     );
 
     if (emptyNonSensitive.length > 0) {
@@ -11637,9 +11677,10 @@ async function sendQuery(question, intent, options = {}) {
 
   // Direct HTML5/Site Media Control routing (pause / resume / play / mute / next / previous / status / Hinglish "Ab play karo")
   const normMediaText = normalizeHinglishCommand(stripBuddyPrefix(trimmed)).trim();
-  const mediaMatch = normMediaText.match(
-    /^(?:(?:ab|now|phir|fir|please|buddy|bhai|yaar)\s+)*(?:(?:isko|ye|yeh|is|this|the)\s+)?(pause|stop|mute|unmute|resume|play|chala|chalao|bajao|next(?:\s+track|\s+song)?|previous(?:\s+track|\s+song)?|media\s+status)\s*(?:the\s+)?(?:music|song|audio|video|track|playback|media)?\s*(?:karo|kar\s*do|kro|do|de)?[.!?\s]*$/i,
-  ) ||
+  const mediaMatch =
+    normMediaText.match(
+      /^(?:(?:ab|now|phir|fir|please|buddy|bhai|yaar)\s+)*(?:(?:isko|ye|yeh|is|this|the)\s+)?(pause|stop|mute|unmute|resume|play|chala|chalao|bajao|next(?:\s+track|\s+song)?|previous(?:\s+track|\s+song)?|media\s+status)\s*(?:the\s+)?(?:music|song|audio|video|track|playback|media)?\s*(?:karo|kar\s*do|kro|do|de)?[.!?\s]*$/i,
+    ) ||
     normMediaText.match(
       /^(?:(?:ab|now)\s+)?(?:music|song|audio|video|playback|media)\s+(pause|stop|mute|unmute|resume|play|next|previous|status)\s*(?:karo|kar\s*do|kro)?[.!?\s]*$/i,
     );

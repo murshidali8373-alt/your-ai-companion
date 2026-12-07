@@ -16,9 +16,7 @@
       const list = [...document.querySelectorAll("video, audio")];
       if (list.length === 0) return null;
       return (
-        list.find((m) => !m.paused && !m.ended) ||
-        list.find((m) => m.readyState >= 2) ||
-        list[0]
+        list.find((m) => !m.paused && !m.ended) || list.find((m) => m.readyState >= 2) || list[0]
       );
     };
 
@@ -73,7 +71,9 @@
           status: media.paused === true ? "verified" : "unverified",
           paused: Boolean(media.paused),
           title: getTitle(),
-          message: media.paused ? "Playback paused and verified." : "Tried to pause but media is still active.",
+          message: media.paused
+            ? "Playback paused and verified."
+            : "Tried to pause but media is still active.",
         };
       }
       const clicked = clickSiteButton([
@@ -84,7 +84,9 @@
       return {
         ok: Boolean(clicked),
         status: clicked ? "unverified" : "failed",
-        message: clicked ? "Clicked pause control (no HTML5 media telemetry found)." : "No active media player found.",
+        message: clicked
+          ? "Clicked pause control (no HTML5 media telemetry found)."
+          : "No active media player found.",
       };
     }
 
@@ -128,12 +130,15 @@
         ok: Boolean(clicked),
         status: "unverified",
         title: getTitle(),
-        message: clicked ? "Clicked Play button (status unverified)." : "No active media player found.",
+        message: clicked
+          ? "Clicked Play button (status unverified)."
+          : "No active media player found.",
       };
     }
 
     if (cmd === "mute" || cmd === "unmute") {
-      if (!media) return { ok: false, status: "failed", message: "No media element found on page." };
+      if (!media)
+        return { ok: false, status: "failed", message: "No media element found on page." };
       media.muted = cmd === "mute";
       return {
         ok: true,
@@ -145,7 +150,8 @@
     }
 
     if (cmd === "volume") {
-      if (!media) return { ok: false, status: "failed", message: "No media element found on page." };
+      if (!media)
+        return { ok: false, status: "failed", message: "No media element found on page." };
       const lvl = Math.max(0, Math.min(1, Number(opts?.level ?? 0.5)));
       media.volume = lvl;
       return {
@@ -158,7 +164,8 @@
     }
 
     if (cmd === "seek") {
-      if (!media) return { ok: false, status: "failed", message: "No media element found on page." };
+      if (!media)
+        return { ok: false, status: "failed", message: "No media element found on page." };
       const delta = Number(opts?.seconds ?? 10);
       media.currentTime = Math.max(0, (media.currentTime || 0) + delta);
       return {
@@ -190,7 +197,9 @@
         ok: Boolean(clicked),
         status: clicked ? "unverified" : "failed",
         title: getTitle(),
-        message: clicked ? `Triggered ${cmd} track control.` : `No ${cmd} track button found on this player.`,
+        message: clicked
+          ? `Triggered ${cmd} track control.`
+          : `No ${cmd} track button found on this player.`,
       };
     }
 
@@ -199,19 +208,32 @@
 
   async function findTargetMediaTab() {
     if (typeof chrome === "undefined" || !chrome.tabs?.query) return null;
+    const isWebUrl = (u) => Boolean(u && /^https?:\/\//i.test(String(u)));
     const audibleTabs = await chrome.tabs.query({ audible: true }).catch(() => []);
-    if (audibleTabs && audibleTabs.length > 0) return audibleTabs[0];
+    const audibleWeb = (audibleTabs || []).find((t) => isWebUrl(t?.url));
+    if (audibleWeb) return audibleWeb;
+    const [normFocused] = await chrome.tabs
+      .query({ active: true, windowType: "normal", lastFocusedWindow: true })
+      .catch(() => []);
+    if (normFocused && isWebUrl(normFocused.url)) return normFocused;
+    const normActive = await chrome.tabs
+      .query({ active: true, windowType: "normal" })
+      .catch(() => []);
+    const webActive = (normActive || []).find((t) => isWebUrl(t?.url));
+    if (webActive) return webActive;
+    const mediaSiteTabs = await chrome.tabs
+      .query({
+        url: [
+          "*://*.youtube.com/*",
+          "*://music.youtube.com/*",
+          "*://open.spotify.com/*",
+          "*://soundcloud.com/*",
+        ],
+      })
+      .catch(() => []);
+    if (mediaSiteTabs && mediaSiteTabs.length > 0) return mediaSiteTabs[0];
     const [active] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-    if (active) return active;
-    const mediaSiteTabs = await chrome.tabs.query({
-      url: [
-        "*://*.youtube.com/*",
-        "*://music.youtube.com/*",
-        "*://open.spotify.com/*",
-        "*://soundcloud.com/*",
-      ],
-    }).catch(() => []);
-    return mediaSiteTabs?.[0] || null;
+    return active || null;
   }
 
   async function controlMediaInTab(command, opts) {
@@ -227,8 +249,20 @@
         func: inPageControlMedia,
         args: [command, opts || {}],
       })
-      .catch((err) => [{ result: { ok: false, status: "failed", message: err?.message || "Script injection blocked" } }]);
-    const res = execRes?.[0]?.result || { ok: false, status: "failed", message: "No response from tab media script." };
+      .catch((err) => [
+        {
+          result: {
+            ok: false,
+            status: "failed",
+            message: err?.message || "Script injection blocked",
+          },
+        },
+      ]);
+    const res = execRes?.[0]?.result || {
+      ok: false,
+      status: "failed",
+      message: "No response from tab media script.",
+    };
     return { ...res, tabId: tab.id, tabTitle: tab.title || "" };
   }
 

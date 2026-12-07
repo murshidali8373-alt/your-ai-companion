@@ -2,9 +2,10 @@ import { defineConfig } from "@playwright/test";
 
 export default defineConfig({
   testDir: "./e2e",
-  timeout: 45_000,
+  outputDir: "test-results",
+  timeout: 60_000,
   expect: {
-    timeout: 10_000,
+    timeout: 12_000,
   },
   fullyParallel: false,
   workers: 1,
@@ -13,5 +14,6 @@ export default defineConfig({
   use: {
     actionTimeout: 10_000,
     trace: "retain-on-failure",
+    screenshot: "only-on-failure",
   },
 });

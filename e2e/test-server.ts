@@ -237,12 +237,133 @@ export async function startE2eFixtureServer(repoRoot: string): Promise<E2eFixtur
       </body></html>`);
       return;
     }
+    if (reqUrl.pathname === "/fixtures/registration.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>Portal Account Registration</title></head><body>
+        <h1>New Account Registration</h1>
+        <form id="regForm">
+          <div>
+            <label for="firstName">First Name</label>
+            <input id="firstName" name="firstName" type="text" placeholder="Enter first name" required />
+          </div>
+          <div>
+            <label for="lastName">Last Name</label>
+            <input id="lastName" name="lastName" type="text" placeholder="Enter last name" required />
+          </div>
+          <div>
+            <label for="emailField">Email Address</label>
+            <input id="emailField" name="email" type="email" placeholder="Enter email" required />
+          </div>
+          <div>
+            <label for="phoneField">Mobile Number</label>
+            <input id="phoneField" name="phone" type="tel" placeholder="Enter mobile number" />
+          </div>
+          <div>
+            <label for="regPassword">Create Password</label>
+            <input id="regPassword" name="password" type="password" placeholder="Enter password" />
+          </div>
+          <div>
+            <label for="regOtp">Enter OTP</label>
+            <input id="regOtp" name="otp" type="text" autocomplete="one-time-code" placeholder="Enter OTP" />
+          </div>
+          <div class="captcha-box" id="captchaBox">
+            <label for="regCaptcha">Captcha Code</label>
+            <input id="regCaptcha" name="captcha" type="text" placeholder="Enter captcha" />
+          </div>
+          <button id="submitRegBtn" type="submit">Submit Application</button>
+        </form>
+        <div id="submitNotice" style="margin-top:12px;">Pending submission</div>
+        <script>
+          document.getElementById("regForm").addEventListener("submit", (e) => {
+            e.preventDefault();
+            document.getElementById("submitNotice").textContent = "SUBMITTED";
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/youtube-results.html") {
+      const q = reqUrl.searchParams.get("search_query") || "Kesariya";
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>${q} - YouTube</title></head><body>
+        <yt-searchbox>
+          <input name="search_query" type="text" aria-label="Search" value="${q.replace(/"/g, "&quot;")}" />
+          <button id="search-icon-legacy" aria-label="Search">Search</button>
+        </yt-searchbox>
+        <ytd-two-column-search-results-renderer id="results">
+          <ytd-video-renderer style="display:block;padding:8px;">
+            <a id="video-title" href="/watch?v=e2eTrackOne" title="Kesariya - Brahmastra Official Audio">Kesariya - Brahmastra Official Audio</a>
+            <ytd-channel-name><a href="/channel/sony">Sony Music India</a></ytd-channel-name>
+          </ytd-video-renderer>
+          <ytd-video-renderer style="display:block;padding:8px;">
+            <a id="video-title" href="/watch?v=e2eTrackTwo" title="Kesariya Lo-Fi Chill Mix">Kesariya Lo-Fi Chill Mix</a>
+            <ytd-channel-name><a href="/channel/lofi">Lofi Beats</a></ytd-channel-name>
+          </ytd-video-renderer>
+        </ytd-two-column-search-results-renderer>
+        <script>
+          document.getElementById("search-icon-legacy").addEventListener("click", () => {
+            const val = document.querySelector('input[name="search_query"]').value;
+            const box = document.getElementById("results");
+            const extra = document.createElement("ytd-video-renderer");
+            extra.style.display = "block";
+            extra.innerHTML = '<a id="video-title" href="/watch?v=e2eSearched" title="Searched: ' + val + '">Searched: ' + val + '</a>';
+            box.prepend(extra);
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/watch" || reqUrl.pathname === "/fixtures/youtube-watch.html") {
+      const vid = reqUrl.searchParams.get("v") || "e2eTrackOne";
+      const trackTitle =
+        vid === "e2eTrackTwo"
+          ? "Kesariya Lo-Fi Chill Mix"
+          : vid === "e2eSearched"
+            ? "Searched Custom Track"
+            : "Kesariya - Brahmastra Official Audio";
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>${trackTitle} - YouTube</title></head><body>
+        <ytd-watch-metadata>
+          <h1><yt-formatted-string>${trackTitle}</yt-formatted-string></h1>
+          <ytd-channel-name><a href="/channel/sony">Sony Music India</a></ytd-channel-name>
+        </ytd-watch-metadata>
+        <video id="ytPlayerVideo" width="320" height="180" muted playsinline controls></video>
+        <button class="ytp-play-button" aria-label="Play">Play</button>
+        <script>
+          const canvas = document.createElement("canvas");
+          canvas.width = 160;
+          canvas.height = 90;
+          const ctx = canvas.getContext("2d");
+          let frame = 0;
+          setInterval(() => {
+            frame++;
+            if (ctx) {
+              ctx.fillStyle = frame % 2 === 0 ? "#0f766e" : "#115e59";
+              ctx.fillRect(0, 0, 160, 90);
+            }
+          }, 80);
+          const stream = canvas.captureStream(15);
+          const v = document.getElementById("ytPlayerVideo");
+          v.srcObject = stream;
+          v.muted = true;
+          v.play().catch(() => {});
+          document.querySelector(".ytp-play-button").addEventListener("click", () => {
+            if (v.paused) v.play().catch(() => {});
+            else v.pause();
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
     if (
       reqUrl.pathname === "/fixtures/rich-app.html" ||
       reqUrl.pathname.startsWith("/fixtures/spa/")
     ) {
       res.writeHead(200, { "Content-Type": "text/html" });
-      res.end(`<!doctype html><html><head><title>Rich Test App</title></head><body>
+      res.end(`<!doctype html><html><head><title>Rich Test App</title></head><body style="min-height:2200px;">
         <h1>AI Buddy Rich Fixture</h1>
         <form id="sensitiveForm">
           <label for="custName">Customer Name</label>
@@ -256,7 +377,11 @@ export async function startE2eFixtureServer(repoRoot: string): Promise<E2eFixtur
         <iframe id="sameOriginFrame" src="/fixtures/iframe-inner.html" style="width:320px;height:120px;"></iframe>
         <button id="spaRouteBtn" type="button">Go to SPA Orders</button>
         <div id="spaView">Home Route</div>
+        <div id="dynamicMount"></div>
         <audio id="testAudio" src="data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA="></audio>
+        <div style="margin-top:1500px;padding:16px;" id="bottomSection">
+          <h2>Bottom Summary Section</h2>
+        </div>
         <script>
           const sh = document.getElementById("shadowHost").attachShadow({ mode: "open" });
           sh.innerHTML = '<label for="shadowEmail">Shadow Email</label><input id="shadowEmail" type="email" placeholder="Shadow Email" /><button id="shadowBtn" type="button">Shadow Save</button>';
@@ -264,6 +389,16 @@ export async function startE2eFixtureServer(repoRoot: string): Promise<E2eFixtur
             history.pushState({ step: 2 }, "", "/fixtures/spa/orders");
             document.getElementById("spaView").textContent = "SPA Orders Loaded";
           });
+          setTimeout(() => {
+            const btn = document.createElement("button");
+            btn.id = "dynamicReadyBtn";
+            btn.type = "button";
+            btn.textContent = "Dynamic Sync";
+            btn.addEventListener("click", () => {
+              document.getElementById("spaView").textContent = "Dynamic Sync Clicked";
+            });
+            document.getElementById("dynamicMount").appendChild(btn);
+          }, 250);
         </script>
       </body></html>`);
       return;
