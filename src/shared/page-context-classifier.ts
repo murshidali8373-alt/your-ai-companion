@@ -249,7 +249,7 @@ export function classifyPageContext(
 
   // 3. Site / App Builder signals
   const hasBuilderPromptInput = forms.some((f) =>
-    /\b(?:describe\s+(?:your\s+)?(?:app|website|site|ui|project)|build\s+(?:an?\s+)?app|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(
+    /\b(?:describe\s+(?:(?:your|the|a)\s+)?(?:app|website|site|ui|project)|build\s+(?:(?:an?|your|the)\s+)?(?:app|website|site|ui|landing\s+page)|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(
       `${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`,
     ),
   );
@@ -258,7 +258,7 @@ export function classifyPageContext(
     scores.site_app_builder.signals.push("app_builder_prompt_input");
   }
   if (
-    /\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|ui|code)|visual\s*edit|build\s+(?:website|app)|export\s+code|components?)\b/i.test(
+    /\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|website|ui|code)|visual\s*edit|build\s+(?:website|app)|(?:website|app)\s*(?:&\s*app\s*)?builder|export\s+code|components?)\b/i.test(
       `${s.controlText} ${s.headings} ${s.title}`,
     ) &&
     (hasTextareaOrRichInput || hasSendOrSubmitControl)
@@ -291,7 +291,7 @@ export function classifyPageContext(
     scores.chat_email_thread.signals.push("thread_reply_input");
   }
 
-  // 5. AI Chat Interface signals (prompt box + send/regenerate/stop/model cues, NOT email inbox)
+  // 5. AI Chat Interface signals (prompt box + send/regenerate/stop/model cues, NOT email inbox or strong builder)
   const hasAiPromptField = forms.some((f) =>
     /\b(?:ask\s+anything|ask\s+(?:me|a\s+question)|message\s+assistant|prompt|type\s+your\s+question|chat\s+input|new\s+prompt)\b/i.test(
       `${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`,
@@ -301,7 +301,11 @@ export function classifyPageContext(
     /\b(?:new\s+chat|regenerate|stop\s+generating|copy\s+response|reasoning|thinking|web\s+search|attach\s+files|choose\s+model|temporary\s+chat)\b/i.test(
       `${s.controlText} ${s.headings} ${s.title}`,
     );
-  if (hasAiPromptField && !hasEmailHeaderSignals) {
+  if (
+    hasAiPromptField &&
+    !hasEmailHeaderSignals &&
+    !(scores.site_app_builder.score >= 4 && !hasAiControlSignals)
+  ) {
     scores.ai_chat_interface.score += 3;
     scores.ai_chat_interface.signals.push("ai_prompt_input");
   }

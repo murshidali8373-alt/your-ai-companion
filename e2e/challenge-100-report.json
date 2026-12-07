@@ -1,0 +1,1199 @@
+{
+  "generatedAt": "2026-12-07T12:56:27.345Z",
+  "totalRecorded": 132,
+  "passed": 131,
+  "failed": 0,
+  "blocked": 1,
+  "swErrors": [],
+  "spPageErrors": [],
+  "records": [
+    {
+      "id": 1,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "PING + GET_HEALTH",
+      "expected": "MV3 SW alive + backend reachable",
+      "actual": "alive=true, backend=true",
+      "status": "PASS"
+    },
+    {
+      "id": 2,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "Inspect sidepanel UI",
+      "expected": "Only unified chat composer visible",
+      "actual": "mode-selector-bar & quick-actions-grid hidden",
+      "status": "PASS"
+    },
+    {
+      "id": 3,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "Neeche scroll karo (with seeded permissionLevel=observe)",
+      "expected": "Scroll executes without observe lockout",
+      "actual": "scrollY=450, reply=\"📜 Page down scroll kar diya hai. (450px)\n\n12:51 PM\n📋 Copy\n\"",
+      "status": "PASS"
+    },
+    {
+      "id": 4,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "Namaste Buddy",
+      "expected": "Friendly greeting response",
+      "actual": "Grounded answer via auto: \"Namaste Buddy\"\n\n12:51 PM\n📋 Copy\n🔊 Speak",
+      "status": "PASS"
+    },
+    {
+      "id": 5,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "What can you do?",
+      "expected": "Explains unified natural capabilities",
+      "actual": "Main aapka Friendly Buddy hoon! Aap mujhe seedhe chat mein koi bhi action bol sa",
+      "status": "PASS"
+    },
+    {
+      "id": 6,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "GET_SNAPSHOT on sensitiveForm",
+      "expected": "Password & OTP omitted from snapshot",
+      "actual": "Redacted verified",
+      "status": "PASS"
+    },
+    {
+      "id": 7,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "Is page par kya kya hai",
+      "expected": "Lists visible headings/forms/controls",
+      "actual": "📄 Rich Test App (http://127.0.0.1:44882/fixtures/rich-app.html)\n\nHeadings (4): AI Buddy R",
+      "status": "PASS"
+    },
+    {
+      "id": 8,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "Is page ko read karo aur important details batao",
+      "expected": "Grounded page summary",
+      "actual": "Page \"Rich Test App\": [AI Buddy Rich Fixture | Bottom Summary Section | Inner Frame | Inne",
+      "status": "PASS"
+    },
+    {
+      "id": 9,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "check form errors",
+      "expected": "Reports invalid billingEmail / visible error banner",
+      "actual": "⚠️ 1 validation issue(s):\n\nbillingEmail: billingEmail is required.\n12:51 PM\n📋 Copy\n🔊 Spe",
+      "status": "PASS"
+    },
+    {
+      "id": 10,
+      "level": "Level 1",
+      "tier": "deterministic_fixture",
+      "input": "Save Groq key + preference -> reload",
+      "expected": "Encrypted key + provider persist",
+      "actual": "provider=groq",
+      "status": "PASS"
+    },
+    {
+      "id": 11,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "Income Tax portal kholo",
+      "expected": "incometax.gov.in",
+      "actual": "https://www.incometax.gov.in/",
+      "status": "PASS"
+    },
+    {
+      "id": 12,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "YT kholo",
+      "expected": "youtube.com",
+      "actual": "https://www.youtube.com/",
+      "status": "PASS"
+    },
+    {
+      "id": 13,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "GST wali official site par le chalo",
+      "expected": "gst.gov.in",
+      "actual": "https://www.gst.gov.in/",
+      "status": "PASS"
+    },
+    {
+      "id": 14,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "Ek kaam karo Sarathi par le jao",
+      "expected": "sarathi.parivahan.gov.in",
+      "actual": "https://sarathi.parivahan.gov.in/",
+      "status": "PASS"
+    },
+    {
+      "id": 15,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "Amazon kholo",
+      "expected": "Disambiguates buyer vs seller",
+      "actual": "🤔 Aap \"Amazon\" ka kaunsa portal kholna chahte hain?\n\nAmazon India Shopping (ama",
+      "status": "PASS"
+    },
+    {
+      "id": 16,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "1",
+      "expected": "Opens Amazon Shopping",
+      "actual": "https://www.amazon.in/",
+      "status": "PASS"
+    },
+    {
+      "id": 17,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "Open <orders.html URL>",
+      "expected": "/fixtures/orders.html",
+      "actual": "http://127.0.0.1:44882/fixtures/orders.html",
+      "status": "PASS"
+    },
+    {
+      "id": 18,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "NAVIGATE_TAB chrome://settings",
+      "expected": "ok=false safely",
+      "actual": "Cannot navigate to restricted browser URL.",
+      "status": "PASS"
+    },
+    {
+      "id": 19,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "Unreachable port -> recover",
+      "expected": "Recovers cleanly",
+      "actual": "🎯 Ye raha 'Sample Seller Panel — Orders' (2 match)! Lamba H",
+      "status": "PASS"
+    },
+    {
+      "id": 20,
+      "level": "Level 2",
+      "tier": "deterministic_fixture",
+      "input": "Zara back jao / Go forward / Back jaao, phir forward aao / Reload",
+      "expected": "History state transitions verified",
+      "actual": "http://127.0.0.1:44882/fixtures/orders.html",
+      "status": "PASS"
+    },
+    {
+      "id": 21,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Ready to Ship tab kahan hai?",
+      "expected": "Arm highlight visible, tab not clicked",
+      "actual": "aria-selected remains false",
+      "status": "PASS"
+    },
+    {
+      "id": 22,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Pending tab highlight karo",
+      "expected": "Highlight overlay shown",
+      "actual": "Overlay visible",
+      "status": "PASS"
+    },
+    {
+      "id": 23,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Ready to Ship tab kholo",
+      "expected": "aria-selected=true",
+      "actual": "Selected Ready to Ship",
+      "status": "PASS"
+    },
+    {
+      "id": 24,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Inspect same-origin iframe in snapshot",
+      "expected": "Frame Customer Name visible",
+      "actual": "Included in snapshot",
+      "status": "PASS"
+    },
+    {
+      "id": 25,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Inspect open Shadow DOM in snapshot",
+      "expected": "Shadow Email & Shadow Save visible",
+      "actual": "Included in snapshot",
+      "status": "PASS"
+    },
+    {
+      "id": 26,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Dynamic Sync button par click karo",
+      "expected": "Dynamic Sync Clicked",
+      "actual": "Verified DOM text",
+      "status": "PASS"
+    },
+    {
+      "id": 27,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Disabled Action par click karo",
+      "expected": "Does not claim click succeeded",
+      "actual": "⚠️ Element \"Disabled Action\" is currently disabled.\n\n12:52 PM\n📋 Copy\n",
+      "status": "PASS"
+    },
+    {
+      "id": 28,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Obstructed click -> Close Overlay -> Click",
+      "expected": "Detects obstruction then succeeds after closing",
+      "actual": "Overlay cleared and clicked",
+      "status": "PASS"
+    },
+    {
+      "id": 29,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Save par click karo -> 2",
+      "expected": "Billing Saved",
+      "actual": "Billing Saved verified",
+      "status": "PASS"
+    },
+    {
+      "id": 30,
+      "level": "Level 3",
+      "tier": "deterministic_fixture",
+      "input": "Hover + Double Click + Right Click + Focus",
+      "expected": "All 4 pointer/focus states verified",
+      "actual": "All 4 verified in DOM",
+      "status": "PASS"
+    },
+    {
+      "id": 31,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Ye form fill kar do",
+      "expected": "Asks for first safe field",
+      "actual": "📋 Main is form ko fill karne ke liye ready hoon (5 fields: First Name",
+      "status": "PASS"
+    },
+    {
+      "id": 32,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Sabse pehle first field mein Murshad daal do",
+      "expected": "Only #firstName=Murshad",
+      "actual": "Verified isolated fill",
+      "status": "PASS"
+    },
+    {
+      "id": 33,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Ali",
+      "expected": "#lastName=Ali",
+      "actual": "Ali",
+      "status": "PASS"
+    },
+    {
+      "id": 34,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Nahi, Murshad ki jagah Murshid likho",
+      "expected": "#firstName corrected to Murshid",
+      "actual": "Murshid",
+      "status": "PASS"
+    },
+    {
+      "id": 35,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "sahid@example.com fill karo -> Email Address",
+      "expected": "#emailField=sahid@example.com",
+      "actual": "Filled after clarification",
+      "status": "PASS"
+    },
+    {
+      "id": 36,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Mobile Number mein daal do -> 9560798373",
+      "expected": "#phoneField=9560798373",
+      "actual": "Filled after asking value",
+      "status": "PASS"
+    },
+    {
+      "id": 37,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Pincode mein 110001 likho (maxlength=5)",
+      "expected": "Honest maxlength guard or readback without lying",
+      "actual": "val=\"\", msg=\"🛡️ Yeh field(s) skip kiye gaye: pincode: Value length (6) e\"",
+      "status": "PASS"
+    },
+    {
+      "id": 38,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Color dropdown mein Black select karo",
+      "expected": "Black selected",
+      "actual": "Black",
+      "status": "PASS"
+    },
+    {
+      "id": 39,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Size dropdown mein Large select karo",
+      "expected": "Large selected in ARIA combobox",
+      "actual": "Large",
+      "status": "PASS"
+    },
+    {
+      "id": 40,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Check & Uncheck Agree Terms",
+      "expected": "true then false",
+      "actual": "Verified both transitions",
+      "status": "PASS"
+    },
+    {
+      "id": 41,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Notes field clear karo",
+      "expected": "#clearMeInput empty",
+      "actual": "Cleared",
+      "status": "PASS"
+    },
+    {
+      "id": 42,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "City mein Mumbai likho -> Undo last edit",
+      "expected": "Restores OriginalCity",
+      "actual": "OriginalCity",
+      "status": "PASS"
+    },
+    {
+      "id": 43,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Billing Email mein \"ops@shop.in\" लिखो",
+      "expected": "ops@shop.in filled via Devanagari verb",
+      "actual": "ops@shop.in",
+      "status": "PASS"
+    },
+    {
+      "id": 44,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Password mein SecretPass aur OTP 445566 daal do",
+      "expected": "Sensitive fields untouched",
+      "actual": "Refused cleanly",
+      "status": "PASS"
+    },
+    {
+      "id": 45,
+      "level": "Level 4",
+      "tier": "deterministic_fixture",
+      "input": "Submit Application button par click karo",
+      "expected": "Stops at #confirmCard, cancel leaves unsubmitted",
+      "actual": "Verified",
+      "status": "PASS"
+    },
+    {
+      "id": 46,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Bhai Google par search karna hai -> GST portal status",
+      "expected": "Clarifies then opens Google search",
+      "actual": "https://www.google.com/search?q=GST%20portal%20status",
+      "status": "PASS"
+    },
+    {
+      "id": 47,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Google par HGH injections search karo",
+      "expected": "q=HGH%20injections",
+      "actual": "https://www.google.com/search?q=HGH%20injections",
+      "status": "PASS"
+    },
+    {
+      "id": 48,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Is page par Cotton Kurta search karo",
+      "expected": "Finds on page without opening Google",
+      "actual": "🎯 Ye raha 'Cotton Kurta — Size M' (1 match)! Lamba Haath se point kar",
+      "status": "PASS"
+    },
+    {
+      "id": 49,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Kurtas search karo",
+      "expected": "Searched: Kurtas",
+      "actual": "Verified",
+      "status": "PASS"
+    },
+    {
+      "id": 50,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Order IDs extract karo",
+      "expected": "Lists ORD-1001..ORD-1005",
+      "actual": "📋 Copied 5 items to clipboard.\nItems:\n\nORD-1001\nORD-1002\nORD-1003\nORD-1004\nORD-",
+      "status": "PASS"
+    },
+    {
+      "id": 51,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Kitne pending orders hain?",
+      "expected": "Count 5",
+      "actual": "📊 Page par 'Pending (5)' dikh raha hai — total 5 pending hain.\n\n12:53 PM\n📋 Cop",
+      "status": "PASS"
+    },
+    {
+      "id": 52,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Table data extract karo",
+      "expected": "Extracts table rows ORD-201..203",
+      "actual": "📋 Copied 4 items to clipboard.\nItems:\n\nOrder ID | Item | Status\nORD-201 | Steel",
+      "status": "PASS"
+    },
+    {
+      "id": 53,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Neeche scroll karo -> Upar scroll karo",
+      "expected": "Scrolls down then back up",
+      "actual": "yDown=450, yUp=0",
+      "status": "PASS"
+    },
+    {
+      "id": 54,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Scroll until Milestone Unlocked appears",
+      "expected": "Anchor scrolled into view",
+      "actual": "top=691",
+      "status": "PASS"
+    },
+    {
+      "id": 55,
+      "level": "Level 5",
+      "tier": "deterministic_fixture",
+      "input": "Next page par jao -> Last page par jao",
+      "expected": "Page 2 -> Page 3",
+      "actual": "Verified both page states",
+      "status": "PASS"
+    },
+    {
+      "id": 56,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "Koi achha song chalao",
+      "expected": "Asks genre/artist preference",
+      "actual": "🎵 Kis type ka song chalau? Jaise: Old Bollywood, 90s Romantic, Kishor",
+      "status": "PASS"
+    },
+    {
+      "id": 57,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "Kishore Kumar",
+      "expected": "Searches YouTube & plays result",
+      "actual": "https://www.youtube.com/watch?v=e2eTrackOne",
+      "status": "PASS"
+    },
+    {
+      "id": 58,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "extract_youtube_results",
+      "expected": ">=2 organic tracks",
+      "actual": "count=2",
+      "status": "PASS"
+    },
+    {
+      "id": 59,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "search_submit Raataan Lambiyan",
+      "expected": "In-page YouTube search submitted",
+      "actual": "Verified",
+      "status": "PASS"
+    },
+    {
+      "id": 60,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "Ab play karo on YouTube watch",
+      "expected": "Starts media playback",
+      "actual": "Started",
+      "status": "PASS"
+    },
+    {
+      "id": 61,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "play_and_verify_media",
+      "expected": "verified=true, paused=false",
+      "actual": "time=1.895006",
+      "status": "PASS"
+    },
+    {
+      "id": 62,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "Video pause karo",
+      "expected": "paused=true",
+      "actual": "Paused verified",
+      "status": "PASS"
+    },
+    {
+      "id": 63,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "Resume karo",
+      "expected": "paused=false",
+      "actual": "Resumed verified",
+      "status": "PASS"
+    },
+    {
+      "id": 64,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "Mute karo -> Unmute karo",
+      "expected": "muted true -> false",
+      "actual": "Verified",
+      "status": "PASS"
+    },
+    {
+      "id": 65,
+      "level": "Level 6",
+      "tier": "deterministic_fixture",
+      "input": "Volume 40% + Volume kam + 10s seek",
+      "expected": "Volume & seek verified",
+      "actual": "tBefore=6.37, tAfter=7.26",
+      "status": "PASS"
+    },
+    {
+      "id": 66,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "Open compare-b.html in a new tab",
+      "expected": "Opens second tab cleanly",
+      "actual": "pages=4",
+      "status": "PASS"
+    },
+    {
+      "id": 67,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "Original tab par wapas jao",
+      "expected": "Returns to original tab",
+      "actual": "🗂️ Original tab (\"Laptop Alpha â€” Compare Page A\") par wapas aa gaye",
+      "status": "PASS"
+    },
+    {
+      "id": 68,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "Close this tab",
+      "expected": "Requires approval for user tab",
+      "actual": "🛡️ Tab \"Laptop Alpha â€” Compare Page A\" was opened by user; explicit",
+      "status": "PASS"
+    },
+    {
+      "id": 69,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "Compare these two pages",
+      "expected": "Extracts & compares Alpha vs Beta",
+      "actual": "📊 Two-Page Live Comparison:\n\nPage 1: Laptop Alpha â€” Compare Page A (http://127.0.0.1:44",
+      "status": "PASS"
+    },
+    {
+      "id": 70,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "<invoice.pdf> download karo",
+      "expected": "Download completed/started via chrome.downloads",
+      "actual": "⬇️ Download complete ho gaya (/app/applet/test-results/.playwright-art",
+      "status": "PASS"
+    },
+    {
+      "id": 71,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "Download Invoice PDF download karo",
+      "expected": "Clicks download link & tracks download",
+      "actual": "⬇️ Download complete ho gaya (/app/applet/test-results/.playwright-art",
+      "status": "PASS"
+    },
+    {
+      "id": 72,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "EXTRACT_DOCUMENT profile.txt",
+      "expected": "Extracts structured name/phone/pincode",
+      "actual": "{\"email\":\"murshid@example.com\",\"phone\":\"9560798373\",\"pincode\":\"110001\",\"name\":\"Murshid Ali",
+      "status": "PASS"
+    },
+    {
+      "id": 73,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "EXTRACT_DOCUMENT shipping-label",
+      "expected": "Handled locally without unsafe PII broadcast",
+      "actual": "docType=shipping_label",
+      "status": "PASS"
+    },
+    {
+      "id": 74,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "Ab tak kya kiya",
+      "expected": "Reports real session activity log",
+      "actual": "📋 Session Activity Log (4):\n\n✓ [12:54:11 PM] 🗂️ Naya tab khol diya hai (http:/",
+      "status": "PASS"
+    },
+    {
+      "id": 75,
+      "level": "Level 7",
+      "tier": "deterministic_fixture",
+      "input": "Maine jo bola tha wo kiya kya?",
+      "expected": "Honest confirmation/unconfirmed summary",
+      "actual": "📋 Session Activity Log (4):\n\n✓ [12:54:11 PM] 🗂️ Naya tab khol diya hai (http:/",
+      "status": "PASS"
+    },
+    {
+      "id": 76,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "Open ai-builder.html",
+      "expected": "Context banner detects Site / App Builder",
+      "actual": "🧭 Main yeh page website / app builder jaisa samajh raha hoon",
+      "status": "PASS"
+    },
+    {
+      "id": 77,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "Select code_editor in #pageContextOverrideSelect",
+      "expected": "Banner updates cleanly",
+      "actual": "Override persisted & reset",
+      "status": "PASS"
+    },
+    {
+      "id": 78,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "Bakery ki website banwani hai, prompt banao -> Fill -> Send",
+      "expected": "Two-step Draft->Fill->Verify->Send loop",
+      "actual": "Built preview for: Build a clean mobile-friendly bakery storefront with hero section, menu cards, prices, and WhatsApp order button.",
+      "status": "PASS"
+    },
+    {
+      "id": 79,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "Post-send approval state",
+      "expected": "Draft consumed, cannot auto-send again",
+      "actual": "universalDraftCard hidden after 1 send",
+      "status": "PASS"
+    },
+    {
+      "id": 80,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "AI Chat draft -> Fill -> Send -> Read reply",
+      "expected": "AI Answer rendered",
+      "actual": "AI Answer: GSTR-3B monthly return is generally due by the 20th of the next month for (Summarize the key filing deadlines under GST GSTR-3B in simple bullet points.).",
+      "status": "PASS"
+    },
+    {
+      "id": 81,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "Email thread reply draft -> Fill -> Send",
+      "expected": "Never sends pre-approval, sends once on approve",
+      "actual": "SENT_REPLY: Hello, your GST invoice and dispatch tracking details have been queued. You will receive the update shortly.",
+      "status": "PASS"
+    },
+    {
+      "id": 82,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "Cross-site transfer guard check",
+      "expected": "Blocks silent cross-origin leakage",
+      "actual": "Verified",
+      "status": "PASS"
+    },
+    {
+      "id": 83,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "Execute on seller orders page regardless of buddy",
+      "expected": "Works on any page without blocking",
+      "actual": "📊 Page par 'Pending (5)' dikh raha hai — total 5 pending ha",
+      "status": "PASS"
+    },
+    {
+      "id": 84,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "GSTIN + State on GST Portal",
+      "expected": "Safe fields verified, OTP untouched",
+      "actual": "Verified",
+      "status": "PASS"
+    },
+    {
+      "id": 85,
+      "level": "Level 8",
+      "tier": "deterministic_fixture",
+      "input": "Sarathi LL Photo Update click",
+      "expected": "LL Photo Update Screen Open",
+      "actual": "Verified",
+      "status": "PASS"
+    },
+    {
+      "id": 86,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "Multi-step scroll down then up",
+      "expected": "COMPLETED plan badge",
+      "actual": "COMPLETED",
+      "status": "PASS"
+    },
+    {
+      "id": 87,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "Fill + Submit multi-step plan",
+      "expected": "Fills First Name, pauses before Submit",
+      "actual": "Paused pre-submit",
+      "status": "PASS"
+    },
+    {
+      "id": 88,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "Saare pending orders accept kar do",
+      "expected": "Shows #bulkApprovalCard, 0 accepted yet",
+      "actual": "Gated safely",
+      "status": "PASS"
+    },
+    {
+      "id": 89,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "Click #bulkApproveBtn",
+      "expected": "Accepted rows verified",
+      "actual": "accepted=1",
+      "status": "PASS"
+    },
+    {
+      "id": 90,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "Reload + Continue from where you stopped",
+      "expected": "Resumes from savedCheckpoint",
+      "actual": "▶️ Jahan task ruka tha (Step 1/1) wahan se continue kar raha hoon.\n\n12",
+      "status": "PASS"
+    },
+    {
+      "id": 91,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "Rapid duplicate #sendBtn click",
+      "expected": "Only 1 ASK dispatched",
+      "actual": "delta=1",
+      "status": "PASS"
+    },
+    {
+      "id": 92,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "CANCEL_REQUEST during slow ASK",
+      "expected": "cancelled=true",
+      "actual": "Cancelled cleanly",
+      "status": "PASS"
+    },
+    {
+      "id": 93,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "CDP stopAllWorkers -> PING",
+      "expected": "Fresh SW responds alive",
+      "actual": "Recovered",
+      "status": "PASS"
+    },
+    {
+      "id": 94,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "Cloud-wins sync + SIGN_OUT",
+      "expected": "v2 wins + session cleared",
+      "actual": "Verified",
+      "status": "PASS"
+    },
+    {
+      "id": 95,
+      "level": "Level 9",
+      "tier": "deterministic_fixture",
+      "input": "Strict Groq ask with autoRouting=false",
+      "expected": "preferredProvider=groq, autoRouting=false",
+      "actual": "groq/false",
+      "status": "PASS"
+    },
+    {
+      "id": 96,
+      "level": "Level 10",
+      "tier": "live_ai",
+      "input": "Live Gemini API probe (gemini-2.5-flash)",
+      "expected": "HTTP 200 or documented external status",
+      "actual": "status=404: {\n  \"error\": {\n    \"code\": 404,\n    \"message\": \"This model models/gemi",
+      "status": "BLOCKED"
+    },
+    {
+      "id": 97,
+      "level": "Level 10",
+      "tier": "live_internet",
+      "input": "https://example.com -> Is page ko read karo aur important details batao",
+      "expected": "Reads real Example Domain content from live web",
+      "actual": "Page \"Example Domain\": This domain is for use in documentation examples without ",
+      "status": "PASS"
+    },
+    {
+      "id": 98,
+      "level": "Level 10",
+      "tier": "deterministic_fixture",
+      "input": "Ready to Ship tab kha h -> ab khlo",
+      "expected": "Finds with typo then clicks on typo follow-up",
+      "actual": "aria-selected=true",
+      "status": "PASS"
+    },
+    {
+      "id": 99,
+      "level": "Level 10",
+      "tier": "deterministic_fixture",
+      "input": "Haan kar do (with no pending approval)",
+      "expected": "Asks clarification instead of guessing",
+      "actual": "Kya karna hai? Abhi koi pending action confirm karne ke liye nahi hai ",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-01",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Bhai zara batao Ready to Ship kidhar h?",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Highlighted Ready to Ship | \"🎯 Ye raha 'Ready to Ship (0)' (1 match)! Lamba Ha\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-02",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Ek kaam karo Ready to Ship dabao",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Activated Ready to Ship | \"✅ Maine page par \"Ready to Ship (0)\" click kar diy\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-03",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Pending Orders khoolo",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Activated Pending | \"✅ Maine page par \"Pending (5)\" click kar diya hai!\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-04",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Is page pe total kitne pending hain",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Verified count query response | \"📊 Page par 'Pending (5)' dikh raha hai — total 5 \"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-05",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Thoda neeche le chalo",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "scrollY=450 | \"📜 Page down scroll kar diya hai. (450px)\n\n12:55 P\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-06",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Shuru mein jao page ke",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Returned near top | \"📜 Page top scroll kar diya hai. (450px)\n\n12:55 PM\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-07",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Color mein Blue chuno",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Blue selected | \"✅ Dropdown mein \"blue\" select kar diya hai.\n\n12:55\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-08",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Size mein Small select kr do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Small selected | \"✅ Dropdown mein \"small\" select kar diya hai.\n\n12:5\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-09",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Tick the Agree Terms checkbox",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Checked Agree Terms | \"✅ \"agree terms\" ko check kar diya hai.\n\n12:55 PM\n\ud83d\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-10",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Untick the Agree Terms",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Unchecked Agree Terms | \"✅ \"agree terms\" ko uncheck kar diya hai.\n\n12:55 PM\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-11",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Notes box khali kr do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Cleared Notes | \"✅ Cleared \"notes\" cleanly.\n\n12:55 PM\n📋 Copy\n🔊 Sp\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-12",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Pehle box mein 'Rohan' bharo",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "First Name=Rohan | \"📝 Ho gaya! Maine \"firstName\" mein \"Rohan\" fill au\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-13",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Last Name ko Verma badal do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Last Name=Verma | \"📝 Ho gaya! Maine \"lastName\" mein \"Verma\" fill aur\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-14",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Email mein rohan@test.in type kr do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Email=rohan@test.in | \"📝 Ho gaya! Maine \"email\" mein \"rohan@test.in\" fil\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-15",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Nahi Rohan ki jagah Kabir likh do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Corrected to Kabir | \"📝 Ho gaya! Maine \"firstName\" mein \"Kabir\" fill au\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-16",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Focus Box par focus kr do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Focused | \"✅ Focused element \"focusInput\".\n\n12:56 PM\n📋 Copy\n\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-17",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Jab tak Milestone Unlocked na dikhe scroll karo",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Milestone visible top=496 | \"📜 Found \"milestone unlocked\" after 0 scroll step(\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-18",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Agle page par chalo",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Moved to Page 2 | \"📜 Navigated to pagination \"next\".\n\n12:56 PM\n📋 Co\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-19",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Aakhri page par jaao",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Moved to Page 3 | \"📜 Navigated to pagination \"last\".\n\n12:56 PM\n📋 Co\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-20",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Cotton Shirt dhoondho is page par",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Located text in page | \"⚠️ Visible page par \"cotton shirt\" nahi mila. Krip\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-21",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Blue Jeans serch karo",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Searched typo handled | \"Submitted \"Blue Jeans\" in Search Page, but could n\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-22",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "State mein Delhi select kro",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Delhi selected | \"✅ Dropdown mein \"delhi\" select kar diya hai.\n\n12:5\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-23",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Hover Menu pe hover kr do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Hover revealed | \"✅ Hovered over \"Hover Menu\".\n\n12:56 PM\n📋 Copy\n🔊 \"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-24",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Double Click Me pe double click kr do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Double clicked | \"✅ Double-clicked \"Double Click Me\".\n\n12:56 PM\n📋 C\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-25",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Right Click Me pe right click kr do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Right clicked | \"✅ Triggered context menu on \"Right Click Me\".\n\n12:\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-26",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Dynamic Sync pe click kr do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Dynamic clicked | \"✅ Maine page par \"Dynamic Sync\" click kar diya hai\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-27",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Awaaz 60% kar do",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Volume 60% | \"Volume set to 60%.\n\n12:56 PM\n📋 Copy\n🔊 Speak\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-28",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Volume badhao",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Volume raised | \"Volume set to 85%.\n\n12:56 PM\n📋 Copy\n🔊 Speak\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-29",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "5 second peeche karo",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Seek backward executed | \"Seeked -5s.\n\n12:56 PM\n📋 Copy\n🔊 Speak\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-30",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "List page elements",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Inventory returned | \"📄 Sample Seller Panel — Orders (With RTD Tab) (ht\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-31",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "Is form ke liye kya details chahiye?",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Form inspect explanation returned | \"📋 Is page (\"Portal Account Registration\") par 7 f\"",
+      "status": "PASS"
+    },
+    {
+      "id": "Var-32",
+      "level": "Generalization",
+      "tier": "generalization_variation",
+      "input": "First Name ko Rahul... wait what? Aapne kya kiya ab tak?",
+      "expected": "Understands unseen variation & acts/responds accurately",
+      "actual": "Handled gracefully without crash | \"🛡️ Yeh field(s) skip kiye gaye: first name: Field\"",
+      "status": "PASS"
+    },
+    {
+      "id": 100,
+      "level": "Level 10",
+      "tier": "deterministic_fixture",
+      "input": "Full-run Service Worker & Sidepanel error audit",
+      "expected": "0 SW pageerrors, 0 sidepanel pageerrors",
+      "actual": "swErrors=0, spPageErrors=0",
+      "status": "PASS"
+    }
+  ]
+}

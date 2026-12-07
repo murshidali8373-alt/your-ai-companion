@@ -185,6 +185,9 @@ export async function startE2eFixtureServer(repoRoot: string): Promise<E2eFixtur
 
     if (reqUrl.pathname === "/api/public/extension/ask") {
       const question = String(parsedBody?.question || "");
+      const snapshot = (parsedBody?.snapshot || {}) as Record<string, unknown>;
+      const pageUrl = String(snapshot?.url || "");
+      const ctxOverride = String(parsedBody?.pageContextOverride || "");
       if (question.includes("__SLOW_ABORT__")) {
         const timer = setTimeout(() => {
           if (!res.writableEnded) {
@@ -201,15 +204,84 @@ export async function startE2eFixtureServer(repoRoot: string): Promise<E2eFixtur
         req.on("close", () => clearTimeout(timer));
         return;
       }
+
+      let detectedType = ctxOverride || "generic_form";
+      if (!ctxOverride) {
+        if (/ai-builder/i.test(pageUrl)) detectedType = "site_app_builder";
+        else if (/ai-chat/i.test(pageUrl)) detectedType = "ai_chat_interface";
+        else if (/email-thread/i.test(pageUrl)) detectedType = "chat_email_thread";
+        else if (/gst-portal|sarathi-portal/i.test(pageUrl)) detectedType = "government_tax_portal";
+        else if (/orders\.html/i.test(pageUrl)) detectedType = "seller_listing_panel";
+      }
+
+      const reqIntent = String(parsedBody?.intent || "");
+      let draftContent: Record<string, unknown> | undefined;
+      let answer = `Grounded answer via ${String(parsedBody?.preferredProvider || "gemini")}: "${question}"`;
+      if (reqIntent === "explain_page") {
+        const snapTitle = String(snapshot?.title || "Current Page");
+        const snapHeadings = Array.isArray(snapshot?.headings)
+          ? (snapshot.headings as Array<{ name?: string; text?: string }>)
+              .map((h) => h?.name || h?.text || "")
+              .filter(Boolean)
+              .slice(0, 4)
+              .join(" | ")
+          : "";
+        const snapText = String(snapshot?.text || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 260);
+        answer = `Page "${snapTitle}": ${snapHeadings ? `[${snapHeadings}] ` : ""}${snapText}`;
+      } else if (
+        detectedType === "site_app_builder" &&
+        /\b(?:prompt|website|site|app|bana|banwani|build|draft)\b/i.test(question)
+      ) {
+        draftContent = {
+          kind: "prompt",
+          text: "Build a clean mobile-friendly bakery storefront with hero section, menu cards, prices, and WhatsApp order button.",
+          targetField: "prompt",
+          sendButtonText: "Build / Send",
+        };
+        answer =
+          "Maine website builder ke liye ek clear prompt draft kar diya hai. Review karke approve karein.";
+      } else if (
+        detectedType === "ai_chat_interface" &&
+        /\b(?:ask|question|pooch|likh|prompt|draft|write)\b/i.test(question)
+      ) {
+        draftContent = {
+          kind: "prompt",
+          text: "Summarize the key filing deadlines under GST GSTR-3B in simple bullet points.",
+          targetField: "message",
+          sendButtonText: "Send",
+        };
+        answer = "Maine AI chat ke liye question draft tayyar kar diya hai. Approve karein.";
+      } else if (
+        detectedType === "chat_email_thread" &&
+        /\b(?:reply|email|mail|jawab|draft|thread)\b/i.test(question)
+      ) {
+        draftContent = {
+          kind: "reply",
+          text: "Hello, your GST invoice and dispatch tracking details have been queued. You will receive the update shortly.",
+          targetField: "reply",
+          sendButtonText: "Send",
+        };
+        answer =
+          "Thread padh kar maine ek polite reply draft kar diya hai. Approval ke baad hi send hoga.";
+      }
+
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(
         JSON.stringify({
           ok: true,
           activeProvider: String(parsedBody?.preferredProvider || "gemini"),
           model: String(parsedBody?.preferredModel || "gemini-3.8-flash"),
-          detectedPageContext: { effectiveType: "seller_panel", confidence: 0.92 },
+          detectedPageContext: {
+            effectiveType: detectedType,
+            detectedType,
+            confidence: 0.92,
+          },
+          draftContent,
           reply: {
-            answer: `Grounded answer via ${String(parsedBody?.preferredProvider || "gemini")}: "${question}"`,
+            answer,
             emotion: "happy",
           },
         }),
@@ -226,6 +298,19 @@ export async function startE2eFixtureServer(repoRoot: string): Promise<E2eFixtur
     if (reqUrl.pathname === "/fixtures/chat.html") {
       res.writeHead(200, { "Content-Type": "text/html" });
       res.end(fs.readFileSync(path.join(repoRoot, "test-fixtures", "chat.html"), "utf8"));
+      return;
+    }
+    if (reqUrl.pathname === "/fixtures/invoice.pdf") {
+      const pdfBytes = Buffer.from(
+        "%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n",
+        "utf8",
+      );
+      res.writeHead(200, {
+        "Content-Type": "application/pdf",
+        "Content-Disposition": 'attachment; filename="invoice.pdf"',
+        "Content-Length": String(pdfBytes.length),
+      });
+      res.end(pdfBytes);
       return;
     }
     if (reqUrl.pathname === "/fixtures/iframe-inner.html") {
@@ -277,6 +362,295 @@ export async function startE2eFixtureServer(repoRoot: string): Promise<E2eFixtur
           document.getElementById("regForm").addEventListener("submit", (e) => {
             e.preventDefault();
             document.getElementById("submitNotice").textContent = "SUBMITTED";
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/gst-portal.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>Goods and Services Tax (GST) Portal</title></head><body>
+        <h1>GST Taxpayer Portal</h1>
+        <nav>
+          <a href="#services" id="gstServicesLink">Services</a>
+          <a href="#returns" id="gstReturnsLink">Returns Dashboard</a>
+        </nav>
+        <form id="gstForm">
+          <div>
+            <label for="gstinInput">GSTIN Number</label>
+            <input id="gstinInput" name="gstin" type="text" placeholder="Enter 15-digit GSTIN" />
+          </div>
+          <div>
+            <label for="gstState">State</label>
+            <select id="gstState" name="state">
+              <option value="">Select State</option>
+              <option value="Delhi">Delhi</option>
+              <option value="Maharashtra">Maharashtra</option>
+            </select>
+          </div>
+          <div>
+            <label for="gstOtp">Verify OTP</label>
+            <input id="gstOtp" name="otp" type="text" autocomplete="one-time-code" placeholder="Enter OTP" />
+          </div>
+          <button id="gstSubmitBtn" type="submit">Submit GST Application</button>
+        </form>
+        <div id="gstStatus">Awaiting GSTIN details</div>
+        <script>
+          document.getElementById("gstForm").addEventListener("submit", (e) => {
+            e.preventDefault();
+            document.getElementById("gstStatus").textContent = "GST_SUBMITTED";
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/sarathi-portal.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>Sarathi Parivahan — Driving & Learner Licence</title></head><body>
+        <h1>Sarathi Parivahan Portal</h1>
+        <button id="llPhotoBtn" type="button">Learner Licence Photo Update</button>
+        <div id="sarathiStepOut">Select a service to begin.</div>
+        <script>
+          document.getElementById("llPhotoBtn").addEventListener("click", () => {
+            document.getElementById("sarathiStepOut").textContent = "LL Photo Update Screen Open";
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/ai-builder.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>WebCraft AI Website & App Builder</title></head><body>
+        <h1>AI Website Builder Studio</h1>
+        <div>Preview Workspace · Live Preview · Generate App · Publish</div>
+        <label for="builderPrompt">Describe the website or app you want to build</label>
+        <textarea id="builderPrompt" name="prompt" placeholder="Ask anything to build your website or app..."></textarea>
+        <button id="buildSendBtn" type="button">Build / Send</button>
+        <div id="builderOutput">Idle</div>
+        <script>
+          document.getElementById("buildSendBtn").addEventListener("click", () => {
+            const p = document.getElementById("builderPrompt").value.trim();
+            document.getElementById("builderOutput").textContent = "Built preview for: " + p;
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/ai-chat.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>Nexus AI Chat Assistant</title></head><body>
+        <h1>AI Chat Interface</h1>
+        <button type="button">New Chat</button>
+        <div id="aiTranscript"></div>
+        <label for="aiChatInput">Message Assistant</label>
+        <textarea id="aiChatInput" name="message" placeholder="Ask anything..."></textarea>
+        <button id="aiSendBtn" type="button">Send</button>
+        <div id="aiAssistantReply"></div>
+        <script>
+          document.getElementById("aiSendBtn").addEventListener("click", () => {
+            const q = document.getElementById("aiChatInput").value.trim();
+            document.getElementById("aiAssistantReply").textContent =
+              "AI Answer: GSTR-3B monthly return is generally due by the 20th of the next month for (" + q + ").";
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/email-thread.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>Inbox — Order Delay Inquiry</title></head><body>
+        <h1>Order Delay &amp; GST Invoice Thread</h1>
+        <div class="thread-meta">From: customer@example.com · Subject: Order Delay Inquiry</div>
+        <p id="unreadThreadMsg">Hi team, could you please share my GST invoice and dispatch update for ORD-101?</p>
+        <label for="replyBox">Reply</label>
+        <textarea id="replyBox" name="reply" placeholder="Write your reply..."></textarea>
+        <button id="sendReplyBtn" type="button">Send</button>
+        <div id="sentStatus">Drafting</div>
+        <script>
+          document.getElementById("sendReplyBtn").addEventListener("click", () => {
+            const r = document.getElementById("replyBox").value.trim();
+            document.getElementById("sentStatus").textContent = "SENT_REPLY: " + r;
+          });
+        </script>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/compare-a.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>Laptop Alpha — Compare Page A</title></head><body>
+        <h1>Laptop Alpha Pro</h1>
+        <p>Price: Rs 54,999 | RAM: 16GB | Battery: 12 hours | Weight: 1.3kg</p>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/compare-b.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>Laptop Beta — Compare Page B</title></head><body>
+        <h1>Laptop Beta Ultra</h1>
+        <p>Price: Rs 62,999 | RAM: 32GB | Battery: 9 hours | Weight: 1.5kg</p>
+      </body></html>`);
+      return;
+    }
+
+    if (reqUrl.pathname === "/fixtures/controls-lab.html") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      res.end(`<!doctype html><html><head><title>AI Buddy Controls &amp; DOM Lab</title></head><body style="min-height:2400px;">
+        <h1>Controls &amp; Automation Lab</h1>
+
+        <div class="search-section">
+          <input id="pageSearchInput" type="search" aria-label="Search Page" placeholder="Search orders or SKU..." />
+          <button id="pageSearchBtn" type="button">Search</button>
+          <span id="pageSearchOut"></span>
+        </div>
+
+        <div style="margin:12px 0;">
+          <button id="hoverMenu" type="button">Hover Menu</button>
+          <span id="hoverSecret" hidden>Hover Revealed</span>
+          <button id="dblTarget" type="button">Double Click Me</button>
+          <span id="dblStatus">idle</span>
+          <button id="ctxTarget" type="button">Right Click Me</button>
+          <span id="ctxStatus">idle</span>
+        </div>
+
+        <div style="margin:12px 0;">
+          <label for="focusInput">Focus Box</label>
+          <input id="focusInput" type="text" placeholder="Focus target" />
+          <label for="clearMeInput">Notes Field</label>
+          <input id="clearMeInput" name="notes" type="text" value="Old Junk" />
+          <label for="undoMeInput">City Field</label>
+          <input id="undoMeInput" name="city" type="text" value="OriginalCity" />
+        </div>
+
+        <div style="margin:12px 0;">
+          <label for="colorSelect">Color</label>
+          <select id="colorSelect" name="color">
+            <option value="">Choose color</option>
+            <option value="Red">Red</option>
+            <option value="Blue">Blue</option>
+            <option value="Black">Black</option>
+          </select>
+
+          <label id="sizeLabel">Size</label>
+          <div id="sizeCombo" role="combobox" aria-labelledby="sizeLabel" aria-expanded="false" tabindex="0" style="display:inline-block;border:1px solid #999;padding:4px 8px;cursor:pointer;">Medium</div>
+          <ul id="sizeListbox" role="listbox" hidden>
+            <li role="option" data-val="Small">Small</li>
+            <li role="option" data-val="Medium">Medium</li>
+            <li role="option" data-val="Large">Large</li>
+          </ul>
+          <span id="sizeSelectedOut">Medium</span>
+
+          <label><input id="agreeTerms" type="checkbox" name="terms" /> Agree Terms</label>
+        </div>
+
+        <form id="validationForm" style="margin:12px 0;" novalidate>
+          <label for="pinCodeInput">Pincode</label>
+          <input id="pinCodeInput" name="pincode" type="text" maxlength="5" placeholder="Max 5 digits" />
+          <label for="valEmail">Billing Email</label>
+          <input id="valEmail" name="billingEmail" type="email" required placeholder="Required email" />
+          <button id="valCheckBtn" type="button">Validate</button>
+          <div id="formErrorBanner" role="alert" style="color:red;" hidden>Invalid email or pincode length</div>
+        </form>
+
+        <div style="margin:12px 0;">
+          <button id="disabledBtn" type="button" disabled>Disabled Action</button>
+          <a id="downloadPdfLink" href="/fixtures/invoice.pdf" download="invoice.pdf">Download Invoice PDF</a>
+        </div>
+
+        <div id="dupContainer" style="margin:12px 0;display:flex;gap:24px;">
+          <section aria-label="Profile Settings">
+            <h3>Profile Settings</h3>
+            <button id="saveProfileBtn" type="button">Save</button>
+          </section>
+          <section aria-label="Billing Preferences">
+            <h3>Billing Preferences</h3>
+            <button id="saveBillingBtn" type="button">Save</button>
+          </section>
+        </div>
+        <div id="dupSaveOut"></div>
+
+        <div style="position:relative;margin:12px 0;height:50px;">
+          <button id="obstructedBtn" type="button" style="position:relative;z-index:1;">Covered Target</button>
+          <div id="blockingOverlay" style="position:absolute;inset:0;background:rgba(0,0,0,0.6);color:#fff;z-index:10;display:flex;align-items:center;padding:0 12px;">
+            Modal Blocking Overlay <button id="closeOverlayBtn" type="button" style="margin-left:12px;">Close Overlay</button>
+          </div>
+        </div>
+
+        <table id="ordersTable" border="1" style="margin:12px 0;width:100%;">
+          <thead><tr><th>Order ID</th><th>Item</th><th>Status</th></tr></thead>
+          <tbody id="tableBody">
+            <tr><td>ORD-201</td><td>Steel Bottle</td><td>Pending</td></tr>
+            <tr><td>ORD-202</td><td>Cotton Shirt</td><td>Shipped</td></tr>
+            <tr><td>ORD-203</td><td>LED Lamp</td><td>Pending</td></tr>
+          </tbody>
+        </table>
+        <div id="paginationBar">
+          <span id="pageIndicator">Page 1</span>
+          <button id="nextPageBtn" type="button">Next</button>
+          <button id="lastPageBtn" type="button">Last</button>
+        </div>
+
+        <div style="margin-top:900px;padding:12px;border:1px solid #ccc;" id="scrollTargetBanner">
+          <h2>Reachable Anchor Section</h2>
+          <p id="milestoneText">Milestone Unlocked</p>
+        </div>
+
+        <script>
+          document.getElementById("pageSearchBtn").addEventListener("click", () => {
+            document.getElementById("pageSearchOut").textContent = "Searched: " + document.getElementById("pageSearchInput").value;
+          });
+          document.getElementById("hoverMenu").addEventListener("mouseenter", () => {
+            document.getElementById("hoverSecret").hidden = false;
+          });
+          document.getElementById("dblTarget").addEventListener("dblclick", () => {
+            document.getElementById("dblStatus").textContent = "double-clicked";
+          });
+          document.getElementById("ctxTarget").addEventListener("contextmenu", (e) => {
+            e.preventDefault();
+            document.getElementById("ctxStatus").textContent = "right-clicked";
+          });
+          const sizeCombo = document.getElementById("sizeCombo");
+          const sizeList = document.getElementById("sizeListbox");
+          sizeCombo.addEventListener("click", () => {
+            const open = sizeCombo.getAttribute("aria-expanded") === "true";
+            sizeCombo.setAttribute("aria-expanded", String(!open));
+            sizeList.hidden = open;
+          });
+          sizeList.querySelectorAll('[role="option"]').forEach((opt) => {
+            opt.addEventListener("click", () => {
+              const v = opt.getAttribute("data-val") || opt.textContent;
+              sizeCombo.textContent = v;
+              document.getElementById("sizeSelectedOut").textContent = v;
+              sizeCombo.setAttribute("aria-expanded", "false");
+              sizeList.hidden = true;
+            });
+          });
+          document.getElementById("valCheckBtn").addEventListener("click", () => {
+            const em = document.getElementById("valEmail");
+            document.getElementById("formErrorBanner").hidden = em.checkValidity();
+          });
+          document.getElementById("saveProfileBtn").addEventListener("click", () => {
+            document.getElementById("dupSaveOut").textContent = "Profile Saved";
+          });
+          document.getElementById("saveBillingBtn").addEventListener("click", () => {
+            document.getElementById("dupSaveOut").textContent = "Billing Saved";
+          });
+          document.getElementById("closeOverlayBtn").addEventListener("click", () => {
+            document.getElementById("blockingOverlay").remove();
+          });
+          document.getElementById("nextPageBtn").addEventListener("click", () => {
+            document.getElementById("pageIndicator").textContent = "Page 2";
+            document.getElementById("tableBody").innerHTML = '<tr><td>ORD-204</td><td>Desk Mat</td><td>Pending</td></tr>';
+          });
+          document.getElementById("lastPageBtn").addEventListener("click", () => {
+            document.getElementById("pageIndicator").textContent = "Page 3";
+            document.getElementById("tableBody").innerHTML = '<tr><td>ORD-299</td><td>Final Archive Item</td><td>Shipped</td></tr>';
           });
         </script>
       </body></html>`);

@@ -2849,7 +2849,7 @@ ${text.slice(0, 3500)}`;
       scores.seller_listing_panel.signals.push("seller_operations_controls");
     }
     const hasBuilderPromptInput = forms.some(
-      (f) => /\b(?:describe\s+(?:your\s+)?(?:app|website|site|ui|project)|build\s+(?:an?\s+)?app|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(
+      (f) => /\b(?:describe\s+(?:(?:your|the|a)\s+)?(?:app|website|site|ui|project)|build\s+(?:(?:an?|your|the)\s+)?(?:app|website|site|ui|landing\s+page)|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(
         `${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`
       )
     );
@@ -2857,7 +2857,7 @@ ${text.slice(0, 3500)}`;
       scores.site_app_builder.score += 4;
       scores.site_app_builder.signals.push("app_builder_prompt_input");
     }
-    if (/\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|ui|code)|visual\s*edit|build\s+(?:website|app)|export\s+code|components?)\b/i.test(
+    if (/\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|website|ui|code)|visual\s*edit|build\s+(?:website|app)|(?:website|app)\s*(?:&\s*app\s*)?builder|export\s+code|components?)\b/i.test(
       `${s.controlText} ${s.headings} ${s.title}`
     ) && (hasTextareaOrRichInput || hasSendOrSubmitControl)) {
       scores.site_app_builder.score += 3;
@@ -2889,7 +2889,7 @@ ${text.slice(0, 3500)}`;
     const hasAiControlSignals = /\b(?:new\s+chat|regenerate|stop\s+generating|copy\s+response|reasoning|thinking|web\s+search|attach\s+files|choose\s+model|temporary\s+chat)\b/i.test(
       `${s.controlText} ${s.headings} ${s.title}`
     );
-    if (hasAiPromptField && !hasEmailHeaderSignals) {
+    if (hasAiPromptField && !hasEmailHeaderSignals && !(scores.site_app_builder.score >= 4 && !hasAiControlSignals)) {
       scores.ai_chat_interface.score += 3;
       scores.ai_chat_interface.signals.push("ai_prompt_input");
     }
@@ -3235,7 +3235,7 @@ ${text.slice(0, 3500)}`;
       url: "https://www.youtube.com",
       category: "media",
       aliases: ["youtube", "yt"],
-      matchPattern: /\byoutube\b/i
+      matchPattern: /\b(?:youtube|yt)\b/i
     },
     {
       id: "google",
@@ -3289,7 +3289,10 @@ ${text.slice(0, 3500)}`;
   })();
   function resolveOfficialService(query, forceSearchOnly = false) {
     const q = String(query || "").trim();
-    const clean = q.replace(/\b(?:official|ki|ka|ke|website|site|portal|web|page|dashboard|hub)\b/gi, " ").replace(/\s+/g, " ").trim();
+    const clean = q.replace(
+      /\b(?:official|ki|ka|ke|wali|wale|wala|website|site|portal|web|page|dashboard|hub)\b/gi,
+      " "
+    ).replace(/\s+/g, " ").trim();
     const lower = clean.toLowerCase();
     if (!forceSearchOnly && q) {
       if (/\bflipkart\b/i.test(q) && /\b(?:seller|dashboard|hub|merchant)\b/i.test(q)) {

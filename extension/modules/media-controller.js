@@ -152,12 +152,18 @@
     if (cmd === "volume") {
       if (!media)
         return { ok: false, status: "failed", message: "No media element found on page." };
-      const lvl = Math.max(0, Math.min(1, Number(opts?.level ?? 0.5)));
+      if (opts?.muted === false && media.muted) media.muted = false;
+      const curVol = Number.isFinite(media.volume) ? media.volume : 1;
+      const lvl =
+        typeof opts?.delta === "number" && Number.isFinite(opts.delta)
+          ? Math.max(0, Math.min(1, curVol + opts.delta))
+          : Math.max(0, Math.min(1, Number(opts?.level ?? 0.5)));
       media.volume = lvl;
       return {
         ok: Math.abs(media.volume - lvl) < 0.05,
         status: "verified",
         volume: Number(media.volume.toFixed(2)),
+        volumePercent: Math.round(media.volume * 100),
         title: getTitle(),
         message: `Volume set to ${Math.round(media.volume * 100)}%.`,
       };
@@ -175,6 +181,47 @@
         title: getTitle(),
         message: `Seeked ${delta >= 0 ? "+" : ""}${delta}s.`,
       };
+    }
+
+    if (cmd === "fullscreen" || cmd === "exit_fullscreen") {
+      try {
+        if (cmd === "exit_fullscreen") {
+          if (document.fullscreenElement && document.exitFullscreen) {
+            await document.exitFullscreen();
+          }
+          return {
+            ok: !document.fullscreenElement,
+            status: !document.fullscreenElement ? "verified" : "unverified",
+            fullscreen: Boolean(document.fullscreenElement),
+            title: getTitle(),
+            message: !document.fullscreenElement
+              ? "Exited fullscreen mode."
+              : "Could not confirm exiting fullscreen mode.",
+          };
+        }
+        const targetEl = media || document.documentElement;
+        if (targetEl?.requestFullscreen) {
+          await targetEl.requestFullscreen();
+        }
+        const fsActive = Boolean(document.fullscreenElement);
+        return {
+          ok: fsActive,
+          status: fsActive ? "verified" : "unverified",
+          fullscreen: fsActive,
+          title: getTitle(),
+          message: fsActive
+            ? "Entered fullscreen mode."
+            : "Browser policy requires a direct page gesture for fullscreen (unverified).",
+        };
+      } catch (fsErr) {
+        return {
+          ok: false,
+          status: "unverified",
+          fullscreen: Boolean(document.fullscreenElement),
+          title: getTitle(),
+          message: `Fullscreen could not be verified: ${fsErr?.message || "Blocked by browser gesture policy"}`,
+        };
+      }
     }
 
     if (cmd === "next" || cmd === "previous") {

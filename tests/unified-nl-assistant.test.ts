@@ -9,6 +9,7 @@ import {
   OFFICIAL_SERVICE_DIRECTORY,
   resolveOfficialService,
 } from "../src/shared/service-directory";
+import { classifyPageContext } from "../src/shared/page-context-classifier";
 
 const root = path.resolve(__dirname, "..");
 const sidepanelJsPath = path.join(root, "extension", "sidepanel.js");
@@ -241,6 +242,49 @@ describe("Unified Natural Language Autonomous Assistant", () => {
       expect(plan.steps[1]).toMatchObject({
         action: "search_submit",
       });
+
+      const histPlan = buildMultiActionPlan("Back jaao, phir forward aao");
+      expect(histPlan.steps[0]).toMatchObject({ action: "history", value: "back" });
+      expect(histPlan.steps[1]).toMatchObject({ action: "history", value: "forward" });
+    });
+
+    it("handles polite Hinglish prefixes, yt alias, and le chalo / pe jao portal phrasings", () => {
+      const { parseActionIntent, resolveWebsiteDestination } = loadSidepanelParser();
+
+      expect(resolveOfficialService("yt")).toMatchObject({
+        url: "https://www.youtube.com",
+        isSearch: false,
+      });
+      expect(resolveOfficialService("gst wali official site")).toMatchObject({
+        url: "https://www.gst.gov.in",
+        isSearch: false,
+      });
+
+      expect(parseActionIntent("Zara back jao")).toMatchObject({
+        type: "HISTORY_NAV",
+        direction: "back",
+      });
+
+      const sarathiLeJao = parseActionIntent("Ek kaam karo Sarathi par le jao");
+      expect(sarathiLeJao).toMatchObject({ type: "OPEN_WEBSITE" });
+      expect(resolveWebsiteDestination(String(sarathiLeJao.query))).toMatchObject({
+        url: "https://sarathi.parivahan.gov.in",
+        isSearch: false,
+      });
+
+      const gstLeChalo = parseActionIntent("GST wali official site par le chalo");
+      expect(gstLeChalo).toMatchObject({ type: "OPEN_WEBSITE" });
+      expect(resolveWebsiteDestination(String(gstLeChalo.query))).toMatchObject({
+        url: "https://www.gst.gov.in",
+        isSearch: false,
+      });
+
+      const ytOpen = parseActionIntent("YT kholo");
+      expect(ytOpen).toMatchObject({ type: "OPEN_WEBSITE" });
+      expect(resolveWebsiteDestination(String(ytOpen.query))).toMatchObject({
+        url: "https://www.youtube.com",
+        isSearch: false,
+      });
     });
   });
 
@@ -298,6 +342,75 @@ describe("Unified Natural Language Autonomous Assistant", () => {
 
       // Media continuity for Hinglish "Ab play karo"
       expect(sidepanelJs).toContain("lastYtItems.length > 0");
+    });
+
+    it("detects site_app_builder cleanly and handles Ready to Ship click, Order IDs extract, and RESUME_PLAN recovery", () => {
+      const { parseActionIntent } = loadSidepanelParser();
+      const sidepanelJs = fs.readFileSync(sidepanelJsPath, "utf-8");
+      const backgroundJs = fs.readFileSync(backgroundJsPath, "utf-8");
+
+      expect(parseActionIntent("Order IDs extract karo")).toMatchObject({
+        type: "EXTRACT",
+        target: "Order IDs",
+      });
+      expect(parseActionIntent("Order IDs extract kr do")).toMatchObject({
+        type: "EXTRACT",
+        target: "Order IDs",
+      });
+      expect(parseActionIntent("Ek kaam karo Ready to Ship dabao")).toMatchObject({
+        type: "CLICK",
+        target: "ready to ship",
+      });
+      expect(parseActionIntent("Continue from where you stopped")).toMatchObject({
+        type: "RESUME_PLAN",
+      });
+
+      const builderCtx = classifyPageContext({
+        url: "http://127.0.0.1:4123/fixtures/ai-builder.html",
+        title: "WebCraft AI Website & App Builder",
+        headings: [{ name: "AI Website Builder Studio" }],
+        forms: [
+          {
+            tag: "textarea",
+            name: "prompt",
+            placeholder: "Ask anything to build your website or app...",
+          },
+        ],
+        controls: [{ tag: "button", name: "Build / Send" }],
+        text: "Preview Workspace Live Preview Generate App Publish",
+      });
+      expect(builderCtx.effectiveType).toBe("site_app_builder");
+
+      // Direct terms must strictly outrank synonym expansion, and auto-mic denies cleanly without burying prompt
+      expect(backgroundJs).toContain("directTerms");
+      expect(backgroundJs).toContain("synonymTerms");
+      expect(sidepanelJs).toContain("lastVoiceStartWasAuto");
+
+      // Double Click Me postfix, missing-value phone slot, and AI prompt drafting should parse accurately
+      expect(parseActionIntent("Double Click Me par double click karo")).toMatchObject({
+        type: "DOUBLE_CLICK",
+        target: "double click me",
+      });
+      expect(parseActionIntent("Mobile Number mein daal do")).toMatchObject({
+        type: "FILL_NEED_VALUE",
+        targetField: "mobile number",
+      });
+      expect(parseActionIntent("Bakery ki website banwani hai, iska prompt banao")).toMatchObject({
+        type: "ASK",
+      });
+      expect(parseActionIntent("Thoda neeche le chalo")).toMatchObject({
+        type: "SCROLL",
+        direction: "down",
+      });
+      const unboundEmail = parseActionIntent("sahid@example.com fill karo");
+      expect(unboundEmail).toMatchObject({
+        type: "FORM_FILL",
+      });
+      expect(unboundEmail.explicitPairs?.[0]?.targetUnbound).toBe(true);
+      expect(parseActionIntent('Billing Email mein "ops@shop.in" लिखो')).toMatchObject({
+        type: "FORM_FILL",
+        explicitPairs: [{ target: "billing email", value: "ops@shop.in" }],
+      });
     });
   });
 });

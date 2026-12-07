@@ -2493,13 +2493,13 @@ function classifySnapshotContextSw(snapshot, userOverride = null) {
         : 0),
     site_app_builder:
       (forms.some((f) =>
-        /\b(?:describe\s+(?:your\s+)?(?:app|website|site|ui|project)|build\s+(?:an?\s+)?app|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(
+        /\b(?:describe\s+(?:(?:your|the|a)\s+)?(?:app|website|site|ui|project)|build\s+(?:(?:an?|your|the)\s+)?(?:app|website|site|ui|landing\s+page)|what\s+(?:do\s+you\s+want|would\s+you\s+like)\s+to\s+build|enter\s+your\s+prompt|app\s+idea)\b/i.test(
           `${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`,
         ),
       )
         ? 4
         : 0) +
-      (/\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|ui|code)|export\s+code)\b/i.test(
+      (/\b(?:preview|publish|deploy|live\s*preview|workspace|sandbox|generate\s+(?:app|site|website|ui|code)|(?:website|app)\s*(?:&\s*app\s*)?builder|export\s+code)\b/i.test(
         `${controlText} ${headings} ${title}`,
       ) &&
       (hasRichInput || hasSendCtrl)
@@ -2514,6 +2514,7 @@ function classifySnapshotContextSw(snapshot, userOverride = null) {
         : 0),
     ai_chat_interface:
       (!hasEmailHeaders &&
+      !/\b(?:website|app)\s*(?:&\s*app\s*)?builder\b/i.test(`${headings} ${title}`) &&
       forms.some((f) =>
         /\b(?:ask\s+anything|ask\s+(?:me|a\s+question)|message\s+assistant|prompt|type\s+your\s+question|chat\s+input)\b/i.test(
           `${f.name || ""} ${f.placeholder || ""} ${f.ariaLabel || ""}`,
@@ -3792,7 +3793,8 @@ async function extractUploadedDocument(doc) {
       credentials: "omit",
     });
     const ct = res.headers.get("content-type") || "";
-    let data = ct.includes("application/json") ? await res.json().catch(() => null) : null;
+    let data =
+      res.status !== 404 && ct.includes("application/json") ? await res.json().catch(() => null) : null;
     if (data) await captureGuestSessionFromResponse(res, data);
 
     if (!data || res.status === 404) {
@@ -5569,34 +5571,37 @@ async function smartFillForm(fields, options = {}) {
 
       // 2. Current / highlighted / active / semantic value inference (with ambiguity check!)
       if (key === "__CURRENT__" || key === "__PRIMARY__") {
-        // Strong semantic inference from value format (10-digit phone, email) beats stale highlight fallback
-        const rawValStrEarly = String(entryVal || "").trim();
-        if (rawValStrEarly) {
-          let earlyInferredKey = null;
-          if (/^(\+?\d{1,3}[\s-]?)?[6-9]\d{9}$/.test(rawValStrEarly.replace(/\s+/g, ""))) {
-            earlyInferredKey = "phone";
-          } else if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawValStrEarly)) {
-            earlyInferredKey = "email";
+        const forceAskTarget = Boolean(opts?.requireExplicitTarget);
+        if (!forceAskTarget) {
+          // Strong semantic inference from value format (10-digit phone, email) beats stale highlight fallback
+          const rawValStrEarly = String(entryVal || "").trim();
+          if (rawValStrEarly) {
+            let earlyInferredKey = null;
+            if (/^(\+?\d{1,3}[\s-]?)?[6-9]\d{9}$/.test(rawValStrEarly.replace(/\s+/g, ""))) {
+              earlyInferredKey = "phone";
+            } else if (/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(rawValStrEarly)) {
+              earlyInferredKey = "email";
+            }
+            if (earlyInferredKey) {
+              const inferredRes = findCandidateForKey(earlyInferredKey, null, rawValStrEarly);
+              if (inferredRes?.el) return inferredRes;
+              if (inferredRes?.ambiguous) return inferredRes;
+            }
           }
-          if (earlyInferredKey) {
-            const inferredRes = findCandidateForKey(earlyInferredKey, null, rawValStrEarly);
-            if (inferredRes?.el) return inferredRes;
-            if (inferredRes?.ambiguous) return inferredRes;
+          if (opts?.fallbackSelector) {
+            const hlEl = resolveEditableTarget(queryDeepSelector(opts.fallbackSelector));
+            if (hlEl && validateInteractability(hlEl).ok) return { el: hlEl };
           }
-        }
-        if (opts?.fallbackSelector) {
-          const hlEl = resolveEditableTarget(queryDeepSelector(opts.fallbackSelector));
-          if (hlEl && validateInteractability(hlEl).ok) return { el: hlEl };
-        }
-        const rawActive = document.activeElement;
-        const active =
-          rawActive && rawActive !== document.body && rawActive !== document.documentElement
-            ? resolveEditableTarget(rawActive)
-            : null;
-        if (active && active !== document.body && validateInteractability(active).ok) {
-          const activeCur = isContentEditableEl(active) ? active.innerText : active.value;
-          if (opts?.overwrite || !String(activeCur || "").replace(/[\u200B\s]/g, "")) {
-            return { el: active };
+          const rawActive = document.activeElement;
+          const active =
+            rawActive && rawActive !== document.body && rawActive !== document.documentElement
+              ? resolveEditableTarget(rawActive)
+              : null;
+          if (active && active !== document.body && validateInteractability(active).ok) {
+            const activeCur = isContentEditableEl(active) ? active.innerText : active.value;
+            if (opts?.overwrite || !String(activeCur || "").replace(/[\u200B\s]/g, "")) {
+              return { el: active };
+            }
           }
         }
         const rawVisible = elements.filter(
@@ -7818,7 +7823,8 @@ async function executeAction(action, selector, value, options = {}) {
           cart: ["cart", "bag", "basket", "checkout", "shopping cart"],
           orders: ["orders", "my orders", "order history", "pending orders", "order"],
           today: ["today", "today's orders", "created today", "order date"],
-          pending: ["pending", "pending orders", "ready to ship", "unshipped", "new orders"],
+          pending: ["pending", "pending orders", "unshipped", "new orders"],
+          rtd: ["ready to ship", "rtd", "dispatch ready"],
           next: ["next", "aage", "agla", "continue", "forward", "proceed"],
           close: ["close", "band", "dismiss", "cancel", "exit"],
           cancel: ["cancel", "dismiss", "close", "back"],
@@ -7855,16 +7861,18 @@ async function executeAction(action, selector, value, options = {}) {
               )
               .filter(Boolean)
           : [];
-        const targetTerms = [
-          ...new Set([cleanTarget, rawTarget, ...extraAlts].filter((t) => t && t.length > 0)),
-        ];
+        const directTerms = [...new Set([cleanTarget, rawTarget].filter((t) => t && t.length > 0))];
+        const directSet = new Set(directTerms);
+        const synonymTerms = [...new Set(extraAlts.filter((s) => s && !directSet.has(s)))];
         for (const [key, syns] of Object.entries(CLICK_SYNONYMS)) {
           if (
             cleanTarget === key ||
             hasWholeTerm(cleanTarget, key) ||
             syns.some((s) => hasWholeTerm(cleanTarget, s))
           ) {
-            targetTerms.push(...syns);
+            for (const s of syns) {
+              if (!directSet.has(s) && !synonymTerms.includes(s)) synonymTerms.push(s);
+            }
           }
         }
 
@@ -7927,18 +7935,19 @@ async function executeAction(action, selector, value, options = {}) {
         for (const cand of clickables) {
           const t = getElementText(cand);
           if (!t) continue; // NEVER match empty elements!
+          const tNoBadge = t.replace(/\s*\(\s*\d+\s*\)\s*$/i, "").trim();
           const tWords = t.split(/\s+/).filter(Boolean);
           let score = 0;
-          for (const term of targetTerms) {
+          for (const term of directTerms) {
             if (!term) continue;
-            if (t === term) {
+            if (t === term || tNoBadge === term) {
               score = Math.max(score, 100);
             } else if (t.startsWith(term)) {
-              score = Math.max(score, 75);
+              score = Math.max(score, 85);
             } else if (t.includes(term)) {
-              score = Math.max(score, 55);
+              score = Math.max(score, 68);
             } else if (term.includes(t) && t.length >= 3) {
-              score = Math.max(score, 40);
+              score = Math.max(score, 45);
             } else {
               const termWords = term.split(/\s+/).filter((w) => w.length >= 4);
               for (const tw of termWords) {
@@ -7949,9 +7958,19 @@ async function executeAction(action, selector, value, options = {}) {
                       levAct(tw, cw) <= (Math.max(tw.length, cw.length) >= 7 ? 2 : 1),
                   )
                 ) {
-                  score = Math.max(score, 48);
+                  score = Math.max(score, 50);
                 }
               }
+            }
+          }
+          for (const term of synonymTerms) {
+            if (!term) continue;
+            if (t === term || tNoBadge === term) {
+              score = Math.max(score, 72);
+            } else if (t.startsWith(term)) {
+              score = Math.max(score, 58);
+            } else if (t.includes(term)) {
+              score = Math.max(score, 46);
             }
           }
           if (score > 0 && ["BUTTON", "A", "INPUT", "SELECT"].includes(cand.tagName)) {
@@ -8361,8 +8380,8 @@ async function executeAction(action, selector, value, options = {}) {
           .map((el) => normalize(el.innerText || el.value || el.textContent))
           .filter(Boolean);
       } else if (query) {
-        const q = query.toLowerCase();
-        if (/^(?:table|tables|rows|table\s+rows)$/.test(q)) {
+        const q = query.toLowerCase().trim();
+        if (/^(?:table|tables|rows|table\s+rows|table\s+data)$/.test(q)) {
           const rows = queryAllDeep("table tr").slice(0, opts?.limit || 40);
           textsToCopy = rows
             .map((tr) =>
@@ -8372,7 +8391,40 @@ async function executeAction(action, selector, value, options = {}) {
                 .join(" | "),
             )
             .filter(Boolean);
-        } else if (/^(?:data|list|items|order_id|orders)$/.test(q)) {
+        } else if (/\border[\s_-]*ids?\b/.test(q)) {
+          const idAttrRows = queryAllDeep("[data-order-id]")
+            .map((el) => normalize(el.getAttribute("data-order-id")))
+            .filter(Boolean);
+          if (idAttrRows.length > 0) {
+            textsToCopy = idAttrRows.slice(0, opts?.limit || 40);
+          } else {
+            const headers = queryAllDeep("table thead th");
+            const idColIdx = headers.findIndex((th) =>
+              /\border[\s_-]*id\b/i.test(normalize(th.innerText || th.textContent)),
+            );
+            if (idColIdx >= 0) {
+              textsToCopy = queryAllDeep("table tbody tr")
+                .map((tr) => tr.querySelectorAll("td")?.[idColIdx])
+                .map((td) => normalize(td?.innerText || td?.textContent || ""))
+                .filter(Boolean)
+                .slice(0, opts?.limit || 40);
+            }
+            if (textsToCopy.length === 0) {
+              textsToCopy = queryAllDeep("table tbody td, li, span, div")
+                .map((el) => normalize(el.innerText || el.textContent))
+                .filter((t) => /^(?:ORD|ORDER|SUB)[-_#]?\d[\w-]*$/i.test(t))
+                .slice(0, opts?.limit || 40);
+            }
+          }
+          if (textsToCopy.length === 0) {
+            textsToCopy = queryAllDeep("table tbody tr, ul li")
+              .slice(0, opts?.limit || 30)
+              .map((el) => normalize(el.innerText || el.textContent))
+              .filter(Boolean);
+          }
+        } else if (
+          /^(?:data|list|items|orders|order\s+details|rows|entries|records|all\s+data)$/.test(q)
+        ) {
           const items = queryAllDeep("table tbody tr, ul li").slice(0, opts?.limit || 30);
           textsToCopy = items
             .map((el) => normalize(el.innerText || el.textContent))
@@ -9049,25 +9101,63 @@ async function executeAction(action, selector, value, options = {}) {
       let best = null;
       let bestScore = 0;
       for (const n of nodes) {
-        const t = normalize(
-          n.innerText ||
-            n.value ||
-            n.getAttribute?.("aria-label") ||
-            n.getAttribute?.("placeholder") ||
-            n.getAttribute?.("title") ||
-            n.getAttribute?.("name") ||
-            "",
-        ).toLowerCase();
-        if (!t) continue;
-        let sc = 0;
-        if (t === hint) sc = 100;
-        else if (t.startsWith(hint)) sc = 75;
-        else if (t.includes(hint)) sc = 55;
-        if (sc > 0 && ["BUTTON", "A", "INPUT", "SELECT", "TEXTAREA"].includes(n.tagName)) sc += 10;
-        sc -= Math.min(20, Math.floor(t.length / 25));
-        if (sc > bestScore) {
-          bestScore = sc;
-          best = n;
+        const isFieldEl = ["INPUT", "TEXTAREA", "SELECT"].includes(n.tagName);
+        let labelText = "";
+        if (isFieldEl || n.getAttribute?.("contenteditable") === "true") {
+          const root = n.getRootNode?.() || document;
+          const lid = n.getAttribute?.("aria-labelledby");
+          if (lid) {
+            labelText = lid
+              .split(/\s+/)
+              .map((idPart) => (root.getElementById?.(idPart) || document.getElementById(idPart))?.innerText)
+              .filter(Boolean)
+              .join(" ");
+          }
+          if (!labelText && n.id) {
+            try {
+              const lbl =
+                root.querySelector?.(`label[for="${CSS.escape(n.id)}"]`) ||
+                document.querySelector(`label[for="${CSS.escape(n.id)}"]`);
+              if (lbl?.innerText) labelText = lbl.innerText;
+            } catch {}
+          }
+          if (!labelText) {
+            const wrapLbl = n.closest?.("label");
+            if (wrapLbl?.innerText) labelText = wrapLbl.innerText;
+          }
+        }
+        const candidatesT = isFieldEl
+          ? [
+              labelText,
+              n.getAttribute?.("aria-label"),
+              n.getAttribute?.("placeholder"),
+              n.getAttribute?.("name"),
+              n.getAttribute?.("title"),
+              n.id,
+              n.value,
+            ]
+          : [
+              n.innerText,
+              n.value,
+              labelText,
+              n.getAttribute?.("aria-label"),
+              n.getAttribute?.("placeholder"),
+              n.getAttribute?.("title"),
+              n.getAttribute?.("name"),
+            ];
+        for (const rawT of candidatesT) {
+          const t = normalize(rawT || "").toLowerCase();
+          if (!t) continue;
+          let sc = 0;
+          if (t === hint) sc = 100;
+          else if (t.startsWith(hint)) sc = 75;
+          else if (t.includes(hint)) sc = 55;
+          if (sc > 0 && ["BUTTON", "A", "INPUT", "SELECT", "TEXTAREA"].includes(n.tagName)) sc += 10;
+          sc -= Math.min(20, Math.floor(t.length / 25));
+          if (sc > bestScore) {
+            bestScore = sc;
+            best = n;
+          }
         }
       }
       return best;
@@ -9122,7 +9212,7 @@ async function executeAction(action, selector, value, options = {}) {
           action: "double_click",
           message: `Element "${sel || opts?.text || val || "target"}" not found for double click.`,
         };
-      el.scrollIntoView?.({ behavior: "smooth", block: "center" });
+      el.scrollIntoView?.({ behavior: "instant", block: "center" });
       dispatchRealClick(el);
       dispatchRealClick(el);
       const r = el.getBoundingClientRect();
@@ -10454,7 +10544,10 @@ const swTabLocks = new Map();
 const swBuddyOpenedTabs = new Set();
 
 async function getAllTabs() {
-  const tabs = await chrome.tabs.query({ currentWindow: true });
+  let tabs = await chrome.tabs.query({ windowType: "normal" });
+  if (!tabs || tabs.length === 0) {
+    tabs = await chrome.tabs.query({});
+  }
   return {
     ok: true,
     tabs: tabs.map((t) => ({
@@ -10494,7 +10587,10 @@ async function openBrowserTab(url, active = true) {
 }
 
 async function closeBrowserTabSafely({ tabId, url, allowCloseUserTab = false } = {}) {
-  const all = await chrome.tabs.query({ currentWindow: true });
+  let all = await chrome.tabs.query({ windowType: "normal" });
+  if (!all || all.length === 0) {
+    all = await chrome.tabs.query({ currentWindow: true });
+  }
   if (all.length <= 1) {
     return { ok: false, message: "Refused to close the last remaining browser tab." };
   }
@@ -11096,6 +11192,18 @@ async function executePlanStepInTab(step, options = {}) {
       };
     }
     return { ok: true, verified: true, result: "Current page is ready." };
+  }
+
+  // 1a. Browser History Navigation (back / forward / reload)
+  if (step.action === "history") {
+    const dir = String(step.value || "back").toLowerCase();
+    const res = await navigateHistory(dir);
+    return {
+      ok: Boolean(res?.ok),
+      verified: Boolean(res?.ok),
+      result: res?.ok ? res.message || `Executed history navigation (${dir}).` : undefined,
+      error: res?.ok ? undefined : res?.message || `Could not navigate ${dir}.`,
+    };
   }
 
   // 1b. File Download (direct URL or download-button click + chrome.downloads tracking)

@@ -206,7 +206,7 @@ export const OFFICIAL_SERVICE_DIRECTORY: OfficialServiceEntry[] = [
     url: "https://www.youtube.com",
     category: "media",
     aliases: ["youtube", "yt"],
-    matchPattern: /\byoutube\b/i,
+    matchPattern: /\b(?:youtube|yt)\b/i,
   },
   {
     id: "google",
@@ -263,7 +263,10 @@ export const SAFE_PORTAL_URL_MAP: Record<string, string> = (() => {
 export function resolveOfficialService(query: string, forceSearchOnly = false): ServiceDestination {
   const q = String(query || "").trim();
   const clean = q
-    .replace(/\b(?:official|ki|ka|ke|website|site|portal|web|page|dashboard|hub)\b/gi, " ")
+    .replace(
+      /\b(?:official|ki|ka|ke|wali|wale|wala|website|site|portal|web|page|dashboard|hub)\b/gi,
+      " ",
+    )
     .replace(/\s+/g, " ")
     .trim();
   const lower = clean.toLowerCase();
